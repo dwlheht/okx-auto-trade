@@ -75,3 +75,19 @@
 
 - `/vol4/1000/下载/okx-auto-trade-<版本>.zip` 逐版留档，**发新版只新增、绝不删除旧包**（用户明确要求，便于回滚与对比）。
 - 打包时必须排除 `data/`、`config.json`、`config.profiles.json`、`*.toml`；打包后必须跑一次凭据指纹扫描（api_key / secret_key / passphrase 及其片段）确认为空。
+- **打包统一走 `scripts/pack.sh <上一版zip> <新版本号>`**，不要手搓 zip：它会按 git 追踪文件生成清单（新增文件不会漏）、重新生成缺省版 `README.md` 作为包内 `README.md`、并把完整版 README 复制到下载目录。
+
+### 3.3 README 双版本（用户 2026-11-30 要求）
+
+- 文件职责（唯一约定）：
+  - `README.full.md` = **完整版源文件**，人工维护，**已 gitignore 不入库**。改文档只改它。
+  - `README.md` = **缺省版**，由 `node scripts/readme-variants.mjs` 生成，**入库**。
+  - `/vol4/1000/下载/okx-auto-trade-README-full-<版本>.md` = 完整版留档（打包时生成），后期预留作其它用途。
+- 缺省版相对完整版：删掉「## 策略库与风险档位（8 策略 × 10 档位）」整节（八策略原理、
+  十档位说明、8×10 参数对照表、行情适配提示、持仓规则、仓位怎么算）；
+  **保留**「策略与风控的安全边界」并提升为 `## 风控与安全边界`（安全红线不能删）。
+- 缺省版就是**打进 zip 并作为 GitHub 仓库首页展示**的那份 —— 仓库根 `README.md` 必须始终是缺省版。
+- 改了 README 章节标题 → 必须同步 `scripts/readme-variants.mjs` 里的三个锚点常量，
+  否则 `engine/_test_readme.mjs` 会失败（这是故意的，防止裁剪静默失效）。
+- 改了文档 → 改 `README.full.md`，再跑 `node scripts/readme-variants.mjs` 重新生成 `README.md`，
+  **不要直接编辑 `README.md`**（是生成物，会被覆盖）。

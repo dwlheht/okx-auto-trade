@@ -47,7 +47,7 @@
     "tier": "[待补充:风险档位（十选一）— extreme | aggressive | growth | plus | balanced | even | steady | cautious | conservative | ultra]",
     "bar": "1H",
     "signalSource": "已改为策略库（8 策略 × 10 档位），不再手填阈值",
-    "openCondition": "由 engine/strategies.js 的所选策略定义（见 README「策略库与风险档位」）",
+    "openCondition": "由 engine/strategies.js 的所选策略定义（策略与档位清单见 node engine/cli.js matrix）",
     "closeCondition": "ATR 止损 / 档位止盈 / 反向通道突破",
     "positionSizing": "按实时 totalEq × 档位 positionPct/leverage/riskPerTradePct 自动换算张数（engine/sizing.js）",
     "rules": []

@@ -149,7 +149,7 @@ okx-auto-trade/
 ├── skills/               # 给 agent 用的技能说明
 ├── AGENTS.md             # 工程强制规则（插件名 / 版本号 / 交易安全边界）
 ├── INSTALL.md            # 本文件（安装与首次使用）
-├── README.md             # 唯一完整说明（快速上手 + 功能详解 + 常见问题）
+├── README.md             # 使用说明（快速上手 + 功能详解 + 常见问题；缺省版，不含策略与风险档位原理介绍）
 ├── config.example.json   # 配置模板（全 [待补充]，fail-closed）
 └── config.selftest.json  # demo 模式自检配置
 ```

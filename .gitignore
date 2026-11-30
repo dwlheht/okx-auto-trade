@@ -8,6 +8,12 @@ config.profiles.json
 config.json.live-backup-*
 config.profiles.json.backup-*
 
+# ---- README 双版本（见 AGENTS.md 3.3）----
+# README.full.md = 完整版源文件，本地维护，**不入库**（打包时留档到下载目录）
+# README.md       = 缺省版，**入库**（GitHub 首页 + zip 内 README.md）
+README.full.md
+README.slim.md
+
 # ---- 运行期数据 ----
 data/
 ui_prefs.json
