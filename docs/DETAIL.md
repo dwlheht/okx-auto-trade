@@ -14,7 +14,7 @@
 - **设置界面（内嵌）**：DSH 的插件设置分区里，OKX 入口直接内嵌本机 UI 服务（`http://127.0.0.1:8765`）——配置、盯盘与 K 线图直接显示在 harness 里，不弹独立窗口、不启动独立进程、无需 Python/WebView2 窗口。`ui/server.js`（`npm run ui` → `http://127.0.0.1:8765`）是零第三方依赖的本地 Web UI 服务，网页方式仍保留，便于调试。配置页「外观」卡可切 **跟随系统 / 亮色 / 暗色**，点一下立即生效并持久化到 `ui_prefs.json`（与 `config.json` 完全分离，不参与引擎/风控/preflight），「跟随系统」随 Windows 浅色/深色设置实时变化。改主题只走 `POST /api/prefs {theme}`，不要写进 `config.json`。
 - **悬浮窗（浏览器内浮层，1.0.0 起）**（`client.js` 注册到 `shell.overlay` 的 `okx-auto-trade-float`）：不再有桌面窗口 / Python / Windows 守护，跨平台、远程访问也可用（DSH 最小化/关闭后不显示）。设置界面 **配置 → 外观 → 悬浮窗** 点「开启 / 关闭」控制——服务端 `/api/float/start|stop` 只写 `data/float.on` 标记，前端用同源 `postMessage` 瞬时生效。显示「我的关注」（`config.json` 的 `watch.symbols`）实时价与涨跌%（红涨绿跌，口径与行情首页一致），**纯只读、不碰密钥、不下单**；持有的币种用**字体颜色**区分（多=橙 `#f0a020`、空=蓝 `#4a9eff`）；按住行可上下拖拽排序（顺序存浏览器 `localStorage`，不写 `config.json`、不影响盯盘与交易目标），按住标题栏拖动、双击贴回右上、点 `×` 关闭。数据源走同源 `/api/state`（开关）+ `/api/quotes`（关注行情）+ `/api/positions`（持仓），均复用服务端缓存，避免高频同步 CLI 轮询阻塞事件循环。字体沿用微软雅黑，数值用等宽表格数字对齐。
 - **账户绑定（填 UID）**：配置页只填 OKX 账户 UID，不再要求填 `config.toml` 的 profile 名。点「绑定并校验」后插件调官方 `okx account config` 读回这把 API Key 的真实 `uid` 逐字比对：一致才写盘并回填 `mainUid/perm/label` 与真实权限摘要；不一致返回 400 且配置不改；只填未校验时 `preflight` 加阻断、`canTrade=false`。CLI 等价命令 `bind --uid <UID>`，只读查看用 `account`。
-- **策略库 8 策略 × 10 档位**（`engine/strategies.js` 单一数据源，界面点选、CLI `matrix`/`preset`、README 对照表共用）：
+- **策略库 8 策略 × 10 档位**（`engine/strategies.js` 单一数据源，界面点选、CLI `matrix`/`preset` 共用；参数对照见 `node engine/cli.js matrix`）：
   - `donchian-breakout` 唐奇安通道突破（海龟）— 单边趋势/趋势启动段；已收盘收盘价突破前 `entryN` 根通道（不含当前根）开仓。
   - `ema-trend-pullback` EMA 趋势 + 回调入场 — 趋势中段；EMA 双线定方向 + RSI 限制回调位置，不追冲高。
   - `macd-momentum` MACD 动量 + ADX 过滤 — 趋势加速段；`ADX < adxMin` 视为震荡直接不开仓。
