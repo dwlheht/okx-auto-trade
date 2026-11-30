@@ -1652,6 +1652,13 @@ function startLoop(kind, body) {
   child.stderr?.on('data', push);
   child.on('exit', (code) => {
     push(`[进程退出 code=${code}]`);
+    // 竞态保护：stopLoop 发 SIGTERM 后旧进程可能几秒后才退出，
+    // 若此时用户已经重新 start 了新的子进程，旧进程的 exit 会把新进程的 pid 清成 null
+    // → 界面显示「未运行」而进程实际在跑（曾发生：重启循环后勾选框自动取消）。
+    if (loops[slot] && loops[slot] !== child) {
+      push('[旧进程退出，当前槽位已被新进程接管，忽略]');
+      return;
+    }
     loops[slot] = null;
     if (kind !== slot) loops[kind] = null;
     // 只清 pid、保留 desired：用户主动停止时 stopLoop 已把 desired 置 false；
@@ -1661,6 +1668,7 @@ function startLoop(kind, body) {
   });
   child.on('error', (e) => {
     push(`[进程错误 ${redact(e.message)}]`);
+    if (loops[slot] && loops[slot] !== child) return;
     loops[slot] = null;
     if (kind !== slot) loops[kind] = null;
     loopState[slot] = { ...(loopState[slot] || {}), pid: null };
