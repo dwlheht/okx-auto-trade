@@ -13,6 +13,65 @@
 
 用 OKX 官方开源方案接 OKX API，做「按板块自动买卖 + 盯盘」。官方轮子已经把 OKX V5 的签名、鉴权、限频、下单、行情、机器人全封装好了，本插件**不重写轮子**，只做三件事：接线、补盯盘常驻循环、补自动扫单引擎。
 
+## 快速上手（第一次用照这个走）
+
+### 1. 前置依赖
+
+| 依赖 | 要求 | 检查 |
+|---|---|---|
+| DeepSeek Harness | 能打开 Plugins 页 | — |
+| Node.js | 18 及以上 | `node -v` |
+| OKX 官方 CLI | 必需 | `okx --version` |
+| Python | **不需要**（1.0.0 起悬浮窗改为浏览器内浮层） | — |
+
+装 CLI：`npm install -g @okx_ai/okx-trade-cli`
+
+### 2. 安装插件
+
+把 `okx-auto-trade` 目录放到不会被清理的位置，二选一：
+
+- **图形界面**：DSH → Plugins → Add plugin → 选这个目录
+- **交给 agent**：说「安装本地插件 &lt;目录路径&gt;」，会调用 `install_bundle`
+
+装完重启 DSH，设置页左侧出现「OKX自动交易」。
+
+### 3. 配置凭据
+
+**凭据不进插件目录**，只写在 `~/.okx/config.toml`（由官方 CLI 管理）：
+
+```bash
+okx config init
+```
+
+按提示填 API Key / Secret / Passphrase。**建议只给「读取 + 交易」权限，不要开提现。**
+
+### 4. 首次配置（设置页 →「OKX自动交易」）
+
+打开方式：DSH 左下角「更多」→「设置」→ 左侧「OKX自动交易」。设置页是「配置」和「实盘」两个页面。
+
+1. **「配置 → 基本」卡**：填账户 UID → 点「绑定并校验」。插件调官方 CLI 读回这把 key 的真实 UID 逐字比对，一致才写盘。同一张卡还能调「间隔 ms / 刷新 ms / K 线周期」。
+2. **「配置 → 关注的交易货币」卡**：一格一个标的，点一下即落盘。勾上的合约（SWAP/FUTURES）自动纳入自动买卖；现货（SPOT）可勾但只做多、不加杠杆；期权（OPTION）只读。**全部取消 = 零订阅、零下单**。
+3. **「配置 → 策略选择」**：八选一 → 「风险档位」十选一 → 点「应用这套组合」，风控边界数值自动填入，之后仍可逐项微调。
+4. **「配置 → 风控边界」卡**：十项数值（仓位%、杠杆、止损%、止盈%、部分止盈触发%、落袋比例、单笔风险%、回撤上限%、每分钟单数、熔断开关）。任何一项非数字即拒单；**熔断开关必须为 true 才允许真实下单**。
+5. **「配置 → 我的仓位」卡**：实时显示程序自己的仓（盘别 / 标的 / 方向·倍数 / 开仓价 / 最新价 / 浮盈），每行右端有「平仓」按钮。平仓走 reduceOnly 市价单，只减不反手，只对台账里的程序仓有效。
+
+在全部确认前引擎处于 **fail-closed**：任何 `[待补充]` 没填完一律拒单。
+
+### 5. 启动交易
+
+位置：「实盘」页第二张卡「运行模式」，就在「自动买卖循环」上方。
+
+- **两个勾选框：实盘 / 模拟盘，可以同时勾选。** 两边各跑各的进程、各写各的台账与日志（`data/program_positions-<盘>.json` / `events-<盘>.jsonl`）。
+- 勾上 = 启动该盘交易循环；取消 = 停止（几秒内进程退出），悬浮窗对应板块立刻消失。
+- 同卡两个开关：
+  - **「只演练（不真下单）」**：勾上后即使循环在跑也只记意图，不真实下单。
+  - **「允许同币种多空并存」**：勾上后持多时遇到做空信号不再先平多，而是两边各开一笔（同向仍只持一笔）。
+- **实盘 = `mode=live`（真钱下单）；模拟盘 = `mode=demo`（OKX 沙盒，假钱）。** 沙盒里同样是真实下单，能看到持仓/成交/盈亏，用来验证策略效果。
+- 「自动买卖循环」卡里是**两份预算**：实盘预算 / 模拟盘预算，互不影响。这笔钱只约束自动程序自己的仓位；人工下的仓既不计入额度，也不会被程序平掉或改动。改完预算若该盘正在跑，需重启该盘循环才生效。
+- 杠杆随策略档位自动设置（下单前调 `okx swap leverage`）；保证金模式在「风控边界」选：逐仓（默认，风险隔离）/ 全仓（共享保证金）。
+
+> **`mode` 与 `dryRun` 是两件事**：`mode` 决定走哪套接口（live 真钱 / demo 假钱），`dryRun` 决定是否真实下单。推荐 `live + false`（真钱真下单）、`demo + false`（沙盒真实下单，能看持仓与成交）。
+
 ## 依据的两个官方仓库
 
 | 仓库 | 用途 | npm 包 |
@@ -109,7 +168,9 @@ node engine/cli.js --config config.json watch        # 常驻盯盘
 node engine/cli.js --config config.json trade        # 常驻自动买卖
 ```
 
-自检（不接账户）：`node engine/cli.js --config config.selftest.json status` / `watch-once` / `trade-once`。`config.selftest.json` 已带 `donchian-breakout + balanced` 与对应风控数值，但仍是 `enabled=false / dryRun=true`，只验结构不真下单。离线单测一把跑完：`npm test`（策略库 31 + 信号判定 29 + 交易目标 21 + 组单参数 26 + 仓位规则 54 + 预算台账 55 + 行情适配 46 + 刷新间隔 25 + 涨跌口径 19 + 版本号 36 + 鉴权分类 27）。
+自检（不接账户）：`node engine/cli.js --config config.selftest.json status` / `watch-once` / `trade-once`。`config.selftest.json` 已带 `donchian-breakout + balanced` 与对应风控数值，但仍是 `enabled=false / dryRun=true`，只验结构不真下单。
+
+离线单测一把跑完：`npm test`（当前 **646 项**，覆盖策略库、信号判定、交易目标、组单参数、仓位规则、预算台账、行情适配、刷新间隔、涨跌口径、版本号、鉴权分类、profiles、部分止盈、常驻循环等）。
 
 ## 交易范围与盯盘货币
 
@@ -200,12 +261,14 @@ npm run ui        # 等价于 node ui/server.js
 
 从 1.0.0 起，悬浮窗是 **DSH 页面内的浮层**（`client.js` 注册到 `shell.overlay` 的 `okx-auto-trade-float`），不依赖 Python / tkinter / Windows。缺点是 DSH 最小化或关闭后不显示。
 
-- **开关**：设置界面 **配置 → 外观 → 悬浮窗** 点「开启 / 关闭」。服务端 `/api/float/start|stop` 只写 `data/float.on` 标记。
-- **两个板块（上下）**：上=实盘、下=模拟盘，各自是自己的台账数据，接口 `/api/positions/dual` 分别按 `data/run/live.json` 与 `data/run/demo.json` 读台账 + 各自只读快照；每条仓位带 `mode` 与 `source`（`program` / `manual`）。
+**怎么用**：设置界面 **配置 → 外观 → 悬浮窗** 点「开启」，右上角出现浮层；点浮层右上角 × 或设置里「关闭」可关掉。
+
+- **开关**：服务端 `/api/float/start|stop` 只写 `data/float.on` 标记。
+- **两个板块（上下）**：上=实盘、下=模拟盘，各自是自己的台账数据，接口 `/api/positions/dual` 分别按 `data/run/live.json` 与 `data/run/demo.json` 读台账 + 各自只读快照；每条仓位带 `mode` 与 `source`（`program` / `manual`）。用**文字徽标**区分两个板块，不靠颜色分盘。
 - **按运行状态显示**：只渲染 `loop === true` 的那一盘；某盘停了对应板块立刻消失；两盘都停显示「自动买卖未运行」。
 - **每行的颜色 = 方向**：纯多 `#f0a020`（橙）、纯空 `#4a9eff`（蓝）、无仓 `#e8eaf0`（白，开仓价与浮盈显示「—」）。同币种多空并存时，一行 = 一笔仓（按 `posSide` 展开）。
 - **板块头部的「总盈亏」只统计 `source === 'program'` 的仓**，人工手动仓不计入。
-- **操作**：按住标题栏拖动、双击贴回右上；按住行上下拖拽排序（存在浏览器 `localStorage`）；点 `×` 关闭。
+- **操作**：按住标题栏拖动、双击贴回右上；按住行上下拖拽排序（存在浏览器 `localStorage`，不影响交易）；点 `×` 关闭。
 - **价格格式**：`pxFmt` 按量级固定位数（≥10 两位、≥0.01 四位、其余六位），与面板「我的仓位」一致。
 - **数据源**：`/api/state`、`/api/quotes`、`/api/positions`、`/api/positions/dual`，均复用服务端缓存。
 
@@ -523,3 +586,20 @@ CLI 全局参数：`--profile <name>`、`--demo`、`--json`；退出码 0 成功
 7. 转实盘需显式开关 + 二次确认，默认停在模拟盘。
 
 > 字段与限频以当前官方 V5 文档为准；命令以 [agent-trade-kit](https://github.com/okx/agent-trade-kit) / [agent-skills](https://github.com/okx/agent-skills) 当前 README 为准，版本变更需回归。
+
+## 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| 设置页空白 | 本地服务没起来。在插件目录跑 `node ui/server.js` 看报错；端口冲突设环境变量 `OKX_UI_PORT` |
+| 设置页下半部有空白 | 2.0.7 已修（iframe 改为 flex 铺满面板高度）。如仍出现，刷新 DSH 页面 |
+| 勾选框没勾但循环在跑 | 刷新页面，勾选状态由 `/api/state` 的循环状态回填 |
+| 面板重启后循环没恢复 | 手动重启面板不会自动恢复交易循环，重新勾选一次即可（发版触发的自动重启会恢复） |
+| 提示 CLI 未找到 | 装好官方 CLI 后重开终端，确认 `okx` 在 PATH |
+| 报「服务未连接」 | 多为盯盘/轮询过频抢占 CPU；已内置缓存与节流，如仍出现可把配置里 `watch.intervalMs` 调到 10000 以上 |
+| 涨跌幅和 OKX App 不一致 | 设置页「涨跌口径」切「今日 / 24 小时」 |
+| 报 `50101 APIKey does not match current environment` | 实盘/沙盒密钥用错了环境。跑 `node engine/cli.js auth` 诊断，或 `auth --fix` 让插件自动修正 `mode` 一个字段 |
+| 策略一直不下单 | 先 `node engine/cli.js status` 看门禁阻断项：交易目标为空、风控未填、预算未设都会 fail-closed 零下单 |
+| 平仓报 `51121 Order quantity must be a multiple of the lot size` | 2.1.2 已修。若仍出现，升级到 2.1.2 以上 |
+
+更多排障与诊断细节见 [INSTALL.md](./INSTALL.md)。
