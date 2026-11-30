@@ -104,7 +104,13 @@ const FILL_TIME_TOLERANCE_MS = 5000;
 export const NET_EPSILON = 1e-8;
 
 export function netOwnFromFills(fills, posSide, openedAtMs) {
-  const rows = Array.isArray(fills) ? fills : [];
+  // OKX fills 默认「从新到旧」返回，但净额计算里的 FIFO 扣减（net -= min(net, sz)）
+  // 必须从「从旧到新」算，否则中间的减会被 clamp 截断、残留假的净敞口。
+  // （2026-11-30 事故：ETH 程序仓全部平完后，从新到旧算残留 net=0.28 → 被误补记成程序仓。）
+  // 原版用简单加减（交换律成立）时顺序无所谓；改成 FIFO 扣减后必须显式排序。
+  const rows = Array.isArray(fills)
+    ? [...fills].sort((a, b) => (Number(a?.fillTime ?? a?.ts) || 0) - (Number(b?.fillTime ?? b?.ts) || 0))
+    : [];
   const want = String(posSide || '').toLowerCase();
   const since = Number(openedAtMs) > 0 ? Number(openedAtMs) - FILL_TIME_TOLERANCE_MS : 0;
   // 多空开仓方向相反：多头开仓=buy、平仓=sell；空头开仓=sell、平仓=buy。
@@ -127,8 +133,20 @@ export function netOwnFromFills(fills, posSide, openedAtMs) {
     if (!(sz > 0)) continue;
     const side = String(f.side || '').toLowerCase();
     const isProgram = String(f.clOrdId || '').startsWith(PROGRAM_CL_ORD_PREFIX);
-    if (side === openSide) { net += sz; if (isProgram) opened += sz; }
-    else if (side === closeSide) { net -= sz; closed += sz; }
+    if (side === openSide) {
+      // 2026-11-30 事故：手动开仓（clOrdId 空/非 okxa）曾被算进 net，导致
+      // programExposureFromFills 把用户手工开的仓误判为程序敞口、补记进台账
+      // （真实案例：程序仓 0.26 已被手动平掉，随后手动开 ETH long 1.84，
+      //   net 被算成 1.84 → 补记成程序仓 → 悬浮窗/我的仓位混入手动仓）。
+      // 程序敞口只统计程序自己的开仓；手动开仓再也不进 net。
+      if (isProgram) { net += sz; opened += sz; }
+    } else if (side === closeSide) {
+      // 平仓（手动或程序挂的 OCO 都算）只减到程序净额为止，不会减成负数。
+      // FIFO：平掉的是最早开的程序仓；减完即程序仓不存在，后续手动开仓与程序无关。
+      const dec = Math.min(net, sz);
+      net -= dec;
+      closed += sz;
+    }
   }
   // 浮点残差归零：|net| 小于阈值视为已平仓（见 NET_EPSILON 注释）。
   if (Math.abs(net) < NET_EPSILON) net = 0;

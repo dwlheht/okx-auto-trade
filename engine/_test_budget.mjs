@@ -307,6 +307,51 @@ console.log('[7c] 新下单宽限期：快照/成交还没反映时不丢台账�
   ok('LEDGER_GRACE_MS 是 3 分钟', LEDGER_GRACE_MS === 180000, String(LEDGER_GRACE_MS));
 }
 
+console.log('[7d] 手动开仓不得被算进程序敞口（2026-11-30 ETH 1.84 混入事故回归）');
+{
+  // 真实事故：程序开 okxamx2p3cdr000 buy 0.26 → 被手动卖掉；
+  // 随后用户手动开 clOrdId=空 buy 1.84。旧 netOwnFromFills 把 1.84 也算进 net，
+  // programExposureFromFills 于是把手工仓补记成程序仓 → 悬浮窗/我的仓位混入手动仓。
+  const t0 = 1796008506531; // 程序开仓时刻
+  const ethFills = [
+    { clOrdId: 'okxamx2p3cdr000', side: 'buy', fillSz: '0.26', posSide: 'long', fillTime: String(t0) },        // 程序开仓
+    { clOrdId: 'O4145658013388434432', side: 'sell', fillSz: '0.26', posSide: 'long', fillTime: String(t0 + 400000) }, // 手动平掉程序仓
+    { clOrdId: '', side: 'buy', fillSz: '1.84', posSide: 'long', fillTime: String(t0 + 4400000) },            // 用户手动开仓（不该算程序）
+  ];
+  const n = netOwnFromFills(ethFills, 'long', t0);
+  ok('程序净额 = 0（手动开仓不计入）', n.net === 0, String(n.net));
+  ok('程序开仓量仍记 0.26', Math.abs(n.opened - 0.26) < 1e-9, String(n.opened));
+  ok('平仓量记 0.26', Math.abs(n.closed - 0.26) < 1e-9, String(n.closed));
+
+  const exposure = programExposureFromFills({ 'ETH-USDT-SWAP': ethFills });
+  ok('独立敞口不再把手动仓当程序仓', exposure.positions.length === 0, JSON.stringify(exposure.positions));
+
+  // 关键：OKX fills 默认「从新到旧」，FIFO 扣减必须先排序，否则残留假净额。
+  const ethNewToOld = [...ethFills].reverse();
+  const nRev = netOwnFromFills(ethNewToOld, 'long', t0);
+  ok('成交从新到旧顺序也算净额 0（FIFO 排序回归）', nRev.net === 0, String(nRev.net));
+  const expRev = programExposureFromFills({ 'ETH-USDT-SWAP': ethNewToOld });
+  ok('从新到旧顺序也不补记程序仓', expRev.positions.length === 0, JSON.stringify(expRev.positions));
+
+  // 对照：若程序仓真的还在（开仓后没有对应平仓），仍须正确识别
+  const aliveFills = [
+    { clOrdId: 'okxaALIVE', side: 'buy', fillSz: '0.5', posSide: 'long', fillTime: String(t0) },
+    { clOrdId: '', side: 'buy', fillSz: '2.0', posSide: 'long', fillTime: String(t0 + 1000) }, // 手动开仓
+  ];
+  const exp2 = programExposureFromFills({ 'BTC-USDT-SWAP': aliveFills });
+  ok('程序仓健在时净额只算程序那 0.5', exp2.positions.length === 1 && Math.abs(exp2.positions[0].netSz - 0.5) < 1e-9,
+    JSON.stringify(exp2.positions));
+
+  // 空单同样口径（sell 开、buy 平，手动 sell 开仓不计入）
+  const t1 = 1795704000000;
+  const shortFills = [
+    { clOrdId: 'okxaSHORT', side: 'sell', fillSz: '2.6', posSide: 'short', fillTime: String(t1) },
+    { clOrdId: '', side: 'sell', fillSz: '5.0', posSide: 'short', fillTime: String(t1 + 1000) }, // 手动开空
+  ];
+  const sn = netOwnFromFills(shortFills, 'short', t1);
+  ok('空单手动开仓同样不计入', Math.abs(sn.net - 2.6) < 1e-9, String(sn.net));
+}
+
 console.log('[8] 台账不会被写进仓库默认位置（本测试用临时目录）');
 {
   ok('临时目录里的台账存在', existsSync(join(TMP, 'p.json')));
