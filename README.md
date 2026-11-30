@@ -1,5 +1,14 @@
 # OKX自动交易（DeepSeek Harness）
 
+![市场卡片图标](assets/icon-180.png)
+
+> **安装**：`git+https://github.com/dwlheht/okx-auto-trade.git`（DSH → 插件 → 添加插件）。
+> 已收录进 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 社区插件市场；
+> 也可自建索引源订阅：`https://dwlheht.github.io/okx-auto-trade/index.json`。
+>
+> **风险提示**：本插件连接真实交易账户，涉及资金操作。默认全部关闭（`enabled=false`、`dryRun=true`），
+> 需要显式配置并手动启动交易循环才会下单。请先用模拟盘验证，自行承担使用风险。
+
 > 版本号规则见 [docs/VERSIONING.md](docs/VERSIONING.md)：三段式 `<主>.<次>.<修>`，两个小数点分隔；**大版本更新改第一段、功能更新改中间段、bug 修复改最后一段**。单一事实源是 `package.json` 的 `version`，界面页脚与 skill 元数据都由它派生。
 
 用 OKX 官方开源方案接 OKX API，做「按板块自动买卖 + 盯盘」。官方轮子已经把 OKX V5 的签名、鉴权、限频、下单、行情、机器人全封装好了，本插件**不重写轮子**，只做三件事：接线、补盯盘常驻循环、补自动扫单引擎。
