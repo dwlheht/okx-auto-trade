@@ -1,0 +1,2189 @@
+// ui/server.js
+// OKX自动交易 · 本地设置界面 + 只读盯盘看板（零第三方依赖）
+// 只监听 127.0.0.1；行情/鉴权/下单全部复用 engine/ 与官方 @okx_ai/okx-trade-cli。
+// 安全边界：
+//   - config.json 永不存放 api_key / secret_key / passphrase（凭据只在 ~/.okx/config.toml）
+//   - 所有写操作要求同源自定义头 x-okx-ui: 1（挡跨站调用）
+//   - 门禁仍由 engine/config.js preflight 全权负责，界面不绕过它
+//   - 运行模式（模拟盘/实盘）由设置页的「运行模式」按钮写入 mode + dryRun；
+//     自动买卖还受 engine.budgetUsd（程序可支配总金额）这道独立硬上限约束
+import http from 'node:http';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, openSync, closeSync, readSync, fstatSync, statSync, readdirSync } from 'node:fs';
+import { resolve, join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import {
+  loadConfig, preflight, flattenInstruments, inspectInstruments,
+  watchSymbols, allowedInstTypes, ALLOWED_INST_TYPES,
+  isValidInstId, WATCHABLE_INST_TYPES, isPending, defaultConfig, resolveTdMode,
+  changeBasisOf, changePct, refreshMsOf, REFRESH_MIN_MS, REFRESH_DEFAULT_MS,
+  aiOf,
+} from '../engine/config.js';
+import { readAiCache } from '../engine/ai.js';
+import { market, account, trade } from '../engine/okx.js';
+import { watchOnce } from '../engine/watch.js';
+import { tradeOnce } from '../engine/trader.js';
+import { extractNumber } from '../engine/util.js';
+import { parseCandles, roundToTick } from '../engine/indicators.js';
+import { contractSpec } from '../engine/strategy.js';
+import {
+  TIERS, TIER_IDS, STRATEGIES, riskPreset, preview as strategyPreview,
+  matrix as strategyMatrix, derivedRiskNote, tierById, strategyById,
+} from '../engine/strategies.js';
+import { REQUIRED_RISK_KEYS } from '../engine/risk.js';
+import {
+  isValidUid, readIdentity, verifyBinding, withBinding, accountBound, permissionsSummary,
+} from '../engine/account.js';
+import {
+  classifyAuthError, diagnoseAuth, modeConsistency, autoFix as authAutoFix,
+} from '../engine/authfix.js';
+import { VERSION } from '../engine/version.js';
+import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
+import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills } from '../engine/budget.js';
+import { closePlan } from '../engine/position.js';
+import { roundToLot } from '../engine/indicators.js';
+import { emit, alert } from '../engine/events.js';
+import { regimeOf, regimeSummary } from '../engine/regime.js';
+import {
+  PROFILE_IDS, PROFILE_LABELS, readProfiles, writeProfiles,
+  splitIntoProfiles, normalizeProfileConfig, activeProfileId, setProfileBudgetValue,
+} from '../engine/profiles.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, '..');
+const CONFIG_FILE = join(ROOT, 'config.json');
+// 实盘/模拟盘两份配置（各自完整一份）。config.json 仍是「当前生效」的运行时配置，
+// 引擎照旧只读它 —— 这里只做一层 profile 管理层，切换时整份搬运。
+const PROFILES_FILE = join(ROOT, 'config.profiles.json');
+const INDEX_HTML = join(HERE, 'index.html');
+// 界面偏好（主题等）单独存一个文件：不进 config.json，不参与引擎/风控/preflight，
+// 也不会被「保存配置」覆盖掉。
+const UI_PREFS_FILE = join(ROOT, 'ui_prefs.json');
+// 只读数据快照：由独立子进程 ui/data_refresher.js 定时写入。
+// 主进程只读这个文件（statSync + readFileSync，微秒级），永不因行情/持仓而 spawnSync。
+const SNAPSHOT_FILE = join(ROOT, 'data', 'readonly_snapshot.json');
+const REFRESHER_SCRIPT = join(HERE, 'data_refresher.js');
+// 高频价格快照：由独立子进程 ui/price_refresher.js 只拉 SWAP 行情（~1.6s 一轮），
+// 覆盖浮层所有关注币，让价格数字几秒内就变化。与低频快照分开，互不拖累。
+const PRICE_SNAPSHOT_FILE = join(ROOT, 'data', 'price_snapshot.json');
+const PRICE_REFRESHER_SCRIPT = join(HERE, 'ws_price.js');
+const THEMES = Object.freeze(['system', 'light', 'dark']);
+const HOST = process.env.OKX_UI_HOST || '127.0.0.1';
+const PORT = Number(process.env.OKX_UI_PORT || 8765);
+const UI_HEADER = 'x-okx-ui';
+
+process.chdir(ROOT); // 让 engine 的相对 logPath 与子进程 cwd 一致
+
+// 只读展示用「主流币种」清单（已用官方 CLI `market tickers` 逐个核实真实存在）。
+// 它们绝不写入 scope.sectors，不产生任何信号/委托，与「已确认交易范围」无关。
+// 现货页只是只读看行情；交易范围仍被五层白名单锁定为 SWAP/FUTURES。
+// 10 个不同主流币种（只用行情展示，绝不写入 scope.sectors）。均已核实是 OKX 真实存在的 USDT 永续。
+const MAINSTREAM_CONTRACT = ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'ADA', 'LINK', 'AVAX', 'OKB']
+  .map((c) => ({ instId: `${c}-USDT-SWAP`, instType: 'SWAP', sector: '主流永续合约' }));
+const MAINSTREAM_SPOT = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'LINK', 'AVAX', 'OKB']
+  .map((c) => ({ instId: `${c}-USDT`, instType: 'SPOT', sector: '主流现货' }));
+
+// 兼容旧 /api/symbols 的一键候选输出。
+// 用户已确认：交易范围与盯盘货币的候选都只保留 BTC/ETH 两个，其余候选删掉；
+// 需要别的标的时用「手动添加 instId」。
+const SWAP_PRESETS = MAINSTREAM_CONTRACT.filter((s) => ['BTC-USDT-SWAP', 'ETH-USDT-SWAP'].includes(s.instId))
+  .map((s) => ({ instId: s.instId, instType: s.instType, sector: '常用永续合约' }));
+const SPOT_PRESETS = MAINSTREAM_SPOT.filter((s) => ['BTC-USDT', 'ETH-USDT'].includes(s.instId))
+  .map((s) => ({ instId: s.instId, instType: s.instType, sector: '常用现货' }));
+
+// 循环管理。
+//
+// watch 只有一个（盯盘不需要分盘）。
+// trade 有两个：'trade:live'（实盘）和 'trade:demo'（模拟盘）——
+// 双盘并行时各跑各的进程，各读各的配置，各写各的台账/日志，互不干扰。
+// 旧的 'trade' 键保留为「跟随当前生效盘」的别名，兼容老前端与老调用。
+const loops = { watch: null, trade: null, 'trade:live': null, 'trade:demo': null };
+const loopLog = { watch: [], trade: [], 'trade:live': [], 'trade:demo': [] };
+
+// ---- 循环的进程号落盘 ----
+// 面板重启（版本升级自动重启、手动重启、崩溃、DSH 重启）会丢掉内存里的 child 句柄，
+// 但 spawn 出来的交易子进程是独立进程，可能还活着继续下单。那样界面会显示「未运行」
+// （勾选框不勾），而实盘在无人监管地自动交易 —— 这正是「没勾选却自动下单」的根因。
+// 所以把 pid 落到 data/loops.json：启动时据此恢复「运行中」状态；对没登记的孤儿交易
+// 进程一律终止（安全底线：无人监管的自动下单进程绝不允许继续跑）。
+const LOOPS_FILE = join(ROOT, 'data', 'loops.json');
+let loopState = {};   // slot -> { pid, startedAt, cfgFile }
+
+function saveLoopState() {
+  try {
+    mkdirSync(dirname(LOOPS_FILE), { recursive: true });
+    writeFileSync(LOOPS_FILE, JSON.stringify(loopState, null, 2) + '\n', 'utf8');
+  } catch (e) {
+    console.log(`[okx-ui] 循环状态落盘失败: ${redact(e.message)}`);
+  }
+}
+
+function loadLoopState() {
+  try {
+    if (!existsSync(LOOPS_FILE)) return {};
+    return parseLoopState(readFileSync(LOOPS_FILE, 'utf8'));
+  } catch { return {}; }
+}
+
+const pidAlive = _pidAlivePure;
+
+// 某槽位是否真的在跑：优先看内存里的子进程，其次看落盘 pid 是否还活着。
+function loopAlive(slot) {
+  const c = loops[slot];
+  if (c && !c.killed) return true;
+  const rec = loopState[slot];
+  return !!(rec && pidAlive(rec.pid));
+}
+
+// 面板启动时对账：死 pid 清掉；仍活着的交易进程恢复为「运行中」；
+// 没登记过的交易进程一律终止，避免无人监管地继续下单。
+function reconcileLoopsOnBoot() {
+  const saved = loadLoopState();
+  const { keep, dropped } = reconcileDecision(saved, pidAlive);
+  loopState = keep;
+  for (const slot of dropped) console.log(`[okx-ui] 循环 ${slot} 的进程已不在，清理记录`);
+  for (const [slot, rec] of Object.entries(keep)) {
+    console.log(`[okx-ui] 检测到上次的${slot === 'watch' ? '盯盘' : '交易'}进程仍在（${slot} pid=${rec.pid}），恢复为运行中`);
+  }
+  for (const pid of orphanTradePids(findTradeProcesses(), loopState)) {
+    try {
+      process.kill(pid, 'SIGTERM');
+      console.log(`[okx-ui] 已终止未登记的交易进程 pid=${pid}（无人监管，不能继续下单）`);
+    } catch { /* ignore */ }
+  }
+  saveLoopState();
+
+  // 用户「勾选过」的意图要在重启后继续生效：进程被面板重启带走、但 desired 仍为 true
+  // 的槽位自动重新拉起，否则勾选框每次重启都会自己消失（用户反复报的就是这个）。
+  const resume = Object.keys(saved).filter((slot) => saved[slot]?.desired === true && slot !== 'watch' && !loopAlive(slot));
+  for (const slot of resume) {
+    const r = startLoop(slot, { confirm: true, autoResume: true });
+    if (r?.ok) console.log(`[okx-ui] 已按上次勾选自动恢复 ${slot} 循环（pid=${r.pid}）`);
+    else console.log(`[okx-ui] 未能自动恢复 ${slot}：${r?.error || '未知原因'}`);
+  }
+}
+
+
+// 双盘并行：两个 trade 循环各自的配置副本（运行时生成，不进 profiles）。
+const RUN_CONFIG_DIR = join(ROOT, 'data', 'run');
+// 某盘的运行配置文件路径：data/run/<id>.json
+function runConfigPath(profileId) {
+  return join(RUN_CONFIG_DIR, `${profileId}.json`);
+}
+// 解析循环 kind → profile id。'trade' 表示「当前生效的那个盘」。
+function profileOfLoop(kind) {
+  if (kind === 'trade:live') return 'live';
+  if (kind === 'trade:demo') return 'demo';
+  if (kind === 'trade') {
+    const p = activeProfileId(readConfig());
+    return p === 'live' ? 'live' : 'demo';
+  }
+  return null;
+}
+
+function readConfig() { return loadConfig(CONFIG_FILE); }
+
+// ---------------- 实盘 / 模拟盘 两份配置 ----------------
+// config.profiles.json 里各存一份完整配置；config.json 是「当前生效」的那份。
+// 读 profiles 时若文件不存在/损坏，自动用当前配置拆一份建起来（首次运行不丢东西）。
+function readProfilesSafe() {
+  const p = readProfiles(PROFILES_FILE);
+  if (p) return p;
+  const cur = readConfig();
+  const act = activeProfileId(cur);
+  const split = splitIntoProfiles(cur, act);
+  try { writeProfiles(PROFILES_FILE, split); } catch { /* 写不了也不影响主流程 */ }
+  return split;
+}
+
+// 把当前生效的配置写回它所属的 profile（保证两边同步，不互相覆盖）。
+function syncActiveProfile(config) {
+  try {
+    const p = readProfilesSafe();
+    const id = activeProfileId(config);
+    p[id] = normalizeProfileConfig(id, config);
+    writeProfiles(PROFILES_FILE, p);
+    return { ok: true, profile: id };
+  } catch (e) {
+    // profiles 写失败不应该阻断主流程（config.json 已经落盘了），只记录不抛。
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
+// 切换 profile：把目标那份整份写进 config.json（引擎零改动地继续读它）。
+function switchProfile(target) {
+  const id = PROFILE_IDS.includes(String(target)) ? String(target) : null;
+  if (!id) throw new Error(`未知运行模式：${target}（可选 ${PROFILE_IDS.join(' / ')}）`);
+  const p = readProfilesSafe();
+  const src = p[id];
+  if (!src || typeof src !== 'object') throw new Error(`没有 ${PROFILE_LABELS[id]} 这份配置，无法切换`);
+  const next = normalizeProfileConfig(id, src);
+  // 落 config.json（引擎读的那份）
+  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  // 再同步回 profiles，保证两边完全一致
+  p[id] = next;
+  writeProfiles(PROFILES_FILE, p);
+  return { ok: true, profile: id, label: PROFILE_LABELS[id], mode: next.mode, dryRun: next.engine?.dryRun === true };
+}
+
+// 界面用的 profile 摘要（不把整份配置抖给前端，只给关键字段做对比展示）。
+function profilesView() {
+  const p = readProfilesSafe();
+  const cur = readConfig();
+  const active = activeProfileId(cur);
+  const brief = (id) => {
+    const c = p[id] || {};
+    const dryRun = c.engine?.dryRun === true;
+    return {
+      id,
+      label: PROFILE_LABELS[id],
+      exists: !!c,
+      mode: c.mode || id,
+      dryRun,
+      // 会不会真的向交易所下单：
+      //   dryRun=false 才会下单；mode 决定打到哪里去（live=真钱，demo=沙盒假钱）。
+      ordersEnabled: !dryRun,
+      // 下单去向（人话）：实盘真钱 / 模拟盘假钱 / 只演练不下单
+      tradingTarget: dryRun ? '只演练，不下单' : (c.mode === 'live' ? '实盘真实下单（真钱）' : '模拟盘真实下单（假钱）'),
+      budgetUsd: c.engine?.budgetUsd ?? null,
+      strategyId: c.strategy?.strategyId ?? null,
+      tier: c.strategy?.tier ?? null,
+      bar: c.strategy?.bar ?? null,
+      uid: c.account?.uid ?? null,
+      scopeCount: Object.values(c.scope?.sectors || {}).reduce((n, a) => n + (Array.isArray(a) ? a.length : 0), 0),
+      // 该盘是否允许同币种多空并存（前端勾选框状态来源）。
+      allowHedge: c.engine?.allowHedge === true,
+    };
+  };
+  return {
+    active,
+    activeLabel: PROFILE_LABELS[active],
+    file: PROFILES_FILE,
+    items: PROFILE_IDS.map(brief),
+    // 两个盘各自的交易循环是否在跑（前端勾选框的状态来源）。
+    // 实盘和模拟盘各是一个独立进程，可以同时开。
+    loops: {
+      tradeLive: loopAlive('trade:live'),
+      tradeDemo: loopAlive('trade:demo'),
+    },
+  };
+}
+
+// 分别设置实盘/模拟盘的程序可支配总金额。
+// 关键：两份预算互不影响，改哪份只动哪份；若改的是当前生效盘，同步 config.json；
+// 若该盘交易循环正在跑，顺带重建运行副本（进程需重启才真正生效，返回里标注）。
+function setProfileBudget(profileId, value) {
+  const id = PROFILE_IDS.includes(String(profileId)) ? String(profileId) : null;
+  if (!id) throw new Error(`未知运行模式：${profileId}`);
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new Error('请填一个大于 0 的金额（USDT）');
+  const p = readProfilesSafe();
+  // 只改这一份的预算，绝不碰另一份（纯函数，便于回归测试）
+  const applied = setProfileBudgetValue(p, id, n);
+  writeProfiles(PROFILES_FILE, applied.profiles);
+
+  const cur = readConfig();
+  const active = activeProfileId(cur);
+  let configSynced = false;
+  if (active === id) {
+    // 当前生效的就是这一份 → 同步 config.json（引擎读的那份）
+    const next = structuredClone(cur);
+    next.engine = { ...(next.engine || {}), budgetUsd: n };
+    mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+    writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    configSynced = true;
+  }
+
+  // 该盘循环正在跑 → 重建运行副本；但进程已加载旧值，需重启才生效
+  const kind = 'trade:' + id;
+  let runConfigUpdated = false;
+  if (loopAlive(kind)) {
+    const run = buildRunConfig(id);
+    runConfigUpdated = run.ok;
+  }
+  return {
+    ok: true, profile: id, label: PROFILE_LABELS[id], budgetUsd: n,
+    configSynced, runConfigUpdated,
+    needRestart: loopAlive(kind),
+    profiles: profilesView(),
+  };
+}
+
+// ---------------- 界面偏好（主题） ----------------
+// 只读/只写 ui_prefs.json；任何异常都退回默认值，绝不让界面因为偏好文件坏掉而打不开。
+const UI_PREFS_DEFAULT = Object.freeze({ theme: 'system' });
+
+function readUiPrefs() {
+  let raw = {};
+  try {
+    if (existsSync(UI_PREFS_FILE)) raw = JSON.parse(readFileSync(UI_PREFS_FILE, 'utf8')) || {};
+  } catch {
+    raw = {};
+  }
+  const theme = THEMES.includes(raw.theme) ? raw.theme : UI_PREFS_DEFAULT.theme;
+  return { theme };
+}
+
+function saveUiPrefs(patch) {
+  const cur = readUiPrefs();
+  const next = { ...cur };
+  if (patch && typeof patch === 'object' && 'theme' in patch) {
+    const t = String(patch.theme || '').trim();
+    if (!THEMES.includes(t)) throw new Error(`主题只能是 ${THEMES.join(' / ')}`);
+    next.theme = t;
+  }
+  mkdirSync(dirname(UI_PREFS_FILE), { recursive: true });
+  writeFileSync(UI_PREFS_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  return next;
+}
+
+// 任何从 CLI 回来的错误串都先脱敏，避免密钥/口令经界面回显。
+function redact(s) {
+  return String(s || '')
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '[REDACTED]')
+    .replace(/\b[0-9A-Fa-f]{32}\b/g, '[REDACTED]')
+    .replace(/OK-ACCESS-[A-Z-]+\s*[:=]\s*\S+/gi, 'OK-ACCESS-***: [REDACTED]');
+}
+
+function pfView(pf) {
+  return {
+    canWatch: pf.canWatch,
+    canTrade: pf.canTrade,
+    blockers: pf.blockers,
+    pending: pf.pending,
+    instruments: pf.instruments,
+    tradeTargets: pf.tradeTargets,
+  };
+}
+
+// CORS：只允许本机来源（GUI 侧边栏 / 本机浏览器）跨端口调用。
+// 自定义头 x-okx-ui 会触发预检；这里严格限制 Origin，避免任意站点读写本地服务。
+const ALLOW_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
+function corsOrigin(req) {
+  const o = req.headers.origin;
+  return o && ALLOW_ORIGIN.test(o) ? o : null;
+}
+function applyCors(res, origin) {
+  if (!origin) return;
+  res.setHeader('access-control-allow-origin', origin);
+  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+  res.setHeader('access-control-allow-headers', 'content-type, x-okx-ui');
+  res.setHeader('access-control-max-age', '600');
+  res.setHeader('vary', 'Origin');
+}
+
+function send(res, code, obj) {
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req) {
+  return new Promise((ok, bad) => {
+    let s = '', done = false;
+    req.on('data', (c) => {
+      s += c;
+      if (s.length > 1024 * 1024 && !done) { done = true; bad(new Error('请求体过大（>1MiB）')); }
+    });
+    req.on('end', () => { if (!done) { done = true; ok(s); } });
+    req.on('error', (e) => { if (!done) { done = true; bad(e); } });
+  });
+}
+
+// ---------- 只读数据 ----------
+
+// 涨跌基准：'today' = 北京时间今日（sodUtc8，与 OKX App 行情列表一致，默认）；
+//          '24h'   = 滚动 24 小时（open24h）。两者可差好几个百分点，必须跟用户所见一致。
+// 纯函数与判定都放 engine/config.js，界面与悬浮窗共用同一套口径。
+
+// ---------- 只读数据快照（主进程零 spawnSync） ----------
+// 所有只读 CLI 数据（ticker/持仓/成交/OCO/余额）由独立子进程 ui/data_refresher.js
+// 定时拉好写进 SNAPSHOT_FILE。这里只读文件（微秒级），主进程事件循环再也不被 CLI 阻塞。
+let snapshotMem = { ts: 0, data: null };
+// 按盘的只读快照（双盘并行：实盘/模拟盘各一个 refresher 子进程各写一份）
+const SNAPSHOT_LIVE = join(ROOT, 'data', 'readonly_snapshot-live.json');
+const SNAPSHOT_DEMO = join(ROOT, 'data', 'readonly_snapshot-demo.json');
+const snapshotMemos = new Map();
+function readSnapshot(file = SNAPSHOT_FILE) {
+  let mem = snapshotMemos.get(file);
+  try {
+    if (!existsSync(file)) return mem?.data || (file === SNAPSHOT_FILE ? (snapshotMem.data || {}) : {});
+    const st = statSync(file);
+    if (mem && mem.data && st.mtimeMs <= mem.ts) return mem.data;
+    const j = JSON.parse(readFileSync(file, 'utf8'));
+    mem = { ts: st.mtimeMs, data: j };
+    snapshotMemos.set(file, mem);
+    if (file === SNAPSHOT_FILE) snapshotMem = mem;
+    return j;
+  } catch {
+    return mem?.data || (file === SNAPSHOT_FILE ? (snapshotMem.data || {}) : {});
+  }
+}
+
+// 全市场 ticker 索引：只从快照读，找不到时回空（绝不 spawnSync）。
+// 高频价格快照（SWAP，~1.6s）覆盖到低频完整快照（SPOT/SWAP/FUTURES，~9s）之上，
+// 这样浮层关注的 SWAP 币价格几秒内就新鲜，其余类型币仍走低频快照。
+let bulkFallback = null;
+let priceFallback = null;
+function readPriceSnapshot() {
+  try {
+    if (!existsSync(PRICE_SNAPSHOT_FILE)) return priceFallback || {};
+    const st = statSync(PRICE_SNAPSHOT_FILE);
+    if (priceFallback && st.mtimeMs <= priceMem.ts) return priceFallback;
+    const j = JSON.parse(readFileSync(PRICE_SNAPSHOT_FILE, 'utf8'));
+    priceMem = { ts: st.mtimeMs };
+    priceFallback = j && j.idx ? j.idx : {};
+    return priceFallback;
+  } catch {
+    return priceFallback || {};
+  }
+}
+let priceMem = { ts: 0 };
+function tickerIndex(config) {
+  const snap = readSnapshot();
+  const merged = { ...(snap.idx || {}) };
+  const hot = readPriceSnapshot();
+  Object.assign(merged, hot);   // 高频 SWAP 价格覆盖低频快照
+  if (Object.keys(merged).length) {
+    bulkFallback = merged;
+    return merged;
+  }
+  return bulkFallback || {};
+}
+
+// 批量索引里没有的标的（OPTION / 自定义 / 极少数没进批量表）：只从快照索引找。
+// 主进程绝不 spawnSync（那会把事件循环堵死、浮层超时）——找不到就返回「无行情」。
+function singleTicker(config, instId) {
+  const snap = readSnapshot();
+  const t = snap.idx && snap.idx[instId];
+  if (t) return { value: t, error: null };
+  if (bulkFallback && bulkFallback[instId]) return { value: bulkFallback[instId], error: null };
+  return { value: null, error: '无行情' };
+}
+
+// 用批量索引补上行情 + 涨跌%；索引里没有的（如 OPTION / 自定义）回落到单 ticker。
+function quoteRow(i, config, idx) {
+  let t = idx[i.instId];
+  let missErr = '无行情';
+  if (!t) {
+    const r = singleTicker(config, i.instId);
+    t = r.value;
+    missErr = r.error || missErr;
+    if (!t) {
+      return { ...i, ok: false, last: null, changePct: null, error: missErr };
+    }
+  }
+  const last = Number(t.last);
+  const basis = changeBasisOf(config);
+  return {
+    ...i,
+    ok: true,
+    last: Number.isFinite(last) ? last : null,
+    changePct: changePct(t.last, t.open24h, basis, t.sodUtc8),
+    changeBasis: basis,
+    open24h: Number(t.open24h) || null,
+    high24h: Number(t.high24h) || null,
+    low24h: Number(t.low24h) || null,
+    error: null,
+  };
+}
+function rowsOf(list, config, idx) { return list.map((i) => quoteRow(i, config, idx)); }
+
+// 首页行情：合约 / 现货 两页，每页「主流」+「我的关注」，全部只读、带涨跌%。
+function marketHome(config) {
+  const idx = tickerIndex(config);
+  const pf = preflight(config);
+  const favs = watchSymbols(config);
+  const contractFavs = favs.filter((s) => s.instType !== 'SPOT');  // SWAP/FUTURES/OPTION 归合约页
+  const spotFavs = favs.filter((s) => s.instType === 'SPOT');       // 现货页
+  const contractMain = [...MAINSTREAM_CONTRACT];
+  return {
+    ts: new Date().toISOString(),
+    contract: {
+      mainstream: rowsOf(contractMain, config, idx),
+      favorites: rowsOf(contractFavs, config, idx),
+    },
+    spot: {
+      mainstream: rowsOf(MAINSTREAM_SPOT, config, idx),
+      favorites: rowsOf(spotFavs, config, idx),
+    },
+    // 实际会被扫描的交易目标（scope.sectors ∪ 盯盘里的 SWAP/FUTURES），带涨跌%。
+    confirmed: rowsOf(pf.tradeTargets.slice(0, 60), config, idx),
+  };
+}
+
+// ---------- K 线（行情页下方「坐标图」用） ----------
+// 官方支持：1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 2D 3D 1W 1M 3M。
+// 这里只放常用四档，够看趋势又不会一次拉太多数据。
+const BAR_WHITELIST = Object.freeze(['15m', '1H', '4H', '1D']);
+const CANDLE_LIMIT = 120;      // 一根像素像素都画得清；再多的挤在一起看不清
+
+// 8 秒缓存：K 线不用跟行情一样勤，避免同一根 K 线反复打官方接口。
+const candleCache = new Map();
+
+// 账户身份（uid / 权限）几乎不变：60s 缓存，避免 /api/account 每次都同步 spawnSync
+// 官方 CLI 把事件循环饿死（CLI 单次 ~0.8s，前端每 3s 轮询）。绑定/诊断仍用实时 readIdentity。
+let identityCache = { ts: 0, mode: null, value: null };
+function cachedIdentity(config) {
+  const now = Date.now();
+  if (identityCache.value && identityCache.mode === config?.mode && now - identityCache.ts < 60_000) {
+    return identityCache.value;
+  }
+  const v = readIdentity(config);
+  if (v.ok) identityCache = { ts: now, mode: config?.mode, value: v };
+  return v;
+}
+
+// 持仓 instId 集合：浏览器浮层用来给「我的关注」里已持仓的币种着色。
+// 持仓是私有接口、同步 spawnSync（单次 ~0.7s）；浮层每 5s 轮询，若每次真调会把
+// 单线程事件循环再次饿死（此前 1s 盯盘曾导致「服务未连接」）。故 20s 缓存，按 mode 区分。
+let positionsFallback = { ok: true, positions: [] };
+function cachedPositions(config, snap) {
+  // 只读快照（数据由 data_refresher 子进程拉好）。
+  const s = snap || readSnapshot();
+  if (Array.isArray(s.positions)) {
+    positionsFallback = { ok: true, positions: s.positions };
+    return positionsFallback;
+  }
+  return positionsFallback;
+}
+
+// 程序自有仓位（「我的仓位」卡片专用）：只返回台账里程序自己开的仓。
+// 用户手工仓不在台账里 → 天然不会显示。
+// 关键：不能只看「实盘有同向持仓」就认为程序仓还在 —— 台账那笔可能早被用户手工卖掉，
+// 实盘剩下的是用户自己开的仓（曾把 2.07 张人工 ETH 当成程序仓显示）。
+// 这里用交易所成交记录核对：只统计 clOrdId 带程序前缀的成交，净额 > 0 才算程序仓还在。
+// 成交明细 30s 缓存（与 cachedPositions 同节奏），避免轮询把同步 CLI 打满。
+let fillsFallback = {};
+function cachedFillsFor(config, instIds, snap) {
+  // 只读快照（data_refresher 拉好 fillsMap）。
+  const s = snap || readSnapshot();
+  if (s.fillsMap && Object.keys(s.fillsMap).length) {
+    fillsFallback = s.fillsMap;
+  }
+  return fillsFallback;
+}
+
+// OCO 挂单：每笔 OCO = 一笔程序开仓（分仓显示要用）。只读快照。
+let algoFallback = {};
+function cachedAlgoOrders(config, instIds, snap) {
+  const s = snap || readSnapshot();
+  if (s.algoMap && Object.keys(s.algoMap).length) {
+    algoFallback = s.algoMap;
+  }
+  return algoFallback;
+}
+
+// 浮点残差过滤：平仓后成交张数累加可能残留 ~1e-15 的量级（IEEE754），
+// 这种"仓位"既不真实也不可平（低于最小 lotSz），显示出来只会让用户困惑
+// （曾出现张数列显示 7.105427357601002e-15）。阈值 1e-8 比最小合法 0.01 张小 6 个数量级。
+const MIN_VISIBLE_SZ = 1e-8;
+function visiblePos(p) {
+  const sz = Math.abs(Number(p?.pos) || 0);
+  return Number.isFinite(sz) && sz >= MIN_VISIBLE_SZ;
+}
+
+function programPositions(config, snap) {
+  const s = snap || readSnapshot();
+  const led = readLedger(config);
+  if (led.error) return { ok: false, error: led.error, positions: [] };
+  const entries = led.entries || [];
+  const live = cachedPositions(config, s);
+  const liveRows = (live && Array.isArray(live.positions)) ? live.positions : [];
+
+  // 查成交的标的 = 台账合约 ∪ 所有交易标的。
+  // 2026-11-26 事故：SOL 空单漏记台账 → 只查台账合约就发现不了它。
+  const tradeInstIds = (() => {
+    try {
+      return preflight(config).tradeTargets.map((t) => String(t.instId).toUpperCase());
+    } catch { return []; }
+  })();
+  const instIds = [...new Set([
+    ...entries.map((e) => String(e.instId).toUpperCase()),
+    ...tradeInstIds,
+  ])];
+  const fillsMap = instIds.length ? cachedFillsFor(config, instIds, s) : {};
+
+  // 独立敞口：从成交里找「clOrdId=okxa 开仓仍净持有」的仓位（含台账漏记的）。
+  const exposure = programExposureFromFills(fillsMap);
+  const exposureKeys = new Set(exposure.positions.map((p) => `${p.instId}|${p.posSide}`));
+
+  const positions = [];
+  for (const e of entries) {
+    const instId = String(e.instId).toUpperCase();
+    const posSide = String(e.posSide || '');
+    // 程序单成交净额：<= 0 说明这笔程序仓已被平掉（无论实盘还有没有用户的人工仓）
+    const fills = fillsMap[instId];
+    if (Array.isArray(fills)) {
+      const own = netOwnFromFills(fills, posSide, Date.parse(e.ts) || 0);
+      if (!(own.net > 0)) continue;   // 程序仓已不存在 → 不显示
+    }
+    const key = `${instId}|${posSide}`;
+    const cands = liveRows.filter((r) => `${r.instId}|${r.posSide}` === key);
+    let best = null;
+    let bestDiff = Infinity;
+    for (const r of cands) {
+      const d = Math.abs(Number(r.pos) - Math.abs(Number(e.sz) || 0));
+      if (d < bestDiff) { bestDiff = d; best = r; }
+    }
+    positions.push({
+      instId,
+      posSide,
+      pos: String(e.sz),
+      exchangePos: best ? best.pos : null,   // 交易所合并持仓（比台账条目更权威）
+      upl: best ? best.upl : null,
+      avgPx: best ? (best.avgPx ?? null) : null,
+      notional: e.notional ?? null,
+      margin: e.margin ?? null,
+      recovered: !!e.recovered,
+      // 程序仓判定：程序下单必带 clOrdId；缺 clOrdId 的是「人工仓补记」（recovered），
+      // 前端浮窗按 source 过滤，只显示 program。
+      source: e.source || (e.clOrdId ? 'program' : 'manual'),
+      clOrdId: e.clOrdId || null,
+      ts: e.ts || null,
+    });
+  }
+
+  // 补显示「台账漏记、但成交确认仍是程序敞口」的仓位（2026-11-26 事故：SOL 空 17.87 张）。
+  // 这些仓因为 bug 没进台账，之前「我的仓位」完全看不到——这里从独立敞口补回来。
+  const shownKeys = new Set(positions.map((p) => `${p.instId}|${p.posSide}`));
+  for (const ex of exposure.positions) {
+    const key = `${ex.instId}|${ex.posSide}`;
+    if (shownKeys.has(key)) continue;   // 台账已显示的不再重复
+    // 从实盘行取开仓均价/盈亏/名义/保证金（拿不到就留空，不猜）
+    const cands = liveRows.filter((r) => `${r.instId}|${r.posSide}` === key);
+    let best = null, bestDiff = Infinity;
+    for (const r of cands) {
+      const d = Math.abs(Number(r.pos) - Number(ex.netSz));
+      if (d < bestDiff) { bestDiff = d; best = r; }
+    }
+    positions.push({
+      instId: ex.instId,
+      posSide: ex.posSide,
+      pos: String(ex.netSz),
+      exchangePos: best ? (best.pos ?? null) : null,
+      upl: best ? (best.upl ?? null) : null,
+      avgPx: best ? (best.avgPx ?? null) : null,
+      notional: best ? (best.notionalUsd ?? null) : null,
+      margin: best ? (best.margin ?? null) : null,
+      recovered: true,   // 标记为「台账漏记补显示」，界面可提示
+      source: 'program', // 成交确认是程序敞口（clOrdId 前缀 okxa），算程序仓
+      clOrdId: null,
+      ts: null,
+    });
+  }
+  // ---- 分仓显示：同一 instId|posSide 若有多笔独立开仓（多笔 OCO 挂单），拆成多行 ----
+  // 交易所持仓是合并的（如 SOL 17.87 张一行），但每笔开仓有独立 OCO（2.55 张/笔）。
+  // 用 OCO 挂单把合并仓拆回逐笔，方便用户看清每笔的开仓价、止损止盈。
+  try {
+    const algoMap = cachedAlgoOrders(config, [...new Set(positions.map((p) => String(p.instId).toUpperCase()))], s);
+    const split = [];
+    for (const p of positions) {
+      const algos = (algoMap[String(p.instId).toUpperCase()] || [])
+        .filter((a) => String(a.posSide || '').toLowerCase() === String(p.posSide || '').toLowerCase());
+      if (algos.length <= 1) { split.push(p); continue; }  // 单笔或查不到 → 保持原样
+      // 每笔 OCO 的 sz 即该笔开仓张数；开仓批次按 cTime 排序。
+      const sorted = [...algos].sort((a, b) => Number(a.cTime) - Number(b.cTime));
+      // 按每笔张数占合并仓的比例，拆分合并仓的 upl/名义/保证金，避免每笔都显示总盈亏。
+      const totalSz = sorted.reduce((s, a) => s + Math.abs(Number(a.sz) || 0), 0);
+      const mergedSz = Math.abs(Number(p.exchangePos) || Number(p.pos) || 0) || totalSz;
+      const numOrNull = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+      sorted.forEach((a, i) => {
+        const sz = Math.abs(Number(a.sz) || 0);
+        if (!(sz > 0)) return;
+        const share = totalSz > 0 ? sz / totalSz : sz / mergedSz;
+        const scale = (v) => { const n = numOrNull(v); return n == null ? null : n * share; };
+        split.push({
+          ...p,
+          pos: String(sz),
+          upl: scale(p.upl),
+          notional: scale(p.notional),
+          margin: scale(p.margin),
+          algoId: a.algoId || null,
+          slTriggerPx: a.slTriggerPx != null ? Number(a.slTriggerPx) : null,
+          tpTriggerPx: a.tpTriggerPx != null ? Number(a.tpTriggerPx) : null,
+          openedAt: a.cTime ? new Date(Number(a.cTime)).toISOString() : null,
+          partIndex: i + 1,
+          partCount: sorted.length,
+        });
+      });
+    }
+    return { ok: true, positions: split.filter(visiblePos) };
+  } catch {
+    // 分仓失败就退回合并显示，不影响主流程
+    return { ok: true, positions: positions.filter(visiblePos) };
+  }
+}
+
+
+// 读某个盘的「运行副本」配置：data/run/<id>.json 才有该盘独立的台账/日志路径。
+// 没有运行副本时用当前配置派生一份（台账仍按盘分开）。
+function runConfigOf(id) {
+  const cfg = (() => {
+    try { return JSON.parse(readFileSync(runConfigPath(id), 'utf8')); } catch { return null; }
+  })() || JSON.parse(JSON.stringify(readConfig()));
+  cfg.mode = id;
+  cfg.profile = id;
+  cfg.engine = { ...(cfg.engine || {}) };
+  if (!cfg.engine.programLedger) cfg.engine.programLedger = `./data/program_positions-${id}.json`;
+  if (!cfg.engine.logPath) cfg.engine.logPath = `./data/events-${id}.jsonl`;
+  return cfg;
+}
+
+// 双盘程序仓：各自读自己的台账 + 自己的只读快照，并打上 mode 标记。
+function dualProgramPositions() {
+  const out = {};
+  for (const id of ['live', 'demo']) {
+    const cfg = runConfigOf(id);
+    const snapFile = id === 'live' ? SNAPSHOT_LIVE : SNAPSHOT_DEMO;
+    const snap = readSnapshot(snapFile);
+    const has = Object.keys(snap || {}).length > 0;
+    const pos = programPositions(cfg, has ? snap : readSnapshot());
+    (pos.positions || []).forEach((x) => { x.mode = id; });
+    out[id] = { ...pos, loop: loopAlive('trade:' + id), ledger: cfg.engine.programLedger };
+  }
+  return out;
+}
+
+// 手动平掉一个「程序自己的」仓位（设置页「我的仓位」表格的平仓按钮）。
+// 安全边界：
+//   - 只接受台账里确实存在的 instId+posSide，绝不凭前端传来的数字直接下单；
+//   - 复用 closePlan 生成 reduceOnly 市价单 —— 张数算多了也只会减到 0，绝不会反手开新仓；
+//   - 无 minSz/张数异常（浮点残差）直接拒绝；
+//   - 走 preflight 门禁：门禁未过只记录平仓意图，不真实下单（fail-safe）；
+//   - 成功后从台账摘掉该条并落盘，释放预算额度；
+//   - 所有写操作由 POST 路由的 x-okx-ui 同源头保护。
+function closeMyPosition(config, body) {
+  const instId = String(body?.instId || '').trim().toUpperCase();
+  const posSide = String(body?.posSide || '').trim().toLowerCase();
+  if (!instId || !/^(long|short)$/.test(posSide)) {
+    return { ok: false, error: '缺少有效的 instId / posSide' };
+  }
+  if (body?.confirm !== true) {
+    return { ok: false, error: '平仓会真实下单，需要显式确认' };
+  }
+  const led = readLedger(config);
+  if (led.error) return { ok: false, error: led.error };
+  // 只认台账里的程序仓，且张数必须有效（浮点残差 < 1e-8 视为已平，拒绝）。
+  const entry = (led.entries || []).find((e) =>
+    String(e.instId).toUpperCase() === instId &&
+    String(e.posSide || '').toLowerCase() === posSide);
+  if (!entry) return { ok: false, error: '台账里没有这笔程序仓（人工仓不可由程序平）' };
+  const plan = closePlan(entry, entry.instType, config);
+  if (!plan.ok) return { ok: false, error: plan.reason };
+  // 台账张数可能不是 lotSz 的整数倍（多次部分止盈累减的浮点残差、或历史手工改过），
+  // 直接下单会被交易所拒（51121）。这里按合约规格对齐到 lotSz 向下取整；
+  // 不足最小张数就明确报错，而不是发一笔必然被拒的单。
+  if (plan.order.instType !== 'SPOT') {
+    const spec = contractSpec(config, plan.order.instType, plan.order.instId);
+    const lotSz = Number(spec?.lotSz) > 0 ? Number(spec.lotSz) : null;
+    if (lotSz) {
+      const aligned = roundToLot(Number(plan.order.sz), lotSz, spec.minSz);
+      if (aligned == null) {
+        return { ok: false, error: `台账张数 ${plan.order.sz} 不足最小下单量 ${spec.minSz}（lotSz=${lotSz}），无法平仓` };
+      }
+      plan.order.sz = aligned;
+    }
+  }
+  const pf = preflight(config);
+  const clOrdId = makeClOrdId(Math.floor(Math.random() * 1000));
+  if (!pf.canTrade) {
+    emit(config, 'close_intent', {
+      ...plan.order, clOrdId,
+      note: '手动平仓：门禁未过，只记录意图，未真实下单',
+      blockers: pf.blockers,
+    });
+    return { ok: false, error: '自动买卖门禁未通过，未真实下单：\n' + pf.blockers.join('\n') };
+  }
+  const res = trade.place(config, plan.order.instType, { ...plan.order, clOrdId });
+  if (!res.ok) {
+    emit(config, 'close_error', { instId, posSide, argv: res.argv, error: res.error });
+    return { ok: false, error: `平仓下单失败：${res.error}` };
+  }
+  const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+  emit(config, 'position_closed', {
+    instId, posSide, sz: plan.order.sz,
+    ordId: ord?.ordId || null, clOrdId,
+    reason: '设置页手动平仓',
+  });
+  // 从台账摘掉该条，释放额度
+  const kept = (led.entries || []).filter((e) => e !== entry);
+  const w = writeLedger(config, kept);
+  if (!w.ok) {
+    alert(config, 'critical', `平仓成功但从台账摘除失败（请手动核对）：${instId} ${posSide} — ${w.error}`);
+  }
+  return { ok: true, instId, posSide, sz: plan.order.sz, ordId: ord?.ordId || null, ledgerUpdated: w.ok };
+}
+
+// 手动买卖：在看板行情行点「买入 / 卖出」直接下的市价单。
+// 与自动策略仓分开：这是用户主动操作，不写程序台账、程序不代管其风控/平仓。
+// 安全闸：必须 confirm=true + 过 preflight 门禁（未过只记录意图，绝不真实下单）。
+function manualOrder(config, body) {
+  const instId = String(body?.instId || '').trim().toUpperCase();
+  const instType = String(body?.instType || '').trim().toUpperCase();
+  const side = String(body?.side || '').trim().toLowerCase();
+  const szRaw = body?.sz;
+  const sz = Number(szRaw);
+  if (!instId || !isValidInstId(instId)) return { ok: false, error: 'instId 不合法' };
+  if (!ALLOWED_INST_TYPES.includes(instType)) {
+    return { ok: false, error: `买卖仅支持 ${ALLOWED_INST_TYPES.join('/')}，拒绝 ${instType}` };
+  }
+  if (!['buy', 'sell'].includes(side)) return { ok: false, error: 'side 必须是 buy 或 sell' };
+  if (!Number.isFinite(sz) || sz <= 0) return { ok: false, error: 'sz 必须是正数（币数量 / 合约张数）' };
+  if (body?.confirm !== true) return { ok: false, error: '手动买卖会真实下单，需要显式确认' };
+
+  const isSpot = instType === 'SPOT';
+  // 现货现金账户：tdMode=cash，无 posSide；合约：按 side 定 long/short，tdMode 用配置档位。
+  const mgnMode = resolveTdMode(config);
+  const order = {
+    instId, instType, side, ordType: 'market', sz,
+    tdMode: isSpot ? 'cash' : mgnMode,
+    ...(isSpot ? {} : { posSide: side === 'buy' ? 'long' : 'short' }),
+  };
+  const pf = preflight(config);
+  const clOrdId = makeClOrdId(Math.floor(Math.random() * 1000));
+  if (!pf.canTrade) {
+    emit(config, 'manual_order_intent', {
+      ...order, clOrdId,
+      note: '手动买卖：门禁未过，只记录意图，未真实下单',
+      blockers: pf.blockers,
+    });
+    return { ok: false, error: '自动买卖门禁未通过，未真实下单：\n' + pf.blockers.join('\n') };
+  }
+  const res = trade.place(config, instType, { ...order, clOrdId });
+  if (!res.ok) {
+    emit(config, 'manual_order_error', { ...order, clOrdId, argv: res.argv, error: res.error });
+    return { ok: false, error: `下单失败：${res.error}` };
+  }
+  const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+  emit(config, 'manual_order_placed', {
+    ...order, clOrdId, ordId: ord?.ordId || null,
+    reason: '看板行情行手动买卖', note: '用户手动单，不写入程序台账，程序不代管其风控/平仓',
+  });
+  return { ok: true, instId, instType, side, sz, ordId: ord?.ordId || null, clOrdId };
+}
+
+// 把风控里的「止损% / 止盈%」同步到已有程序仓位的交易所挂单。
+//
+// 为什么需要：止盈止损是下单时一次性挂到交易所的 OCO 算法单上，
+// 之后改 config.json 的 risk.stopLossPct / takeProfitPct，那些挂单不会自己变。
+//
+// 口径：以**开仓均价 avgPx** 为基准（不是现价），多单 SL=avg×(1−sl%)、TP=avg×(1+tp%)，
+// 空单反过来；价格按合约 tickSz 对齐。这样和策略开仓时的算法一致，
+// 也保证「止损永远在成本价的亏损侧」，不会因为现价漂移把止损挂到盈利区。
+//
+// 逐条返回结果，任何一条失败都不影响其它条，也不会让配置保存失败。
+function syncRiskToPositions(config) {
+  const slPct = Number(config?.risk?.stopLossPct);
+  const tpPct = Number(config?.risk?.takeProfitPct);
+  const out = { ok: true, slPct, tpPct, synced: [], failed: [], skipped: [] };
+  if (!Number.isFinite(slPct) || slPct <= 0) {
+    out.ok = false; out.error = 'stopLossPct 不是有效数字，未同步';
+    return out;
+  }
+  if (!Number.isFinite(tpPct) || tpPct <= 0) {
+    out.ok = false; out.error = 'takeProfitPct 不是有效数字，未同步';
+    return out;
+  }
+
+  const pp = programPositions(config);
+  if (!pp.ok) { out.ok = false; out.error = pp.error || '读取程序仓位失败'; return out; }
+
+  for (const p of pp.positions || []) {
+    const instId = String(p.instId || '').toUpperCase();
+    const posSide = String(p.posSide || '').toLowerCase();
+    const avg = Number(p.avgPx);
+    const tag = `${instId} ${posSide}`;
+    if (!instId) continue;
+    if (!Number.isFinite(avg) || avg <= 0) {
+      out.skipped.push({ instId, posSide, reason: '拿不到开仓均价 avgPx，跳过（不猜止损位）' });
+      continue;
+    }
+
+    // 合约规格：拿 tickSz 对齐价格
+    const spec = contractSpec(config, 'SWAP', instId);
+    if (!spec.ok) {
+      out.failed.push({ instId, posSide, error: `合约规格取不到：${spec.error}` });
+      continue;
+    }
+    const isLong = posSide !== 'short';
+    const slPx = roundToTick(isLong ? avg * (1 - slPct / 100) : avg * (1 + slPct / 100), spec.tickSz);
+    const tpPx = roundToTick(isLong ? avg * (1 + tpPct / 100) : avg * (1 - tpPct / 100), spec.tickSz);
+
+    // 找这条仓位的止损止盈挂单（OCO，reduceOnly，方向与仓位相反）
+    const ao = trade.algoOrders(config, 'SWAP', instId);
+    if (!ao.ok) {
+      out.failed.push({ instId, posSide, error: `查询挂单失败：${ao.error}` });
+      continue;
+    }
+    let rows = Array.isArray(ao.data) ? ao.data : [];
+    if (rows.length && Array.isArray(rows[0]?.data)) rows = rows[0].data;
+    const live = rows.filter((o) => o && o.state === 'live'
+      && String(o.posSide || '').toLowerCase() === posSide
+      && (o.slTriggerPx || o.tpTriggerPx));
+    if (!live.length) {
+      out.skipped.push({ instId, posSide, reason: '这条仓位没有存活的止损止盈挂单（可能已被触发或手工撤掉）' });
+      continue;
+    }
+
+    for (const o of live) {
+      const algoId = o.algoId;
+      if (!algoId) continue;
+      const curSl = extractNumber(o.slTriggerPx);
+      const curTp = extractNumber(o.tpTriggerPx);
+      // 两个触发价都没变就不必打接口（省一次 CLI，也避免无意义的 amend）
+      const sameSl = curSl != null && Math.abs(curSl - slPx) < spec.tickSz / 2;
+      const sameTp = curTp != null && Math.abs(curTp - tpPx) < spec.tickSz / 2;
+      if (sameSl && sameTp) {
+        out.synced.push({ instId, posSide, algoId, slTriggerPx: slPx, tpTriggerPx: tpPx, changed: false });
+        continue;
+      }
+      const r = trade.algoAmend(config, 'SWAP', instId, algoId, { slTriggerPx: slPx, tpTriggerPx: tpPx });
+      if (!r.ok) {
+        out.failed.push({ instId, posSide, algoId, error: r.error });
+        continue;
+      }
+      out.synced.push({
+        instId, posSide, algoId, changed: true,
+        from: { slTriggerPx: curSl, tpTriggerPx: curTp },
+        slTriggerPx: slPx, tpTriggerPx: tpPx,
+      });
+    }
+  }
+  return out;
+}
+
+// 链路体检 doctor() 里两个同步 CLI（BTC-USDT ticker + balance）也容易被前端
+// loadState（每 3s）带着刷：实测 ticker 单进程 89% CPU 把事件循环饿死，health 排队超时
+// → 代理误报「服务未连接」。这里 20s 缓存（按 mode 区分），无论成败都缓存，
+// 保证鉴权失败时也不会反复 spawn 打满 CPU；显式诊断走 authDiagnose 不受影响。
+let doctorFallback = { t: { ok: false, error: '数据加载中' }, b: { ok: false, error: '数据加载中' } };
+function cachedDoctorCli(config) {
+  // 只读快照（data_refresher 拉好 doctor）。
+  const snap = readSnapshot();
+  if (snap.doctor && snap.doctor.t && snap.doctor.b) {
+    doctorFallback = snap.doctor;
+  }
+  return doctorFallback;
+}
+
+function candlesFor(config, instId, bar) {
+  const key = `${instId}|${bar}`;
+  const hit = candleCache.get(key);
+  // K 线缓存 30s 起：一根 1H K 线一秒内不会变；单次拉取是同步 CLI（1~2s），
+  // 缓存太短会把事件循环反复占住，health 都排不上队。
+  if (hit && Date.now() - hit.ts < Math.max(30_000, refreshMsOf(config) * 2)) return hit.value;
+
+  const r = market.candles(config, instId, bar, CANDLE_LIMIT);
+  if (!r.ok) {
+    const value = { ok: false, instId, bar, candles: [], error: redact(r.error) };
+    candleCache.set(key, { ts: Date.now(), value });
+    return value;
+  }
+  const rows = parseCandles(r.data);
+  // 官方返回「最新在前」，图表要「旧→新」，这里翻成升序。
+  const candles = rows.slice().reverse().map((c) => ({
+    ts: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, vol: c.vol,
+    confirmed: c.confirmed,
+  }));
+  const value = { ok: true, instId, bar, count: candles.length, candles, error: null };
+  if (candles.length) candleCache.set(key, { ts: Date.now(), value });
+  return value;
+}
+
+// 行情状态诊断（策略适配提示用）：复用 K 线缓存，对「代表性标的」算一次 regime。
+// 标的优先级：第一个交易目标 → 第一个盯盘 SWAP/FUTURES → BTC-USDT-SWAP。
+// 只读、纯提示，绝不进入下单决策。
+function regime() {
+  const config = readConfig();
+  const pf = preflight(config);
+  const bar = config.strategy?.bar || '1H';
+
+  let instId = 'BTC-USDT-SWAP';
+  const t = pf.tradeTargets.find((x) => x.instId);
+  if (t) instId = t.instId;
+  else {
+    const w = pf.watchList.find((x) => x.instId);
+    if (w) instId = w.instId;
+  }
+
+  const cres = candlesFor(config, instId, bar);
+  if (!cres.ok || !cres.candles.length) {
+    return { ok: false, instId, bar, reason: '取不到可用于诊断的 K 线' };
+  }
+  const r = regimeOf(cres.candles);
+  if (!r.ok) return { ok: false, instId, bar, reason: r.reason };
+  return { ok: true, instId, bar, regime: r, summary: regimeSummary(r) };
+}
+
+// 兼容旧看板：同样补上 changePct 字段（多几个字段不破坏旧前端）。
+function quotes() {
+  const config = readConfig();
+  const pf = preflight(config);
+  const idx = tickerIndex(config);
+  return {
+    ts: new Date().toISOString(),
+    mode: config.mode,
+    allowedInstTypes: pf.allowedInstTypes,
+    custom: rowsOf(pf.watchList.slice(0, 100), config, idx),
+    confirmed: rowsOf(pf.tradeTargets.slice(0, 60), config, idx),
+    board: rowsOf(MAINSTREAM_CONTRACT.slice(0, 4), config, idx),
+  };
+}
+
+// 交易范围「勾选格」候选（用户 2026-11-29 要求从 2 个扩到 10 个 + 现货 10 个）。
+// 只是候选清单，勾选后才会写进 scope.sectors；默认勾选由 defaultConfig 决定。
+const SCOPE_PRESETS = [
+  ...MAINSTREAM_CONTRACT.map((s) => ({ instId: s.instId, instType: 'SWAP', sector: '自选永续合约' })),
+  ...MAINSTREAM_SPOT.map((s) => ({ instId: s.instId, instType: 'SPOT', sector: '自选现货' })),
+];
+
+// 盯盘货币的勾选候选：与交易范围候选一致（10 合约 + 10 现货）。
+const WATCH_PRESETS = [
+  ...MAINSTREAM_CONTRACT.map((s) => ({ instId: s.instId, instType: 'SWAP', sector: '主流永续合约' })),
+  ...MAINSTREAM_SPOT.map((s) => ({ instId: s.instId, instType: 'SPOT', sector: '主流现货' })),
+];
+
+function symbolCatalog() {
+  const config = readConfig();
+  const watchList = watchSymbols(config);
+  const current = watchList.map((s) => s.instId);
+  const scope = flattenInstruments(config);
+  return {
+    presets: SWAP_PRESETS,
+    spotPresets: SPOT_PRESETS,
+    watchableTypes: [...WATCHABLE_INST_TYPES],
+    tradeableTypes: [...ALLOWED_INST_TYPES],
+    current,
+    // 盯盘货币勾选格用：候选 + 当前已勾选（含用户手动添加的）
+    watchPresets: WATCH_PRESETS,
+    watchCurrent: watchList.map((s) => ({ instId: s.instId, instType: s.instType, sector: s.sector })),
+    // 交易范围勾选格用：候选 + 当前已勾选（含用户手动添加的）
+    scopePresets: SCOPE_PRESETS,
+    scopeCurrent: scope.map((s) => ({ instId: s.instId, instType: s.instType, sector: s.sector })),
+    scopeExcluded: inspectInstruments(config).excluded,
+  };
+}
+
+// 添加/移除一个自定义盯盘货币（勾选式）。只读用途：不改 scope.sectors、不产生信号/委托。
+// 校验标的是否在「当前生效环境」真实存在（环境由 config.mode 决定：live=实盘 / demo=沙盒）。
+// 这是手动添加标的的关键防护：沙盒只有约 196 个标的、实盘 554 个，
+// 添加了当前环境没有的标的（如沙盒的 OKB-USDT-SWAP）会导致每轮 K 线报 51001。
+// 策略：
+//   - instruments 查询失败（网络故障/限频/CLI 异常）→ 放行，不在添加环节阻断（fail-open），
+//     避免临时网络问题误伤正常添加；运行时另有降级处理。
+//   - 查询成功但列表里找不到 instId → 拒绝，明确告诉用户当前环境不支持。
+function assertInstrumentExists(config, instId, instType) {
+  let r;
+  try { r = market.instruments(config, instType); }
+  catch { return; } // 异常也放行，交由运行时降级
+  if (!r || !r.ok) return; // 网络/CLI 故障：不阻断添加
+  const rows = Array.isArray(r.data) ? r.data : [];
+  const flat = rows.length && rows[0]?.data ? rows[0].data : rows;
+  if (!flat.some((x) => x && String(x.instId).toUpperCase() === instId)) {
+    const env = config.mode === 'live' ? '实盘' : '模拟盘';
+    throw new Error(`当前${env}没有 ${instId}（${instType}）。请先确认该标的是否在${env}支持，再添加；或切换运行模式后重试。`);
+  }
+}
+
+function setWatchItem(body) {
+  const instId = String(body?.instId || '').trim().toUpperCase();
+  const instType = String(body?.instType || 'SWAP').toUpperCase();
+  const on = body?.on !== false;
+  if (!isValidInstId(instId)) throw new Error('instId 不合法（仅字母数字与 . _ -，长度 2-64）');
+  if (!WATCHABLE_INST_TYPES.includes(instType)) {
+    throw new Error(`盯盘类型仅允许 ${WATCHABLE_INST_TYPES.join('/')}`);
+  }
+  const c = structuredClone(readConfig());
+  if (on) assertInstrumentExists(c, instId, instType); // 只在校验开启时查（取消不查）
+
+  let list = watchSymbols(c).filter((s) => s.instId !== instId);
+  if (on) {
+    if (list.length >= 100) throw new Error('盯盘货币最多 100 个');
+    list = [...list, { instId, instType, sector: body?.sector || '自定义盯盘货币' }];
+  }
+  c.watch = { ...(c.watch || {}), symbols: list };
+  saveConfig(c);
+  return {
+    ok: true, on, current: watchSymbols(readConfig()).map((s) => ({ instId: s.instId, instType: s.instType, sector: s.sector })),
+  };
+}
+
+// 兼容旧的 /api/symbol/add · /api/symbol/remove（盯盘看板的「＋ 关注」「移除」按钮仍走这里）。
+function addSymbol(body) {
+  if (!isValidInstId(String(body?.instId || '').trim().toUpperCase())) {
+    throw new Error('instId 不合法（仅字母数字与 . _ -，长度 2-64）');
+  }
+  if (watchSymbols(readConfig()).some((s) => s.instId === String(body.instId).trim().toUpperCase())) {
+    throw new Error('该货币已在盯盘清单中');
+  }
+  return setWatchItem({ ...body, on: true });
+}
+
+// 删除一个自定义盯盘货币（按 instId）。兼容旧接口。
+function removeSymbol(body) {
+  const instId = String(body?.instId || '').trim().toUpperCase();
+  const exists = watchSymbols(readConfig()).some((s) => s.instId === instId);
+  if (!exists) throw new Error('该货币不在盯盘清单中');
+  return setWatchItem({ ...body, on: false });
+}
+
+// ---------- 交易范围勾选 ----------
+// scope.sectors 的内部结构是 { 板块名: [ {instId, instType} ] }，界面是「一个标的一个勾」。
+// 这里做两层转换：读时摊平带板块名，写时按类型归组回去（保留用户原有板块名）。
+function scopeEntries(config) {
+  return flattenInstruments(config).map((s) => ({
+    instId: s.instId, instType: s.instType, sector: s.sector,
+  }));
+}
+
+function writeScope(config, entries) {
+  const grouped = {};
+  for (const e of entries) {
+    const sector = e.sector || (e.instType === 'FUTURES' ? '自选交割期货'
+      : (e.instType === 'SPOT' ? '自选现货' : '自选永续合约'));
+    (grouped[sector] = grouped[sector] || []).push({ instId: e.instId, instType: e.instType });
+  }
+  config.scope = { ...(config.scope || {}), sectors: grouped };
+}
+
+// 勾选 / 取消勾选一个交易标的。取消后可再加回；清单为空即零订阅零下单（硬门禁不变）。
+function setScopeItem(body) {
+  const instId = String(body?.instId || '').trim().toUpperCase();
+  const instType = String(body?.instType || 'SWAP').toUpperCase();
+  const on = body?.on !== false;
+  if (!isValidInstId(instId)) throw new Error('instId 不合法（仅字母数字与 . _ -，长度 2-64）');
+  if (!ALLOWED_INST_TYPES.includes(instType)) {
+    throw new Error(`交易范围仅限 ${ALLOWED_INST_TYPES.join('/')}，拒绝 ${instType}`);
+  }
+  const c = structuredClone(readConfig());
+  if (on) assertInstrumentExists(c, instId, instType); // 加入交易范围前校验当前环境是否支持
+  let list = scopeEntries(c).filter((x) => x.instId !== instId);
+  if (on) {
+    if (list.length >= 50) throw new Error('交易标的最多 50 个');
+    list.push({ instId, instType, sector: body?.sector || '' });
+  }
+  writeScope(c, list);
+  saveConfig(c);
+  return { ok: true, on, current: scopeEntries(readConfig()) };
+}
+
+// 策略库 + 档位（界面「点选」数据源）。全部来自 engine/strategies.js，
+// 界面与文档共用同一份数据，避免两边参数写不一致。
+function strategyCatalog() {
+  const config = readConfig();
+  return {
+    tiers: TIERS.map((t) => {
+      const rp = riskPreset(t.id) || {};
+      return {
+        id: t.id,
+        name: t.name,
+        desc: t.desc,
+        positionPct: rp.positionPct,
+        leverage: rp.leverage,
+        stopLossPct: rp.stopLossPct,
+        takeProfitPct: rp.takeProfitPct,
+        riskPerTradePct: rp.riskPerTradePct,
+        maxDrawdownPct: rp.maxDrawdownPct,
+        maxOrdersPerMinute: rp.maxOrdersPerMinute,
+      };
+    }),
+    strategies: STRATEGIES.map((s) => ({
+      id: s.id,
+      name: s.name,
+      family: s.family,
+      market: s.market,
+      logic: s.logic,
+      indicators: s.indicators,
+      tiers: s.tiers,
+    })),
+    matrix: strategyMatrix(),
+    current: {
+      strategyId: strategyById(config.strategy?.strategyId) ? config.strategy.strategyId : null,
+      tier: TIER_IDS.includes(config.strategy?.tier) ? config.strategy.tier : null,
+      bar: config.strategy?.bar || '1H',
+    },
+    riskKeys: [...REQUIRED_RISK_KEYS],
+    currentRisk: config.risk,
+  };
+}
+
+// 选一个策略+档位，并把该档位的风控边界写进 config.risk（仍可手动微调）。
+// 关键：这只改 strategy/risk 两段，不动范围、不动开关、不动 mode —— 选完仍然不会下单。
+function applyPreset(body) {
+  const strategyId = String(body?.strategyId || '');
+  const tier = String(body?.tier || '');
+  if (!strategyById(strategyId)) throw new Error(`未知策略：${strategyId}（可选 ${STRATEGIES.map((s) => s.id).join(' / ')}）`);
+  if (!TIER_IDS.includes(tier)) throw new Error(`未知档位：${tier}（可选 ${TIER_IDS.join(' / ')}）`);
+
+  const c = structuredClone(readConfig());
+  const dflt = defaultConfig().strategy;
+  c.strategy = { ...(c.strategy || {}), strategyId, tier };
+
+  // 说明性字段（signalSource / openCondition / closeCondition / positionSizing）现在由
+  // 策略库定义，不再是待用户手填的项。旧配置里如果还留着 [待补充] 文案，就换成当前默认说明；
+  // 用户自己改过的内容一律保留。
+  for (const k of ['signalSource', 'openCondition', 'closeCondition', 'positionSizing']) {
+    if (isPending(c.strategy[k])) c.strategy[k] = dflt[k];
+  }
+
+  const preset = riskPreset(tier);
+
+  // 允许手动微调：body.risk 里给出的数值字段覆盖预设（只接受预设里的键，且必须是数字/布尔）。
+  const overrides = {};
+  const given = body?.risk && typeof body.risk === 'object' ? body.risk : {};
+  for (const k of REQUIRED_RISK_KEYS) {
+    if (!(k in given)) continue;
+    const v = given[k];
+    if (k === 'circuitBreaker') {
+      if (typeof v === 'boolean') overrides[k] = v;
+      continue;
+    }
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) overrides[k] = n;
+  }
+
+  c.risk = { ...(c.risk || {}), ...preset, ...overrides };
+  saveConfig(c);
+  return {
+    ok: true,
+    strategyId,
+    tier,
+    risk: c.risk,
+    note: derivedRiskNote(tier),
+    preview: strategyPreview(strategyId, tier),
+  };
+}
+
+function doctor() {
+  const config = readConfig();
+  const { t, b } = cachedDoctorCli(config);
+  const out = {
+    cliOk: t.ok,
+    last: t.ok ? extractNumber(t.data) : null,
+    tickerError: t.ok ? null : redact(t.error),
+    authOk: b.ok,
+    authError: b.ok ? null : redact(b.error),
+    mode: config.mode,
+    modeConsistency: modeConsistency(config),
+  };
+  // 鉴权失败时顺手给分类诊断（不自动改任何东西，只报告）
+  if (!b.ok) {
+    const diag = classifyAuthError(b);
+    out.authDiag = {
+      category: diag.category,
+      code: diag.code,
+      title: diag.title,
+      cause: diag.cause,
+      hint: diag.hint,
+      actions: diag.actions,
+      autoFixable: diag.autoFixable,
+      detail: redact(diag.detail),
+    };
+  }
+  return out;
+}
+
+// ---------- 私有鉴权失败：自动诊断 / 自动修复 ----------
+// 只读诊断：发一次私有请求，失败则分类 + 从本地 config.toml 读「key 属于哪个环境」（不读凭据）。
+function authDiagnose() {
+  const config = readConfig();
+  const report = diagnoseAuth(config); // 不传 persist：诊断本身绝不写盘
+  return {
+    ...report,
+    detail: report.detail ? redact(report.detail) : null,
+    retried: report.retried
+      ? { ...report.retried, error: report.retried.error ? redact(report.retried.error) : null }
+      : null,
+    consistency: modeConsistency(config),
+  };
+}
+
+// 自动修复：只允许修「mode 与 API Key 环境不一致」这一种。
+// 纯本地判定 + 官方 CLI 验证；改完立刻重诊，仍失败就把新的失败原因一并返回。
+function authFix(body) {
+  const config = readConfig();
+  const diag = classifyAuthError(
+    body?.error || account.balance(config),
+  );
+  const fix = authAutoFix(config, diag);
+  if (!fix.changed) {
+    return { ok: false, changed: false, note: fix.note, category: diag.category, title: diag.title };
+  }
+  const c = structuredClone(config);
+  c[Object.keys(fix.patch)[0]] = fix.patch[Object.keys(fix.patch)[0]];
+  saveConfig(c);
+  const after = diagnoseAuth(readConfig());
+  return {
+    ok: after.ok,
+    changed: true,
+    prevMode: fix.prevMode,
+    nextMode: fix.nextMode,
+    note: fix.note,
+    after: {
+      ok: after.ok,
+      category: after.category || null,
+      title: after.title || null,
+      cause: after.cause || null,
+      hint: after.hint || null,
+      message: after.message,
+      detail: after.detail ? redact(after.detail) : null,
+    },
+  };
+}
+
+// 只读文件尾部若干字节，避免把整个 events.jsonl 读进内存。
+// 事件文件会一直长（每轮盯盘都写），全量 readFileSync 会让面板内存随文件线性增长，
+// 最终被 OOM 杀掉——表现就是设置页里 iframe 打不开、只剩一块黑底。
+function readTailLines(p, limit) {
+  // 一行事件约 200~600 字节，留 4KB/行余量，够拿到 limit 条完整行。
+  const want = Math.max(64 * 1024, limit * 4096);
+  const CHUNK = 64 * 1024;
+  let fd;
+  try {
+    fd = openSync(p, 'r');
+    const size = fstatSync(fd).size;
+    if (!size) return [];
+    // 最多往回读 want 字节；文件比 want 小就从头读。
+    let start = Math.max(0, size - want);
+    const chunks = [];
+    let pos = start;
+    while (pos < size) {
+      const len = Math.min(CHUNK, size - pos);
+      const buf = Buffer.allocUnsafe(len);
+      const n = readSync(fd, buf, 0, len, pos);
+      if (n <= 0) break;
+      chunks.push(buf.subarray(0, n));
+      pos += n;
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
+    let lines = text.split('\n');
+    // 从中间截断时第一行大概率是半行，丢掉。
+    if (start > 0 && lines.length) lines = lines.slice(1);
+    return lines.filter((l) => l.trim()).slice(-limit);
+  } catch (_) {
+    return [];
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch (_) {} }
+  }
+}
+
+function tailEvents(limit) {
+  const config = readConfig();
+  const p = resolve(config.engine?.logPath || './data/events.jsonl');
+  if (!existsSync(p)) return [];
+  const out = [];
+  for (const l of readTailLines(p, limit)) {
+    try { out.push(JSON.parse(l)); }
+    catch { out.push({ type: 'parse_error', raw: redact(l.slice(0, 200)) }); }
+  }
+  return out.reverse();
+}
+
+function state() {
+  const config = readConfig();
+  const ai = aiOf(config);
+  return {
+    version: VERSION,
+    configFile: CONFIG_FILE,
+    profilesFile: PROFILES_FILE,
+    // 实盘/模拟盘两份配置摘要：当前生效的是哪一份、另一份长什么样。
+    profiles: profilesView(),
+    config,
+    // 外部 AI 否决门当前状态（不含 apiKey 明文，也不含判定缓存，缓存走 /api/ai）。
+    ai: {
+      enabled: ai.enabled,
+      endpoint: ai.endpoint,
+      model: ai.model,
+      hasApiKey: Boolean(ai.apiKey),
+      failMode: ai.failMode,
+      cooldownMs: ai.cooldownMs,
+      timeoutMs: ai.timeoutMs,
+    },
+    // 行情刷新间隔（毫秒）：界面定时器、悬浮窗、ticker 缓存共用这一个值。
+    // 前端不能自己写死间隔，否则改配置后界面不会跟着变。
+    refreshMs: refreshMsOf(config),
+    refreshMinMs: REFRESH_MIN_MS,
+    refreshDefaultMs: REFRESH_DEFAULT_MS,
+    ...pfView(preflight(config)),
+    // 循环状态：watch 一个 + 实盘/模拟盘两个交易循环。
+    // trade 字段 = 「当前生效盘」是否在跑（兼容老前端）；tradeLive/tradeDemo 分别是两边。
+    loops: {
+      watch: loopAlive('watch'),
+      trade: loopAlive('trade:' + (activeProfileId(config) === 'live' ? 'live' : 'demo')),
+      tradeLive: loopAlive('trade:live'),
+      tradeDemo: loopAlive('trade:demo'),
+    },
+    // 实际在跑的盘（与「当前生效」分开呈现，避免两者混为一谈）
+    running: {
+      live: loopAlive('trade:live'),
+      demo: loopAlive('trade:demo'),
+      both: loopAlive('trade:live') && loopAlive('trade:demo'),
+      none: !loopAlive('trade:live') && !loopAlive('trade:demo'),
+    },
+    loopLog: {
+      watch: loopLog.watch.slice(-30),
+      trade: loopLog['trade:' + (activeProfileId(config) === 'live' ? 'live' : 'demo')].slice(-30),
+      tradeLive: loopLog['trade:live'].slice(-30),
+      tradeDemo: loopLog['trade:demo'].slice(-30),
+    },
+    float: floatStatus(),
+  };
+}
+
+const TRADE_PREFIXES = ['$.mode', '$.account', '$.scope', '$.strategy', '$.risk'];
+
+function checklist() {
+  const c = structuredClone(readConfig());
+  c.mode = 'live';
+  c.engine = { ...(c.engine || {}), enabled: true, dryRun: false };
+  const pf = preflight(c);
+  const r = c.risk || {};
+  const tradePending = pf.pending.filter((p) =>
+    TRADE_PREFIXES.some((pre) => p.path === pre || p.path.startsWith(pre + '.')));
+  const ex = inspectInstruments(c).excluded;
+
+  // 策略与风控现在由「策略库 + 档位」驱动：判断依据是有没有选中、参数是否数值。
+  const sid = c.strategy?.strategyId;
+  const tier = c.strategy?.tier;
+  const strategyOk = !!strategyById(sid) && TIER_IDS.includes(tier);
+  const riskOk = REQUIRED_RISK_KEYS.every((k) => typeof r[k] === 'number' || typeof r[k] === 'boolean');
+  const pendingRisk = REQUIRED_RISK_KEYS.filter((k) => typeof r[k] !== 'number' && typeof r[k] !== 'boolean');
+  const acct = { ...accountBound(c), uid: String(c.account?.uid || '').trim() };
+  // 程序可支配总金额（engine.budgetUsd）：没设就不允许自动买卖（fail-closed）
+  const bud = budgetOf(c);
+
+  const items = [
+    { label: '模式设为实盘 live', ok: c.mode === 'live' },
+    { label: `交易范围仅期货+合约（${allowedInstTypes(c).join('/')}），无越界标的`, ok: ex.length === 0 },
+    { label: `交易目标 ≥ 1（scope.sectors ∪ 盯盘里的 SWAP/FUTURES）`, ok: pf.tradeTargets.length > 0 },
+    { label: strategyOk ? `已选策略：${strategyById(sid).name} · ${tierById(tier).name}` : '已选策略 + 档位（八选一 × 十选一）', ok: strategyOk },
+    { label: riskOk ? `风控 ${REQUIRED_RISK_KEYS.length} 项均为数值（已由档位自动填充）` : `风控仍有 ${pendingRisk.length} 项未填：${pendingRisk.join(', ')}`, ok: riskOk },
+    { label: acct.bound ? `账户已绑定 UID ${acct.uid}（已由官方 CLI 校验）` : '账户已绑定 UID（填 UID 后点「绑定并校验」）', ok: acct.bound },
+    { label: '范围/策略/风控/账户的 [待补充] 全部清除', ok: tradePending.length === 0 },
+    { label: '运行模式为「实盘」（enabled=true 且 dryRun=false）', ok: true },
+    {
+      label: bud.ok
+        ? `程序可支配总金额 ${bud.budget} USDT（自动买卖最多用这么多）`
+        : '程序可支配总金额已填（engine.budgetUsd：自动买卖最多用这么多钱）',
+      ok: bud.ok,
+    },
+  ];
+  return { ready: pf.canTrade && bud.ok, blockers: pf.blockers, items };
+}
+
+// ---------- 账户绑定（UID）----------
+// 用户只填 OKX 账户 UID；这里调官方 `okx account config` 读回真实 uid 比对，
+// 一致才写盘（回填 perm/mainUid/label 与 permissions 说明），不一致一字不改。
+function accountStatus() {
+  const config = readConfig();
+  const a = config.account || {};
+  const claimed = String(a.uid ?? '').trim();
+  const bound = accountBound(config);
+  const live = cachedIdentity(config);
+  return {
+    claimedUid: claimed,
+    verifiedAt: a.verifiedAt || '',
+    permissions: a.permissions || '',
+    bound: bound.bound,
+    uidOk: bound.uidOk,
+    verified: bound.verified,
+    live: live.ok
+      ? {
+        ok: true,
+        ...live.identity,
+        permissions: permissionsSummary(live.identity),
+        match: claimed ? String(live.identity.uid) === claimed : null,
+      }
+      : { ok: false, error: live.error },
+  };
+}
+
+function bindAccount(body) {
+  const config = readConfig();
+  const want = String(body?.uid ?? '').trim();
+  const r = verifyBinding(config, want);
+  if (!r.ok) return { ok: false, error: r.error, actualUid: r.actualUid || null };
+  const c = structuredClone(config);
+  c.account = withBinding(c.account, r.identity, r.permissions);
+  saveConfig(c);
+  const pf = preflight(readConfig());
+  return {
+    ok: true,
+    message: `已绑定账户 ${r.identity.uid}${r.identity.mainUid === r.identity.uid ? '（主账户）' : `（子账户，主账户 ${r.identity.mainUid}）`}`,
+    account: readConfig().account,
+    pf: pfView(pf),
+  };
+}
+
+// ---------- 写入 ----------
+
+function findSecretKeys(o, path = '', out = []) {
+  if (!o || typeof o !== 'object') return out;
+  for (const [k, v] of Object.entries(o)) {
+    if (['api_key', 'secret_key', 'passphrase', 'apiKey', 'secretKey', 'apiSecret'].includes(k)) {
+      // 只看「有值的」：空字符串不算凭据。
+      // ai.apiKey 允许存在空值（AI 否决门默认关闭、key 留空），
+      // 若把空值也当凭据拦下，默认配置里带着 ai.apiKey:'' 就永远保存不进去。
+      if (v != null && String(v).trim() !== '') out.push(path + k);
+    }
+    if (v && typeof v === 'object') findSecretKeys(v, path + k + '.', out);
+  }
+  return out;
+}
+
+function saveConfig(obj, opts = {}) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('配置必须是 JSON 对象');
+  }
+  const bad = findSecretKeys(obj);
+  if (bad.length) {
+    throw new Error('凭据不能写进 config.json（请在 ~/.okx/config.toml 配置）：' + bad.join(', '));
+  }
+  const cmd = obj?.engine?.cliCommand;
+  if (cmd != null && String(cmd).includes(' ')) {
+    throw new Error('engine.cliCommand 不能含空格（引擎 SAFE_ARG 会拒绝）');
+  }
+  // 交易范围硬约束：scope.sectors 里不允许出现非 SWAP/FUTURES 的条目。
+  // 引擎层本就会排除它们（preflight 还会拦截），这里在写入前再挡一道，避免配置里留下越界脏数据。
+  if (!opts.allowOutOfScope) {
+    const { excluded } = inspectInstruments(obj);
+    if (excluded.length) {
+      const names = excluded.slice(0, 5).map((e) => `${e.instId}(${e.instType})`).join(', ');
+      throw new Error(`交易范围仅限期货+合约（${ALLOWED_INST_TYPES.join('/')}），拒绝越界标的: ${names}${excluded.length > 5 ? ' …' : ''}`);
+    }
+  }
+  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(obj, null, 2) + '\n', 'utf8');
+  // 同步写回当前 profile：实盘/模拟盘各自存一份，谁在用谁被更新，另一份不受影响。
+  // opts.skipProfileSync 只在「正在切 profile」时用（避免把旧 profile 覆盖回去）。
+  if (!opts.skipProfileSync) syncActiveProfile(obj);
+}
+
+// 配置界面内嵌在 harness 程序内（iframe 载入本机 UI 服务），不再弹独立窗口。
+
+
+// 为某个 profile 生成「运行用」配置副本。
+// 双盘并行时，每个循环必须读自己的配置副本 —— 不能都读 config.json
+// （那是「当前生效」的那份，会被切换操作改写）。
+// 副本里同时把台账/日志路径按 profile 分开，避免两边互相覆盖。
+function buildRunConfig(profileId) {
+  const profiles = readProfilesSafe();
+  const base = profiles?.[profileId];
+  if (!base) return { ok: false, error: `没有 ${profileId} 这份配置` };
+  const cfg = JSON.parse(JSON.stringify(base));
+  cfg.mode = profileId;
+  cfg.profile = profileId;
+  cfg.engine = { ...(cfg.engine || {}) };
+  cfg.engine.enabled = true;
+  // 台账/日志按 profile 分文件（双盘并行必需）
+  cfg.engine.programLedger = `./data/program_positions-${profileId}.json`;
+  cfg.engine.logPath = `./data/events-${profileId}.jsonl`;
+  // 凭据绝不能落盘：跑配置里只允许有 profile 名，没有 apiKey 之类
+  const bad = findSecretKeys(cfg);
+  if (bad.length) return { ok: false, error: `配置含凭据，拒绝写入运行副本：${bad.join(', ')}` };
+  try {
+    mkdirSync(RUN_CONFIG_DIR, { recursive: true });
+    const p = runConfigPath(profileId);
+    writeFileSync(p, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+    return { ok: true, path: p, config: cfg };
+  } catch (e) {
+    return { ok: false, error: redact(e.message) };
+  }
+}
+
+function startLoop(kind, body) {
+  const valid = ['watch', 'trade', 'trade:live', 'trade:demo'];
+  if (!valid.includes(kind)) return { ok: false, error: '未知循环类型' };
+  if (loopAlive(kind)) return { ok: false, error: '循环已在运行' };
+
+  // trade 系列的配置来源与落盘路径
+  let cfgFile = CONFIG_FILE;
+  let cfgForCheck = readConfig();
+  if (kind !== 'watch') {
+    const pid = profileOfLoop(kind);
+    // 'trade' 别名：落到具体盘，避免 live/demo 两个键同时被同一个进程占用
+    const slot = 'trade:' + pid;
+    if (loopAlive(slot)) return { ok: false, error: `${pid === 'live' ? '实盘' : '模拟盘'}循环已在运行` };
+    const run = buildRunConfig(pid);
+    if (!run.ok) return { ok: false, error: run.error };
+    cfgFile = run.path;
+    cfgForCheck = run.config;
+
+    const pf = preflight(cfgForCheck);
+    if (!pf.canTrade) {
+      return { ok: false, error: '自动买卖门禁未通过：\n' + pf.blockers.join('\n') };
+    }
+    // 程序可支配总金额没填 → 一分钱都不许自动用（fail-closed）
+    const bud = budgetOf(cfgForCheck);
+    if (!bud.ok) return { ok: false, error: bud.reason };
+    if (body?.confirm !== true) {
+      return { ok: false, error: '启动自动买卖循环需要显式确认' };
+    }
+  }
+
+  // 命令必须按 kind 区分：watch 循环跑 cli.js watch（只刷新行情、绝不下单），
+  // trade 系列才跑 cli.js trade。此前把 watch 也写成 trade，导致「自动盯盘」
+  // 实际变成第二个交易进程，与主交易循环各算各的预算、有重复下单超预算风险。
+  const cmd = kind === 'watch' ? 'watch' : 'trade';
+  // --quiet：面板里的常驻循环不再打印整段启动横幅（策略/风控/范围/UID 那一大坨），
+  // 只保留阻断原因与每轮 tick 摘要 —— 那些才是需要被看见的。CLI 手动运行时仍看完整信息。
+  const child = spawn(process.execPath,
+    [join(ROOT, 'engine', 'cli.js'), cmd, '--config', cfgFile, '--quiet'],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const slot = kind === 'trade' ? 'trade:' + profileOfLoop(kind) : kind;
+  loops[slot] = child;
+  if (kind !== slot) loops[kind] = child;   // 别名键也指过去，便于旧前端判断
+  loopState[slot] = { pid: child.pid, startedAt: new Date().toISOString(), cfgFile, desired: true };
+  saveLoopState();
+  loopLog[slot] = [];
+  const push = (s) => {
+    for (const l of String(s).split('\n')) {
+      if (l.trim()) {
+        loopLog[slot].push(redact(l));
+        if (loopLog[slot].length > 200) loopLog[slot].shift();
+      }
+    }
+  };
+  child.stdout?.on('data', push);
+  child.stderr?.on('data', push);
+  child.on('exit', (code) => {
+    push(`[进程退出 code=${code}]`);
+    loops[slot] = null;
+    if (kind !== slot) loops[kind] = null;
+    // 只清 pid、保留 desired：用户主动停止时 stopLoop 已把 desired 置 false；
+    // 进程自己退出时 desired 仍为 true，重启面板后按用户意图恢复。
+    loopState[slot] = { ...(loopState[slot] || {}), pid: null };
+    saveLoopState();
+  });
+  child.on('error', (e) => {
+    push(`[进程错误 ${redact(e.message)}]`);
+    loops[slot] = null;
+    if (kind !== slot) loops[kind] = null;
+    loopState[slot] = { ...(loopState[slot] || {}), pid: null };
+    saveLoopState();
+  });
+  const align = kind === 'watch' ? { changed: false } : alignActiveToLoops();
+  return { ok: true, pid: child.pid, kind: slot, profile: profileOfLoop(kind), activeAligned: align.changed === true };
+}
+
+function stopLoop(kind) {
+  // 停 'trade' = 停当前生效的那个盘；停 'trade:live'/'trade:demo' = 停指定盘
+  const slot = kind === 'trade' ? 'trade:' + profileOfLoop('trade') : kind;
+  const c = loops[slot] || loops[kind];
+  const rec = loopState[slot];
+  // 面板重启后接管来的循环没有 child 句柄，只有落盘 pid —— 同样必须能停。
+  const zombiePid = !c && rec && pidAlive(rec.pid) ? Number(rec.pid) : null;
+  if (!c && !zombiePid) return { ok: false, error: '循环未运行' };
+  try {
+    if (c) c.kill('SIGTERM');
+    else process.kill(zombiePid, 'SIGTERM');
+  } catch { /* ignore */ }
+  loops[slot] = null;
+  if (kind !== slot) loops[kind] = null;
+  // 保留记录、把 desired 置 false：这样重启面板不会再把用户刚停掉的循环拉起来。
+  loopState[slot] = {
+    pid: null,
+    startedAt: rec?.startedAt || new Date().toISOString(),
+    cfgFile: rec?.cfgFile || '',
+    desired: false,
+  };
+  saveLoopState();
+  const align = kind === 'watch' ? { changed: false } : alignActiveToLoops();
+  return { ok: true, kind: slot, activeAligned: align.changed === true };
+}
+
+// 让「当前生效」跟实际在跑的盘保持一致，避免配置页出现
+// 「正在运行：模拟盘 / 当前生效：实盘」这种自相矛盾的显示。
+// 规则：只有一个交易盘在跑 → 把 config.json 换成那一份（switchProfile）；
+// 两个都在跑或都不在跑 → 不动（无从判断用户意图）。
+function alignActiveToLoops() {
+  const liveOn = !!loops['trade:live'];
+  const demoOn = !!loops['trade:demo'];
+  if (liveOn === demoOn) return { changed: false };
+  const target = liveOn ? 'live' : 'demo';
+  if (activeProfileId(readConfig()) === target) return { changed: false };
+  try {
+    const r = switchProfile(target);
+    return r && r.ok ? { changed: true, active: target } : { changed: false };
+  } catch (e) {
+    return { changed: false, error: e.message };
+  }
+}
+
+// ---------------- 悬浮窗（浏览器内浮层：跨平台、零系统依赖） ----------------
+// 悬浮窗已改为 DSH 前端的浏览器内浮层（client.js 注册 shell.overlay），
+// 不再 spawn pythonw 等系统进程，也不再依赖系统 Python / tkinter / ctypes。
+// 这里只维护一个开关标记文件，状态源唯一；设置页按钮与浮层通过 /api/state 联动：
+//   - data/float.on  存在 = 浮层开启（client.js 轮询到后渲染）
+//   - data/float.off 存在 = 用户手动关过（历史兼容，守护逻辑已不再使用）
+const FLOAT_ON_FILE = join(ROOT, 'data', 'float.on');
+const FLOAT_OFF_FILE = join(ROOT, 'data', 'float.off');
+
+function floatStatus() {
+  return {
+    running: existsSync(FLOAT_ON_FILE),
+    mode: 'browser',            // 浏览器内浮层，无系统窗口、无独立进程
+    pid: null,
+    script: true,
+    disabled: existsSync(FLOAT_OFF_FILE),
+  };
+}
+
+function startFloat() {
+  if (existsSync(FLOAT_ON_FILE)) {
+    return { ok: true, note: '行情浮层已在 DSH 页面右上角显示', ...floatStatus() };
+  }
+  try {
+    mkdirSync(dirname(FLOAT_ON_FILE), { recursive: true });
+    writeFileSync(FLOAT_ON_FILE, '1', 'utf8');
+  } catch (e) { return { ok: false, error: redact(e.message) }; }
+  try { if (existsSync(FLOAT_OFF_FILE)) unlinkSync(FLOAT_OFF_FILE); } catch { /* ignore */ }
+  return { ok: true, note: '已开启：行情浮层约 3 秒后出现在 DSH 页面右上角' };
+}
+
+function stopFloat() {
+  try { if (existsSync(FLOAT_ON_FILE)) unlinkSync(FLOAT_ON_FILE); } catch { /* ignore */ }
+  try { mkdirSync(dirname(FLOAT_OFF_FILE), { recursive: true }); writeFileSync(FLOAT_OFF_FILE, '1', 'utf8'); } catch { /* ignore */ }
+  return { ok: true, note: '已关闭行情浮层' };
+}
+
+// ---------- HTTP ----------
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const origin = corsOrigin(req);
+    applyCors(res, origin);
+    if (req.method === 'OPTIONS') {
+      if (origin) { res.writeHead(204); return res.end(); }
+      return send(res, 403, { error: '跨站预检被拒绝（仅允许本机来源）' });
+    }
+    const u = new URL(req.url, `http://${HOST}:${PORT}`);
+    const p = u.pathname;
+    const q = u.searchParams;
+
+    if (req.method === 'GET') {
+      if (p === '/' || p === '/index.html') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(readFileSync(INDEX_HTML, 'utf8'));
+      }
+      if (p === '/api/health') {
+        // 返回运行版本 + 文件版本，供宿主入口检测「代码已升级但进程还是旧的」：
+        // 版本号在进程启动时固化（VERSION 常量），升级文件后老进程不会自己变。
+        let fileVersion = VERSION;
+        try {
+          const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+          if (pkg && typeof pkg.version === 'string') fileVersion = pkg.version;
+        } catch { /* 读不到文件版本时用运行版本，避免误判 */ }
+        return send(res, 200, {
+          ok: true, pid: process.pid, version: VERSION, fileVersion,
+          tradeRunning: !!(loops['trade:live'] || loops['trade:demo']),
+          tradeLive: !!loops['trade:live'],
+          tradeDemo: !!loops['trade:demo'],
+        });
+      }
+      if (p === '/api/state') return send(res, 200, state());
+      if (p === '/api/prefs') return send(res, 200, readUiPrefs());
+      if (p === '/api/profiles') return send(res, 200, { ok: true, profiles: profilesView() });
+      if (p === '/api/quotes') return send(res, 200, quotes());
+      if (p === '/api/market') return send(res, 200, marketHome(readConfig()));
+      if (p === '/api/chart') {
+        const instId = String(q.get('instId') || '').trim().toUpperCase();
+        const bar = String(q.get('bar') || '1H').trim();
+        if (!isValidInstId(instId)) return send(res, 400, { ok: false, error: 'instId 不合法' });
+        if (!BAR_WHITELIST.includes(bar)) {
+          return send(res, 400, { ok: false, error: `bar 只能取 ${BAR_WHITELIST.join(' / ')}` });
+        }
+        return send(res, 200, candlesFor(readConfig(), instId, bar));
+      }
+      if (p === '/api/events') {
+        const n = Math.min(200, Math.max(1, Number(q.get('limit') || 60)));
+        return send(res, 200, { events: tailEvents(n) });
+      }
+      if (p === '/api/doctor') return send(res, 200, doctor());
+      if (p === '/api/checklist') return send(res, 200, checklist());
+      if (p === '/api/symbols') return send(res, 200, symbolCatalog());
+      if (p === '/api/strategy') return send(res, 200, strategyCatalog());
+      if (p === '/api/regime') return send(res, 200, regime());
+      if (p === '/api/account') return send(res, 200, accountStatus());
+      if (p === '/api/positions') return send(res, 200, cachedPositions(readConfig()));
+      if (p === '/api/my-positions') {
+        // 双盘合并：实盘 + 模拟盘各读自己的台账/快照，每条带 mode 供前端标注盘别。
+        try {
+          const d = dualProgramPositions();
+          const merged = []
+            .concat((d.live.positions || []).map((x) => ({ ...x, mode: 'live' })))
+            .concat((d.demo.positions || []).map((x) => ({ ...x, mode: 'demo' })));
+          const errs = [d.live.error, d.demo.error].filter(Boolean);
+          return send(res, 200, { ok: errs.length === 0, positions: merged, errors: errs });
+        } catch (e) {
+          return send(res, 400, { ok: false, error: e.message, positions: [] });
+        }
+      }
+      if (p === '/api/positions/dual') {
+        try {
+          // 必须用「运行副本」读台账：data/run/<id>.json 才是按盘分开的台账/日志路径。
+          // 直接读 config.json 会让两盘都指向同一个默认台账（都读不到各自的仓）。
+          const readRunConfig = (id) => {
+            try {
+              const raw = readFileSync(runConfigPath(id), 'utf8');
+              const cfg = JSON.parse(raw);
+              cfg.mode = id;
+              cfg.profile = id;
+              cfg.engine = { ...(cfg.engine || {}) };
+              if (!cfg.engine.programLedger) cfg.engine.programLedger = `./data/program_positions-${id}.json`;
+              if (!cfg.engine.logPath) cfg.engine.logPath = `./data/events-${id}.jsonl`;
+              return cfg;
+            } catch {
+              // 运行副本还没生成（该盘从没启动过）→ 用当前配置派生，但台账仍按盘分开
+              const cfg = JSON.parse(JSON.stringify(readConfig()));
+              cfg.mode = id;
+              cfg.profile = id;
+              cfg.engine = {
+                ...(cfg.engine || {}),
+                programLedger: `./data/program_positions-${id}.json`,
+                logPath: `./data/events-${id}.jsonl`,
+              };
+              return cfg;
+            }
+          };
+          const cfgLive = readRunConfig('live');
+          const cfgDemo = readRunConfig('demo');
+          // 每盘各自的只读快照（refresher 按盘起）：拿不到就退回共享快照
+          const snapLive = readSnapshot(SNAPSHOT_LIVE);
+          const snapDemo = readSnapshot(SNAPSHOT_DEMO);
+          const hasLive = Object.keys(snapLive || {}).length > 0;
+          const hasDemo = Object.keys(snapDemo || {}).length > 0;
+          const livePos = programPositions(cfgLive, hasLive ? snapLive : readSnapshot());
+          const demoPos = programPositions(cfgDemo, hasDemo ? snapDemo : readSnapshot());
+          (livePos.positions || []).forEach((x) => { x.mode = 'live'; });
+          (demoPos.positions || []).forEach((x) => { x.mode = 'demo'; });
+          return send(res, 200, {
+            ok: true,
+            live: { ...livePos, loop: !!loops['trade:live'], ledger: cfgLive.engine.programLedger },
+            demo: { ...demoPos, loop: !!loops['trade:demo'], ledger: cfgDemo.engine.programLedger },
+          });
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/ai') {
+        // 外部 AI 否决门的当前配置 + 判定缓存。apiKey 永不回显（只返回是否有值）。
+        try {
+          const c = readConfig();
+          const a = aiOf(c);
+          return send(res, 200, {
+            ok: true,
+            enabled: a.enabled,
+            endpoint: a.endpoint,
+            model: a.model,
+            hasApiKey: Boolean(a.apiKey),
+            failMode: a.failMode,
+            cooldownMs: a.cooldownMs,
+            timeoutMs: a.timeoutMs,
+            cache: readAiCache(),
+          });
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
+      return send(res, 404, { error: 'not found' });
+    }
+
+    if (req.method === 'POST') {
+      if (req.headers[UI_HEADER] !== '1') {
+        return send(res, 403, { error: '仅允许本界面调用（缺少同源标记 x-okx-ui）' });
+      }
+      let body = {};
+      try { body = JSON.parse((await readBody(req)) || '{}'); }
+      catch (e) { return send(res, 400, { error: '请求体不是合法 JSON: ' + e.message }); }
+
+      if (p === '/api/prefs') {
+        try { return send(res, 200, { ok: true, prefs: saveUiPrefs(body) }); }
+        catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+
+      // 实盘 / 模拟盘 两份配置：查看摘要 + 切换生效的那一份。
+      if (p === '/api/profiles') {
+        try { return send(res, 200, { ok: true, profiles: profilesView() }); }
+        catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/mode/switch') {
+        try {
+          const target = String(body?.profile || body?.mode || '').trim();
+          const before = profilesView();
+          if (before.active === target && !body?.force) {
+            return send(res, 200, { ok: true, already: true, profile: target, profiles: profilesView() });
+          }
+          const r = switchProfile(target);
+          return send(res, 200, { ...r, profiles: profilesView() });
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/profile/budget') {
+        try {
+          const r = setProfileBudget(body?.profile, body?.budgetUsd);
+          return send(res, 200, r);
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+
+      if (p === '/api/config') {
+        try {
+          const before = readConfig();
+          saveConfig(body.config);
+          const after = readConfig();
+          // 改风控止盈止损后，把新价位同步到已有仓位的交易所挂单上。
+          // 只有这两个值真的变了才同步，避免每次保存都白打一堆 CLI。
+          const riskChanged =
+            Number(before?.risk?.stopLossPct) !== Number(after?.risk?.stopLossPct) ||
+            Number(before?.risk?.takeProfitPct) !== Number(after?.risk?.takeProfitPct);
+          let sync = null;
+          if (riskChanged) {
+            try { sync = syncRiskToPositions(after); }
+            catch (e) { sync = { ok: false, error: String(e.message || e) }; }
+          }
+          return send(res, 200, { ok: true, pf: pfView(preflight(after)), riskChanged, sync });
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/symbol/add' || p === '/api/symbol/remove') {
+        try {
+          const r = p.endsWith('/add') ? addSymbol(body) : removeSymbol(body);
+          return send(res, 200, r);
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/scope/toggle') {
+        try { return send(res, 200, setScopeItem(body)); }
+        catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/watch/toggle') {
+        try { return send(res, 200, setWatchItem(body)); }
+        catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/watch-once') {
+        const s = watchOnce(readConfig(), new Map());
+        return send(res, 200, { ok: true, summary: s });
+      }
+      if (p === '/api/trade-once') {
+        const config = readConfig();
+        const pf = preflight(config);
+        if (pf.canTrade && body.confirm !== true) {
+          return send(res, 400, { ok: false, error: '门禁已开启，本轮会真实下单，需要显式确认' });
+        }
+        const s = tradeOnce(config);
+        return send(res, 200, {
+          ok: true, summary: s,
+          note: pf.canTrade ? '' : '门禁未开：只记录 order_intent，未真实下单',
+        });
+      }
+      if (p === '/api/preset') {
+        try {
+          return send(res, 200, applyPreset(body));
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/account/bind') {
+        try {
+          const r = bindAccount(body);
+          return send(res, r.ok ? 200 : 400, r);
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/auth/diagnose') {
+        try { return send(res, 200, authDiagnose()); }
+        catch (e) { return send(res, 500, { ok: false, error: redact(e.message) }); }
+      }
+      if (p === '/api/auth/fix') {
+        try {
+          const r = authFix(body);
+          return send(res, r.ok ? 200 : 400, r);
+        } catch (e) { return send(res, 400, { ok: false, error: redact(e.message) }); }
+      }
+      if (p === '/api/position/close') {
+        try {
+          // 双盘：按 body.mode 选对应盘的运行副本（默认当前生效盘），绝不用错账号平仓。
+          const wantMode = String(body?.mode || '').toLowerCase();
+          const cfg = (wantMode === 'live' || wantMode === 'demo') ? runConfigOf(wantMode) : readConfig();
+          const r = closeMyPosition(cfg, body);
+          return send(res, r.ok ? 200 : 400, r);
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/order/manual') {
+        try {
+          const r = manualOrder(readConfig(), body);
+          return send(res, r.ok ? 200 : 400, r);
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/loop/start') {
+        const r = startLoop(body.kind, body);
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      if (p === '/api/loop/stop') {
+        const r = stopLoop(body.kind);
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      if (p === '/api/float/start') {
+        const r = startFloat();
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      if (p === '/api/float/stop') {
+        const r = stopFloat();
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      return send(res, 404, { error: 'not found' });
+    }
+
+    return send(res, 405, { error: 'method not allowed' });
+  } catch (e) {
+    return send(res, 500, { error: redact(e.stack || String(e)).slice(0, 900) });
+  }
+});
+
+server.on('error', (e) => {
+  console.error(`[okx-ui] 启动失败: ${e.message}`);
+  process.exitCode = 1;
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[okx-ui] 设置界面已启动: http://${HOST}:${PORT}`);
+  console.log(`[okx-ui] 配置文件: ${CONFIG_FILE}`);
+  console.log('[okx-ui] 仅监听本机；Ctrl+C 停止。');
+  reconcileLoopsOnBoot();
+  autoStartLoops();
+  startDataRefresher();
+  startProfileRefreshers();
+  startPriceRefresher();
+});
+
+// 双盘只读快照：实盘 / 模拟盘 各起一个 refresher，各写各的快照文件。
+// 没有运行副本（data/run/<id>.json）就先生成一份，保证两盘持仓都能被读到。
+const profileRefreshers = new Map();   // id -> { proc, timer }
+function startProfileRefreshers() {
+  for (const id of ['live', 'demo']) startProfileRefresher(id);
+}
+function startProfileRefresher(id) {
+  try {
+    if (!existsSync(runConfigPath(id))) {
+      const b = buildRunConfig(id);
+      if (!b.ok) { setTimeout(() => startProfileRefresher(id), 5000); return; }
+    }
+    const out = id === 'live' ? SNAPSHOT_LIVE : SNAPSHOT_DEMO;
+    const intervalMs = Math.max(3000, Math.min(8000, refreshMsOf(readConfig())));
+    const proc = spawn(process.execPath, [REFRESHER_SCRIPT, runConfigPath(id), out, String(intervalMs)], {
+      detached: true, stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    proc.unref();
+    profileRefreshers.set(id, { proc, timer: null });
+    console.log(`[okx-ui] ${id} 只读快照进程已启动 pid=${proc.pid} → ${out}`);
+    proc.on('exit', () => {
+      const slot = profileRefreshers.get(id);
+      if (slot) slot.proc = null;
+      const t = setTimeout(() => startProfileRefresher(id), 3000);
+      if (slot) slot.timer = t;
+    });
+  } catch (e) {
+    console.error(`[okx-ui] ${id} 快照进程启动失败: ${redact(e.message)}`);
+    setTimeout(() => startProfileRefresher(id), 5000);
+  }
+}
+function stopProfileRefreshers() {
+  for (const { proc, timer } of profileRefreshers.values()) {
+    if (timer) { try { clearTimeout(timer); } catch { /* ignore */ } }
+    if (proc) { try { proc.kill(); } catch { /* ignore */ } }
+  }
+  profileRefreshers.clear();
+}
+
+// 启动独立只读数据刷新子进程：把 ticker/持仓/成交/OCO/余额 全部拉好写快照文件，
+// 主进程只读文件、永不 spawnSync → 浮层与设置页请求一律 <3s。
+// 子进程挂了会自动重启（每 3 秒检查一次），保证快照持续更新。
+let refresherProc = null;
+function startDataRefresher() {
+  try {
+    const intervalMs = Math.max(3000, Math.min(8000, refreshMsOf(readConfig())));
+    refresherProc = spawn(process.execPath, [REFRESHER_SCRIPT, CONFIG_FILE, SNAPSHOT_FILE, String(intervalMs)], {
+      detached: true, stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    refresherProc.unref();
+    console.log(`[okx-ui] 只读数据刷新进程已启动 pid=${refresherProc.pid}（周期 ${intervalMs}ms）`);
+    refresherProc.on('exit', () => {
+      refresherProc = null;
+      setTimeout(startDataRefresher, 3000);   // 崩了自动拉起
+    });
+  } catch (e) {
+    console.error(`[okx-ui] 刷新进程启动失败: ${redact(e.message)}`);
+    setTimeout(startDataRefresher, 5000);
+  }
+}
+
+// 启动 WebSocket 实时行情进程：订阅关注币的 tickers 频道，毫秒级推送写价格快照。
+// 相比 CLI 轮询（冷启动 1.4~3s、抖动大），WS 推送稳定实时，价格数字亚秒级更新。
+let priceProc = null;
+function startPriceRefresher() {
+  try {
+    priceProc = spawn(process.execPath, [PRICE_REFRESHER_SCRIPT, CONFIG_FILE, PRICE_SNAPSHOT_FILE], {
+      detached: true, stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    priceProc.unref();
+    console.log(`[okx-ui] WebSocket 实时行情进程已启动 pid=${priceProc.pid}`);
+    priceProc.on('exit', () => {
+      priceProc = null;
+      setTimeout(startPriceRefresher, 3000);
+    });
+  } catch (e) {
+    console.error(`[okx-ui] 价格进程启动失败: ${redact(e.message)}`);
+    setTimeout(startPriceRefresher, 5000);
+  }
+}
+
+// 插件一启动就自动跑：盯盘必开（只读，无风险）。
+// 自动买卖循环默认仍要手动点「开始」——真钱下单不该在每次重启时静默发生。
+// 想让买卖也随启动自动开：config.json 里设 engine.autoStartTrade = true（且门禁必须全绿）。
+function autoStartLoops() {
+  try {
+    const cfg = readConfig();
+    const pf = preflight(cfg);
+    if (pf.watchList.length > 0) {
+      const r = startLoop('watch');
+      console.log(r.ok ? `[okx-ui] 自动盯盘已启动 pid=${r.pid}` : `[okx-ui] 自动盯盘未启动: ${r.error}`);
+    } else {
+      console.log('[okx-ui] 自动盯盘跳过：盯盘清单为空');
+    }
+    if (cfg.engine?.autoStartTrade === true) {
+      const bud = budgetOf(cfg);
+      if (pf.canTrade && bud.ok) {
+        const r = startLoop('trade', { confirm: true });
+        console.log(r.ok ? `[okx-ui] 自动买卖已启动 pid=${r.pid}` : `[okx-ui] 自动买卖未启动: ${r.error}`);
+      } else if (!pf.canTrade) {
+        console.log(`[okx-ui] 自动买卖未启动（门禁未通过）：${pf.blockers.join(' | ')}`);
+      } else {
+        console.log(`[okx-ui] 自动买卖未启动（${bud.reason}）`);
+      }
+    } else {
+      console.log('[okx-ui] 自动买卖未自动启动（engine.autoStartTrade 未设为 true），请在「实盘」页手动开始');
+    }
+  } catch (e) {
+    console.log(`[okx-ui] 自动运行启动失败: ${redact(e.message)}`);
+  }
+}
+
+let shuttingDown = false;
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  // 停掉交易/盯盘循环，避免残留进程继续下单。
+  for (const k of Object.keys(loops)) {
+    if (loops[k]) { try { loops[k].kill(); } catch { /* ignore */ } }
+  }
+  // 接管来的循环只有 pid：退出时一并结束，但**保留 desired**——
+  // 用户勾选过就该在面板下次启动时自动恢复，这正是「重启后勾选消失」要修的。
+  for (const [k, rec] of Object.entries(loopState)) {
+    if (rec && pidAlive(rec.pid)) { try { process.kill(rec.pid, 'SIGTERM'); } catch { /* ignore */ } }
+    loopState[k] = { pid: null, startedAt: rec?.startedAt || '', cfgFile: rec?.cfgFile || '', desired: rec?.desired === true };
+  }
+  saveLoopState();
+  // 关键：data_refresher / ws_price 是 detached 子进程，父进程退出不会带走它们，
+  // 必须显式 kill，否则变成孤儿继续抢写同一份快照（曾导致关注币时有时无）。
+  if (refresherProc) { try { refresherProc.kill(); } catch { /* ignore */ } refresherProc = null; }
+  try { stopProfileRefreshers(); } catch { /* ignore */ }
+  if (priceProc) { try { priceProc.kill(); } catch { /* ignore */ } priceProc = null; }
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

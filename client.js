@@ -1,0 +1,515 @@
+/*
+ * 浏览器半侧（DSH 设置菜单入口 + 行情浮层）。
+ * 1) 在「设置」里注册一个 OKX 分区，内嵌本机 UI 服务（同源 /api/okx 反向代理）。
+ * 2) 在 shell.overlay 注册一个浏览器内行情浮层：零系统依赖、跨平台、远程可用。
+ *    开关状态来自面板 POST /api/float/start|stop 写的 data/float.on 标记，
+ *    经 /api/state 的 float.running 下发；浮层只做只读行情展示，不下单、不读密钥。
+ * 约定：factory id 必须等于包名；React 来自宿主，不重复打包。
+ */
+
+window.__ModuleLoader__.load({
+  id: '@local/okx-auto-trade',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    // 同源相对路径：iframe 经 DSH Web 的 /api/okx 前缀反向代理到本机 127.0.0.1:8765。
+    // 用相对路径而非 127.0.0.1，远程访问（fnOS 网关 / DSH remote / 端口映射/VPN）
+    // 时浏览器不会把地址解析成用户自己设备，面板始终回到承载 DSH Web 的宿主。
+    const UI_URL = '/api/okx';
+    // 沿用旧版桌面悬浮窗（float_watch.py）的字体：微软雅黑。
+    // 之前浏览器浮层用 system-ui + 等宽 monospace，观感与旧版不一致。
+    const FONT_FAMILY = '"Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑", system-ui, -apple-system, "Segoe UI", sans-serif';
+    // 浮层与设置页都面向中文用户：固定中文，避免浏览器语言为英文时浮层出现
+    // 「Live / Demo / UPL」这类英文标识，与用户要求「用文字区分实盘和模拟盘」不一致。
+    const zh = true;
+
+    // 配置界面内嵌：iframe 载入同源面板（/api/okx/），无独立窗口、无独立进程。
+    // 背景留空（transparent）而不是写死深色：DSH 亮色主题下不会突兀地出现一块黑，
+    // 面板自己没起来时也不会只剩一块纯黑——下面会先探测 /api/health 再决定渲染什么。
+    // 高度自适应：原来写死 560px，在高的设置面板里下方会留一大块空白。
+    // 先按视口给个合理初值，加载后同源测量 iframe 内文档高度再贴合（见 Panel 里的 fit）。
+    // 高度铺满设置面板：外层 flex + iframe flex:1，iframe 严格等于外层可用高度，
+    // 不再用固定 px（原来 560 会在高的面板里留下半屏空白），也不按内容高度撑开
+    // （那会让设置页变成一整屏超长、要滚到很远）。
+    const iframe = h('iframe', {
+      src: UI_URL + '/',
+      style: {
+        width: '100%',
+        flex: '1 1 auto',
+        minHeight: 520,
+        border: 0,
+        background: 'transparent',
+        display: 'block',
+      },
+    });
+
+    function Panel() {
+      // loading: 正在探测面板 | ok: 面板可达，渲染 iframe | fail: 面板没起来，给提示 + 重试
+      const [phase, setPhase] = React.useState('loading');
+      const [err, setErr] = React.useState('');
+      const [tick, setTick] = React.useState(0);
+
+      React.useEffect(() => {
+        let stop = false;
+        setPhase('loading');
+        setErr('');
+        // 同源探测：/api/okx 经 DSH Web 反向代理到本机 8765。返回非 2xx 说明后端没起来，
+        // 此时 iframe 里只会是一片空白（旧版写死深色底 → 用户看到「黑色背景窗口」）。
+        fetch(UI_URL + '/api/health', { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+          .then(() => { if (!stop) setPhase('ok'); })
+          .catch((e) => {
+            if (stop) return;
+            setPhase('fail');
+            setErr(String((e && e.message) || e));
+          });
+        return () => { stop = true; };
+      }, [tick]);
+
+      if (phase === 'ok') return h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 520 } }, iframe);
+
+      if (phase === 'fail') {
+        return h(
+          'div',
+          {
+            style: {
+              maxWidth: 720, padding: '28px 24px', borderRadius: 10,
+              border: '1px solid rgba(128,128,128,.35)', background: 'rgba(128,128,128,.06)',
+              lineHeight: 1.75, fontSize: 13,
+            },
+          },
+          h('div', { style: { fontWeight: 600, marginBottom: 8 } }, 'OKX 面板服务未启动'),
+          h('div', { style: { opacity: 0.75 } }, `本机 127.0.0.1:8765 连不上（${err}）。`),
+          h('div', { style: { opacity: 0.75, marginTop: 6 } },
+            '面板是独立进程，DSH 重启不会自动拉起它。请在插件目录执行：'),
+          h('pre', {
+            style: {
+              margin: '10px 0 0', padding: '10px 12px', borderRadius: 6,
+              background: 'rgba(128,128,128,.12)', fontSize: 12, overflowX: 'auto',
+            },
+          }, 'cd /vol5/@appshare/fn-deepseek-harness/okx-auto-trade\nnohup node ui/server.js > ui_server.log 2>&1 &'),
+          h('button', {
+            onClick: () => setTick((n) => n + 1),
+            style: {
+              marginTop: 14, padding: '7px 18px', borderRadius: 7, cursor: 'pointer',
+              border: '1px solid rgba(128,128,128,.45)', background: 'transparent',
+              color: 'inherit', fontSize: 13,
+            },
+          }, '重新连接')
+        );
+      }
+
+      return h('div', { style: { padding: '40px 24px', opacity: 0.6, fontSize: 13 } }, '正在连接面板…');
+    }
+
+    // ---------------- 浏览器内行情浮层 ----------------
+    const FLOAT_REFRESH_MS = 1000;   // 浮层行情轮询间隔：价格走 OKX WebSocket 实时推送（亚秒级写快照），前端 1s 拉取即可让数字 <3s 同步显示
+    const ORDER_KEY = 'okx-float-order-v1'; // 拖拽排序的本地持久化（纯前端，不写配置）
+
+    function loadOrder() {
+      try { const a = JSON.parse(localStorage.getItem(ORDER_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+      catch (_) { return []; }
+    }
+    function sortByOrder(list, order) {
+      const rank = (id) => { const i = order.indexOf(id); return i < 0 ? 1e9 : i; };
+      return [...list].sort((a, b) => rank(a.instId) - rank(b.instId));
+    }
+
+    function FloatWidget() {
+      const [on, setOn] = React.useState(false);       // 开关是否打开
+      const [rows, setRows] = React.useState([]);       // 统一行（关注 ∪ 持仓，每行含行情 + 持仓字段，已按自定义顺序）
+      const [quotes, setQuotes] = React.useState([]);   // 只有关注币的行情（两盘板块共用，位置按自定义顺序）
+      const [orderTick, setOrderTick] = React.useState(0); // 行序变化时触发重渲染
+      const [pos, setPos] = React.useState({ x: null, y: 96 }); // 右上角为基准；x=null 表示贴右
+      const [uplSum, setUplSum] = React.useState({ total: 0, has: false }); // 全部持仓的未实现总盈亏（右上角关闭钮左侧显示）
+      const drag = React.useRef(null);        // 标题栏拖动
+      const [dualPos, setDualPos] = React.useState({ live: [], demo: [] }); // 双盘持仓：live=实盘, demo=模拟盘
+      const [dualRun, setDualRun] = React.useState({ live: true, demo: true }); // 双盘循环是否在跑：决定浮层显不显示该盘
+      const orderRef = React.useRef(loadOrder()); // 行显示顺序（instId[]）
+      const rowDrag = React.useRef(null);     // 行排序拖动源索引
+
+      // 关注 + 仓位置为一份统一列表：每个关注的币带持仓标记；持仓但没关注的币补一行
+      // （无行情，价格/涨跌列显示 —）。纯本地，无网络。
+      const applyQuotes = React.useCallback((q, pf) => {
+        if (!q) return;
+        // 持仓按标的归组（对冲模式下同一标的可能多空两侧都持有，故存数组）。
+        const posMap = {};
+        if (pf && Array.isArray(pf.positions)) {
+          for (const p of pf.positions) {
+            if (!p || Number(p.pos) === 0) continue;
+            const k = String(p.instId).toUpperCase();
+            (posMap[k] = posMap[k] || []).push(p);
+          }
+        }
+        // 全部持仓的未实现总盈亏（含未关注的补行仓位），供右上角「总盈亏」显示。
+        let ut = 0, uh = false;
+        if (pf && Array.isArray(pf.positions)) {
+          for (const p of pf.positions) {
+            if (p && Number(p.pos) !== 0) { uh = true; if (typeof p.upl === 'number') ut += p.upl; }
+          }
+        }
+        setUplSum({ total: ut, has: uh });
+        const watched = (Array.isArray(q.custom) ? q.custom.filter((x) => x && x.ok) : [])
+          .map((x) => ({ ...x, __pos: posMap[String(x.instId).toUpperCase()] || [] }));
+        const seen = new Set(watched.map((x) => String(x.instId).toUpperCase()));
+        const extra = Object.keys(posMap)
+          .filter((k) => !seen.has(k))
+          .map((k) => { const p = posMap[k][0]; return { instId: p.instId, ok: true, last: null, changePct: null, __pos: posMap[k] }; });
+        setRows(sortByOrder(watched.concat(extra).slice(0, 50), orderRef.current));
+        setQuotes(watched);
+      }, []);
+
+      // 单独拉行情 + 持仓 + 程序仓位（供瞬时开关消息用）。
+      const refreshRows = React.useCallback(async () => {
+        try {
+          const [q, pf] = await Promise.all([
+            fetch(UI_URL + '/api/quotes').then((r) => (r.ok ? r.json() : null)),
+            fetch(UI_URL + '/api/positions').then((r) => (r.ok ? r.json() : null)),
+          ]);
+          applyQuotes(q, pf);
+        } catch (e) { /* 面板未启动时不打扰 */ }
+      }, [applyQuotes]);
+
+      // 双盘持仓：从 /api/positions/dual 获取实盘+模拟盘两份，各自带 mode 标识
+      const fetchDualPositions = React.useCallback(async () => {
+        try {
+          const r = await fetch(UI_URL + '/api/positions/dual', { credentials: 'omit' });
+          if (!r.ok) return;
+          const { live: livePos, demo: demoPos } = await r.json();
+          setDualPos({ live: livePos.positions || [], demo: demoPos.positions || [] });
+          setDualRun({ live: livePos.loop !== false, demo: demoPos.loop !== false });
+        } catch (e) { /* 静默忽略，不打扰主流程 */ }
+      }, []);
+
+      // 轮询开关状态 + 行情 + 持仓 + 双盘持仓。同源请求，带 x-okx-ui 头（面板 POST 校验，GET 不校验）。
+      React.useEffect(() => {
+        let alive = true;
+        let timer = null;
+        const tick = async () => {
+          try {
+            // 开关、行情、持仓、程序仓位四路并行一次往返，不再串行多趟等待。
+            const [s, q, pf, dp] = await Promise.all([
+              fetch(UI_URL + '/api/state').then((r) => (r.ok ? r.json() : null)),
+              fetch(UI_URL + '/api/quotes').then((r) => (r.ok ? r.json() : null)),
+              fetch(UI_URL + '/api/positions').then((r) => (r.ok ? r.json() : null)),
+              fetch(UI_URL + '/api/positions/dual').then((r) => (r.ok ? r.json() : null)),
+            ]);
+            const enabled = !!(s && s.float && s.float.running);
+            setOn(enabled);
+            if (enabled) {
+              applyQuotes(q, pf);
+              setDualPos(dp ? { live: dp.live.positions || [], demo: dp.demo.positions || [] } : { live: [], demo: [] });
+              setDualRun(dp ? { live: dp.live.loop !== false, demo: dp.demo.loop !== false } : { live: true, demo: true });
+            }
+          } catch (e) { /* 面板未启动时不打扰 */ }
+          if (alive) timer = setTimeout(tick, FLOAT_REFRESH_MS);
+        };
+        tick();
+        return () => { alive = false; if (timer) clearTimeout(timer); };
+      }, [refreshRows, fetchDualPositions]);
+
+      // 瞬时开关：iframe 设置页点「开启/关闭」后 postMessage 过来，立即生效，
+      // 不再等 5s 轮询。打开时顺手拉一次行情；关闭时清空。
+      React.useEffect(() => {
+        const onMsg = (ev) => {
+          if (ev.origin !== location.origin || !ev.data || ev.data.type !== 'okx-float-now') return;
+          const enabled = !!ev.data.on;
+          setOn(enabled);
+          if (enabled) refreshRows(); else setRows([]);
+          // 把下一次轮询稍微推迟，避免刚操作完又立刻拉一遍
+        };
+        window.addEventListener('message', onMsg);
+        return () => window.removeEventListener('message', onMsg);
+      }, [refreshRows]);
+
+      // 行拖拽排序：重排顺序并持久化；立即更新本地 rows，不等下次轮询。
+      const onRowDrop = (idx) => (e) => {
+        e.preventDefault();
+        const from = rowDrag.current;
+        rowDrag.current = null;
+        if (from == null || from === idx) return;
+        const next = [...rows];
+        const [moved] = next.splice(from, 1);
+        next.splice(idx, 0, moved);
+        orderRef.current = next.map((r) => r.instId);
+        try { localStorage.setItem(ORDER_KEY, JSON.stringify(orderRef.current)); } catch (_) {}
+        setRows(next);
+      };
+
+      // 拖动标题栏：只处理指针事件，记录相对偏移。
+      const onPointerDown = (e) => {
+        if (e.button !== 0) return;
+        const box = e.currentTarget.closest('[data-okx-float]');
+        const r = box ? box.getBoundingClientRect() : { left: 0, top: 0 };
+        drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: window.innerWidth };
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+      };
+      const onPointerMove = (e) => {
+        const d = drag.current;
+        if (!d) return;
+        const x = Math.max(0, Math.min(window.innerWidth - 394, e.clientX - d.dx));
+        const y = Math.max(0, Math.min(window.innerHeight - 40, e.clientY - d.dy));
+        setPos({ x, y });
+      };
+      const onPointerUp = (e) => {
+        drag.current = null;
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
+      };
+
+      if (!on) return null;
+
+      // 外层只负责定位与字体；边框/背景/圆角都下放到每个板块（两个板块各是一份原窗口样式）。
+      const boxStyle = {
+        position: 'fixed',
+        top: pos.y,
+        ...(pos.x === null ? { right: 16 } : { left: pos.x, right: 'auto' }),
+        zIndex: 60,
+        width: 394,
+        color: '#e8eaf0',
+        font: `12px/1.5 ${FONT_FAMILY}`,
+        userSelect: 'none',
+      };
+      // 原窗口外观：每个板块复制一份
+      const boardStyle = {
+        background: 'rgba(18,22,28,.96)',
+        border: '1px solid #2b323d',
+        borderRadius: 10,
+        boxShadow: '0 8px 30px rgba(0,0,0,.55)',
+        backdropFilter: 'blur(6px)',
+        overflow: 'hidden',
+      };
+      const headStyle = {
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '6px 10px', cursor: 'move', touchAction: 'none',
+        borderBottom: '1px solid #232a34',
+      };
+      const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 6 }));
+      // 价格专用格式：按量级固定小数位（>=10 两位、>=0.01 四位、更小六位），
+      // 与面板「我的仓位」的开仓价口径一致；不再把 83.203962 原样摊成六位。
+      const pxFmt = (n) => {
+        if (n == null) return '—';
+        const v = Number(n);
+        if (!Number.isFinite(v)) return '—';
+        const a = Math.abs(v);
+        const d = a >= 10 ? 2 : (a >= 0.01 ? 4 : 6);
+        return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+      };
+      const pct = (n) => (n == null ? '—' : (n >= 0 ? '+' : '') + Number(n).toFixed(2) + '%');
+      // 「我的仓位」区块辅助：程序仓位（台账）的最新价从已渲染的关注/持仓行里取，不额外发请求。
+
+      // ---- 双盘展示 ----
+      // 每个板块 = 原窗口样式复制一份（头部 + 该盘列表）：上=实盘，下=模拟盘。
+      // 板块只用文字标识盘别（「实盘」「模拟盘」徽标 + 头部文字），不靠颜色区分数据来源。
+      const boardRows = (modeKey) => {
+        const posList = Array.isArray(dualPos[modeKey]) ? dualPos[modeKey] : [];
+        const posMap = {};
+        for (const p of posList) {
+          if (!p || Number(p.pos) === 0) continue;
+          // 只显示「程序开的仓」：服务端给每条打了 source（program=程序单 / manual=人工仓补记）。
+          // 老版本服务端没有 source 字段时退回用 clOrdId 判断（程序下单必带 clOrdId）。
+          const src = p.source || (p.clOrdId ? 'program' : 'manual');
+          if (src !== 'program') continue;
+          const k = String(p.instId).toUpperCase();
+          (posMap[k] = posMap[k] || []).push(p);
+        }
+        // 列表 = 默认关注的币全量（没仓的也显示，币名用白色）；仓位只挂「程序开的仓」。
+        // 关注列表外的程序仓（例如刚改了关注）也补上，避免漏掉自己的仓。
+        // 一行 = 一笔仓。同一个币如果同时持多和空（allowHedge），就展开成两行：
+        // 多单一行（币名橙）、空单一行（币名蓝），两行各自显示自己的开仓价与浮盈。
+        const baseRows = [];
+        for (const q of (Array.isArray(quotes) ? quotes : [])) {
+          const ps = posMap[String(q.instId).toUpperCase()] || [];
+          if (ps.length === 0) { baseRows.push({ ...q, __pos: [], __side: '' }); continue; }
+          for (const p of ps) {
+            baseRows.push({ ...q, __pos: [p], __side: String(p.posSide || '').toLowerCase() });
+          }
+        }
+        const seen = new Set(baseRows.map((x) => String(x.instId).toUpperCase()));
+        const extraRows = [];
+        for (const k of Object.keys(posMap).filter((k) => !seen.has(k))) {
+          for (const p of posMap[k]) {
+            extraRows.push({ instId: p.instId, ok: true, last: null, changePct: null, __pos: [p], __side: String(p.posSide || '').toLowerCase() });
+          }
+        }
+        return sortByOrder(baseRows.concat(extraRows).slice(0, 50), orderRef.current);
+      };
+      const boardUpl = (modeKey) => {
+        const l = Array.isArray(dualPos[modeKey]) ? dualPos[modeKey] : [];
+        let t = 0, has = false;
+        for (const p of l) {
+          if (!p || Number(p.pos) === 0) continue;
+          // 总盈亏只统计程序仓，人工手动仓不计入。
+          const src = p.source || (p.clOrdId ? 'program' : 'manual');
+          if (src !== 'program') continue;
+          has = true; t += Number(p.upl) || 0;
+        }
+        return { total: t, has };
+      };
+      const onRowDropIn = (modeKey) => (idx) => (e) => {
+        e.preventDefault();
+        const from = rowDrag.current;
+        rowDrag.current = null;
+        if (from == null || from === idx) return;
+        const cur = boardRows(modeKey);
+        const next = [...cur];
+        const [moved] = next.splice(from, 1);
+        if (!moved) return;
+        next.splice(idx, 0, moved);
+        orderRef.current = next.map((r) => r.instId);
+        try { localStorage.setItem(ORDER_KEY, JSON.stringify(orderRef.current)); } catch (_) {}
+        setOrderTick((t) => t + 1);
+      };
+
+      const rowNode = (r, idx, modeKey) => {
+        const up = Number(r.changePct) > 0;
+        const down = Number(r.changePct) < 0;
+        const color = up ? '#f6465d' : down ? '#2ebd85' : '#c8ced8';
+        const pp = Array.isArray(r.__pos) ? r.__pos : [];
+        const holding = pp.length > 0;
+        const isLong = pp.some((p) => /long/i.test(String(p.posSide)));
+        const isShort = pp.some((p) => /short/i.test(String(p.posSide)));
+        // 方向不再单独占一列文字：币名颜色就是方向信号——多=橙 / 空=蓝 / 无仓位=白。
+        // 同币种多空并存时展开成两行，每行只带自己那一条，所以这里不会再出现「双向」。
+        const posColor = !holding ? '#e8eaf0' : isLong ? '#f0a020' : '#4a9eff';
+        const avgText = pp.length >= 1 ? pp[0].avgPx : null;
+        const upl = pp.reduce((a, p) => a + (Number(p.upl) || 0), 0);
+        const uplColor = !holding ? '#5a6270' : (upl >= 0 ? '#f6465d' : '#2ebd85');
+        const tooltip = holding
+          ? pp.map((p) => `${p.instId} ${/long/i.test(String(p.posSide)) ? (zh ? '多' : 'L') : (zh ? '空' : 'S')} ${p.pos} 张 · ${zh ? '开仓' : 'avg'} ${pxFmt(p.avgPx)} · ${zh ? '名义' : 'notional'} ${fmt(p.notionalUsd ?? p.notional)} USDT`).join(' / ')
+          : (zh ? '拖动排序' : 'drag to reorder');
+        return h('div', {
+          key: modeKey + '|' + r.instId + '|' + (r.__side || ''),
+          draggable: true,
+          onDragStart: (e) => { rowDrag.current = idx; try { e.dataTransfer.effectAllowed = 'move'; } catch (_) {} },
+          onDragOver: (e) => e.preventDefault(),
+          onDrop: onRowDropIn(modeKey)(idx),
+          title: tooltip,
+          style: {
+            display: 'grid',
+            gridTemplateColumns: '116px 64px 64px 52px 52px',
+            gap: 6,
+            padding: '3px 10px', alignItems: 'center', cursor: 'grab',
+            fontFamily: FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
+          },
+        },
+          h('span', {
+            style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400 },
+          }, r.instId),
+          h('span', { style: { textAlign: 'right', opacity: .7, minWidth: 48 } }, pxFmt(avgText)),
+          h('span', { style: { textAlign: 'right', minWidth: 48 } }, fmt(r.last)),
+          h('span', { style: { textAlign: 'right', color, minWidth: 52 } }, pct(r.changePct)),
+          h('span', { style: { textAlign: 'right', color: uplColor, minWidth: 52 } }, holding ? (upl >= 0 ? '+' : '') + upl.toFixed(2) : '—')
+        );
+      };
+
+      // 单个板块：原头部样式 + 原列表样式，只把数据换成该盘的那一份。
+      const board = (modeKey, label, accent, bg, isFirst) => {
+        const list = boardRows(modeKey);
+        const u = boardUpl(modeKey);
+        return h('div', {
+          key: modeKey,
+          style: isFirst ? boardStyle : { ...boardStyle, marginTop: 8 },
+        },
+          h('div', {
+            style: headStyle,
+            ...(isFirst
+              ? { onPointerDown, onPointerMove, onPointerUp, onDoubleClick: () => setPos({ x: null, y: 96 }) }
+              : {}),
+          },
+            h('span', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, letterSpacing: '.3px' } },
+              h('span', {
+                style: { padding: '1px 6px', background: bg, borderRadius: 3, color: accent, fontSize: 10, fontWeight: 700, whiteSpace: 'nowrap' },
+              }, label),
+              h('span', { style: { fontSize: 11, opacity: .8 } }, `· ${list.length}`)),
+            h('span', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+              h('span', {
+                style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: u.has ? 1 : .55 },
+                title: zh ? '本盘全部持仓未实现总盈亏' : 'Total unrealized PnL of this board',
+              },
+                (zh ? '总盈亏 ' : 'UPL '),
+                u.has
+                  ? h('span', { style: { color: u.total >= 0 ? '#f6465d' : '#2ebd85', fontWeight: 600 } },
+                      (u.total >= 0 ? '+' : '') + u.total.toFixed(2))
+                  : h('span', { style: { opacity: .5 } }, '—')),
+              isFirst
+                ? h('button', {
+                    style: btnStyle, title: '关闭浮层',
+                    onClick: async () => {
+                      try {
+                        await fetch(UI_URL + '/api/float/stop', {
+                          method: 'POST',
+                          headers: { 'x-okx-ui': '1', 'content-type': 'application/json' },
+                          body: '{}',
+                        });
+                      } catch (_) {}
+                      setOn(false);
+                    },
+                  }, '×')
+                : null),
+          ),
+          isFirst
+            ? h('div', { style: { padding: '3px 10px 0', opacity: .55, fontSize: 10 } },
+                zh ? '拖动行可排序 · 橙=持多 蓝=持空' : 'drag rows · orange=long blue=short')
+            : null,
+          h('div', { style: { padding: '4px 0 6px' } },
+            list.length === 0
+              ? h('div', { style: { padding: '10px', opacity: .6 } },
+                  zh ? '暂无程序持仓' : 'No program positions')
+              : list.map((r, idx) => rowNode(r, idx, modeKey))),
+        );
+      };
+
+      // 只渲染「循环正在跑」的盘：取消勾选后该盘自动消失（用户要求）。
+      const BOARD_META = {
+        live: { label: zh ? '实盘' : 'Live', accent: '#f6465d', bg: 'rgba(246,70,93,.18)' },
+        demo: { label: zh ? '模拟盘' : 'Demo', accent: '#4a9eff', bg: 'rgba(74,158,255,.18)' },
+      };
+      const shown = ['live', 'demo'].filter((k) => dualRun[k]);
+      if (shown.length === 0) {
+        return h('div', { 'data-okx-float': '1', style: boxStyle },
+          h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
+            zh ? '自动买卖未运行' : 'No loop running'));
+      }
+      return h('div', { 'data-okx-float': '1', style: boxStyle },
+        shown.map((k, i) => board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0)),
+      );
+    }
+
+    const btnStyle = {
+      background: 'transparent', border: '1px solid #2b323d', color: '#c8ced8',
+      borderRadius: 4, width: 20, height: 20, lineHeight: '18px',
+      cursor: 'pointer', padding: 0, fontSize: 13,
+    };
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        const slots = (typeof ctx.get === 'function' ? ctx.get('slots') : undefined) || ctx.slots;
+        if (!slots) return;
+        // 设置页内嵌面板
+        slots.inject('settings.section', () =>
+          slots.register(
+            {
+              name: 'settings.section',
+              id: 'okx-auto-trade',
+              order: 48,
+              label: zh ? 'OKX自动交易' : 'OKX auto-trading',
+            },
+            Panel
+          )
+        );
+        // 浏览器内行情浮层：跨平台、远程可用、零系统依赖
+        slots.inject('shell.overlay', () =>
+          slots.register(
+            {
+              name: 'shell.overlay',
+              id: 'okx-auto-trade-float',
+            },
+            FloatWidget
+          )
+        );
+      },
+    };
+  },
+});

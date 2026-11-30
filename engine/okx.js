@@ -1,0 +1,330 @@
+// engine/okx.js
+// 官方 @okx_ai/okx-trade-cli 适配层。所有鉴权/签名/限频由官方 CLI 负责，
+// 本插件不重写 OKX V5 签名，只做进程调用 + JSON 解析 + 全局参数注入。
+// CLI 文档: https://github.com/okx/agent-trade-kit/blob/github-main/docs/cli-reference.md
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join, isAbsolute } from 'node:path';
+import { isAllowedInstType, ALLOWED_INST_TYPES } from './config.js';
+
+// Windows 上 npm 全局包装器同时生成三个文件：okx（bash 脚本）、okx.cmd、okx.ps1。
+// 直接写 'okx' 交给 cmd.exe 时，有的环境会命中那个无扩展名的 bash 脚本，
+// 结果是「退出码 0、零输出」——看起来像鉴权失败，实际是命令根本没跑起来。
+// 这里按 PATHEXT 显式解析成真实可执行文件（优先 .cmd/.exe），并把结果缓存。
+const CLI_CACHE = new Map();
+// 解析到真实可执行文件；找不到时原样返回（调用方用 cliResolveEx 判断 found）。
+function resolveEx(cmd) {
+  const name = String(cmd || '');
+  if (process.platform !== 'win32') {
+    // POSIX：用 PATH 扫一遍判断是否存在，找不到也原样返回（由 spawn 报 ENOENT）
+    const dirs = String(process.env.PATH || '').split(':').filter(Boolean);
+    for (const d of dirs) {
+      const p = join(d, name);
+      if (existsSync(p)) return { path: p, found: true };
+    }
+    return { path: name, found: false };
+  }
+  let out = name;
+  let found = false;
+  const exts = String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+    .split(';').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const lower = name.toLowerCase();
+  const hasExt = exts.some((e) => lower.endsWith(e));
+  // 已知扩展名就原样找；否则按 PATHEXT 逐个试，.cmd/.exe 优先于无扩展名的 bash 脚本。
+  const cands = hasExt ? [name] : exts.map((e) => name + e);
+  const isPath = isAbsolute(name) || name.includes('/') || name.includes('\\');
+  if (isPath) {
+    for (const c of cands) if (existsSync(c)) { out = c; found = true; break; }
+  } else {
+    const dirs = String(process.env.PATH || '').split(';').map((s) => s.trim()).filter(Boolean);
+    outer: for (const d of dirs) {
+      for (const c of cands) {
+        const p = join(d, c);
+        if (existsSync(p)) { out = p; found = true; break outer; }
+      }
+    }
+  }
+  return { path: out, found };
+}
+
+export function resolveCliCommand(cmd) {
+  const name = String(cmd || '');
+  if (CLI_CACHE.has(name)) return CLI_CACHE.get(name);
+  const r = resolveEx(name);
+  CLI_CACHE.set(name, r.path);
+  return r.path;
+}
+
+// 带 found 标志的版本：用来区分「CLI 没装」和「CLI 装了但鉴权失败」。
+export function resolveCliCommandEx(cmd) {
+  const name = String(cmd || '');
+  const key = 'ex:' + name;
+  if (CLI_CACHE.has(key)) return CLI_CACHE.get(key);
+  const r = resolveEx(name);
+  CLI_CACHE.set(key, r);
+  CLI_CACHE.set(name, r.path);
+  return r;
+}
+
+// 全局参数：--demo / --profile / --json。任何命令都带上，保证脚本可解析。
+//
+// --profile 与 --demo 必须配套（已实测）：
+//   --profile live        读 ~/.okx/config.toml 的 [profiles.live] 密钥 → 实盘
+//   --profile demo --demo 读 [profiles.demo] 密钥 + x-simulated-trading:1 头 → 沙盒
+//   错配（实盘 key 配 --demo，或沙盒 key 不带 --demo）都报
+//   401 / code=50101「APIKey does not match current environment」。
+//
+// 现在的约定：config.mode=demo ⇒ 加 --demo；config.profile 缺省时按 mode 取
+// （demo→demo / live→live），确保「实盘那份配置读实盘密钥」。
+export function globalArgs(config) {
+  const args = ['--json'];
+  if (config.mode === 'demo') args.push('--demo');
+  let prof = config.profile ?? config.account?.profile;
+  // profile 缺省且不是 [待补充] 占位时，按 mode 推断（mode=demo→demo，否则 live）。
+  if (!prof || String(prof).includes('[待补充')) {
+    prof = config.mode === 'demo' ? 'demo' : 'live';
+  }
+  args.push('--profile', String(prof));
+  return args;
+}
+
+// 所有参数都来自内部生成的 instId / 数值 / 周期 / flag，不允许出现 shell 元字符。
+// 这是安全边界：外部配置里若有异常字符（含引号、管道、&、空格等）直接拒绝，不拼接执行。
+const SAFE_ARG = /^[A-Za-z0-9._\-/:\[\],=@%+]+$/;
+function assertSafe(argv) {
+  for (const a of argv) {
+    const s = String(a);
+    if (!SAFE_ARG.test(s)) {
+      throw new Error(`不安全的 CLI 参数（含 shell 元字符或空格）: ${JSON.stringify(s)}`);
+    }
+  }
+}
+
+// Windows 下 npm 全局命令是 .cmd/.ps1 shim，Node>=20 需要 shell 才能拉起；
+// 为避免 DEP0190（shell:true 传 args 数组不转义），改为「单条已转义命令字符串」，
+// 配合上面的白名单校验，既消除告警又杜绝拼接注入。POSIX 直接无 shell 调用。
+function runCli(cmd, full, opts) {
+  const isWin = process.platform === 'win32';
+  if (isWin) {
+    const q = (s) => '"' + String(s).replace(/"/g, '\\"') + '"';
+    const commandStr = [cmd, ...full].map(q).join(' ');
+    return spawnSync(commandStr, { ...opts, shell: true });
+  }
+  return spawnSync(cmd, full, { ...opts, shell: false });
+}
+
+// 调一次 okx CLI，返回结构化结果。不抛异常，统一 { ok, data, error, argv }。
+export function okx(config, argv, { timeoutMs } = {}) {
+  const cfgCmd = config.engine?.cliCommand || 'okx';
+  const resolved = resolveCliCommandEx(cfgCmd);
+  const cmd = resolved.path;
+  const full = [...argv, ...globalArgs(config)];
+  const argvStr = [cmd, ...full].join(' ');
+  // CLI 本身不存在：直接给 cli_missing 类的错误，不要去 spawn 拿一段乱码 stderr
+  if (!resolved.found) {
+    return {
+      ok: false,
+      argv: argvStr,
+      status: null,
+      cliMissing: true,
+      error: `官方 CLI 未找到: ${cfgCmd}（请先 npm install -g @okx_ai/okx-trade-cli）`,
+    };
+  }
+  let res;
+  try {
+    assertSafe(full);
+    // cliCommand 若含空格（绝对路径），也校验其本身
+    if (cmd.includes(' ')) return { ok: false, argv: argvStr, error: 'cliCommand 含空格不安全，请改用无空格路径' };
+    res = runCli(cmd, full, {
+      encoding: 'utf8',
+      timeout: timeoutMs ?? config.engine?.timeoutMs ?? 20000,
+      windowsHide: true,
+    });
+  } catch (e) {
+    return { ok: false, argv: argvStr, error: String(e.message || e) };
+  }
+
+  if (res.error) return { ok: false, argv: argvStr, error: String(res.error.message || res.error) };
+  if (res.status !== 0) {
+    return {
+      ok: false,
+      argv: argvStr,
+      status: res.status,
+      stderr: (res.stderr || '').trim(),
+      error: `exit ${res.status}: ${(res.stderr || '').trim() || (res.stdout || '').trim()}`,
+    };
+  }
+  const rawOut = String(res.stdout || '');
+  // 退出码 0 但没有任何输出：命令没真正执行（Windows 命中无扩展名 shim 的典型症状），
+  // 单独标出来，否则会被误当成「JSON 解析失败」而掩盖真实原因。
+  if (!rawOut.trim()) {
+    return {
+      ok: false,
+      argv: argvStr,
+      status: 0,
+      emptyOutput: true,
+      error: `CLI 无输出（退出码 0，可能命中了 Windows 的无扩展名包装器）: ${cmd}`,
+    };
+  }
+  let data;
+  try {
+    data = JSON.parse(rawOut.trim());
+  } catch {
+    return { ok: false, argv: argvStr, error: `JSON 解析失败: ${rawOut.slice(0, 400)}` };
+  }
+  // OKX 业务错误：数组首元素 sCode != "0" 视为失败（CLI 也会 exit 1）。
+  const first = Array.isArray(data) ? data[0] : data;
+  if (first && first.sCode && first.sCode !== '0') {
+    return { ok: false, argv: argvStr, data, error: `OKX ${first.sCode}: ${first.sMsg || ''}` };
+  }
+  return { ok: true, argv: argvStr, data };
+}
+
+// ---- 只读行情（无需 API Key）----------------------------------------------
+export const market = {
+  ticker: (c, instId) => okx(c, ['market', 'ticker', instId]),
+  tickers: (c, instType) => okx(c, ['market', 'tickers', instType]),
+  orderbook: (c, instId, sz = 5) => okx(c, ['market', 'orderbook', instId, '--sz', String(sz)]),
+  candles: (c, instId, bar, limit = 10) =>
+    okx(c, ['market', 'candles', instId, '--bar', bar, '--limit', String(limit)]),
+  instruments: (c, instType) => okx(c, ['market', 'instruments', '--instType', instType]),
+  indicator: (c, name, instId, bar) =>
+    okx(c, ['market', 'indicator', name, instId, ...(bar ? ['--bar', bar] : [])]),
+  indicatorList: (c) => okx(c, ['market', 'indicator', 'list']),
+  filter: (c, instType, extra = []) => okx(c, ['market', 'filter', '--instType', instType, ...extra]),
+  fundingRate: (c, instId) => okx(c, ['market', 'funding-rate', instId]),
+  openInterest: (c, instType) => okx(c, ['market', 'open-interest', '--instType', instType]),
+};
+
+// ---- 账户 / 交易 ------------------------------------------------------------
+export const account = {
+  balance: (c) => okx(c, ['account', 'balance']),
+  positions: (c) => okx(c, ['account', 'positions']),
+  maxSize: (c, instId, tdMode) =>
+    okx(c, ['account', 'max-size', '--instId', instId, '--tdMode', tdMode]),
+  config: (c) => okx(c, ['account', 'config']),
+};
+
+// 下单层白名单检查：即便上游被绕过，这里也绝不放行期权委托。
+// 现货 SPOT 已按用户 2026-11-29 要求纳入（仅做多，现金账户）。
+export function assertTradeableInstType(instType) {
+  if (!isAllowedInstType(instType)) {
+    throw new Error(`交易范围限制：仅允许 ${ALLOWED_INST_TYPES.join('/')}，拒绝类型 ${JSON.stringify(instType)}`);
+  }
+}
+
+// 根据 instType 路由到 swap / futures / spot 下单命令（官方 CLI 子命令用空格）。
+// 硬约束：非白名单类型抛错，绝不回落到别的子命令，
+// 也避免 trade.* 的查询命令拼出 `null place ...` 这种畸形 argv。
+function tradeModule(instType) {
+  assertTradeableInstType(instType);
+  switch (String(instType).toUpperCase()) {
+    case 'SWAP': return 'swap';
+    case 'FUTURES': return 'futures';
+    case 'SPOT': return 'spot';
+    default: throw new Error(`无法路由的交易类型: ${instType}`);
+  }
+}
+
+// 压一个「键 + 值」到 argv。值以 '-' 开头时必须用 `--key=-1` 形式：
+// 官方 CLI 用 commander 解析，`--tpOrdPx -1` 会把 -1 当成另一个选项而报
+// "Option '--tpOrdPx' argument is ambiguous"，整单被拒（历史 bug：3 个信号 0 成交）。
+export function pushOpt(a, key, value) {
+  const s = String(value);
+  if (s.startsWith('-')) a.push(`--${key}=${s}`);
+  else a.push(`--${key}`, s);
+  return a;
+}
+
+// 组单：把策略给出的字段映射成官方 CLI 参数。未确认字段不填。
+export function placeOrderArgs(instType, o) {
+  const mod = tradeModule(instType);
+  const a = [mod, 'place', '--instId', o.instId, '--side', o.side, '--ordType', o.ordType || 'market'];
+  const isSpot = String(instType).toUpperCase() === 'SPOT';
+  if (o.sz != null) pushOpt(a, 'sz', o.sz);
+  if (o.px != null) pushOpt(a, 'px', o.px);
+  // 现货 CLI 不支持 --posSide；现金账户固定 --tdMode cash（不传 cross/isolated，那是保证金交易）。
+  if (!isSpot && o.posSide) a.push('--posSide', o.posSide);
+  if (isSpot) a.push('--tdMode', 'cash');
+  else if (o.tdMode) a.push('--tdMode', o.tdMode);
+  // 程序自己的委托标记：交易所侧能认出「这单是自动程序下的」，
+  // 对账时也用它区分程序仓位与用户手工仓位（用户手工单没有这个前缀）。
+  if (o.clOrdId) pushOpt(a, 'clOrdId', o.clOrdId);
+  // 只减仓：平掉程序自己的仓时必须带这个标志，交易所会拒绝任何「反向开新仓」的可能，
+  // 这样即使张数算多了也只是减到 0，绝不会变成反向持仓。
+  // 现货 CLI 不支持 --reduceOnly：平仓 sz 取台账币数量，cash 账户超卖会被交易所拒绝（不会开空）。
+  if (o.reduceOnly && !isSpot) a.push('--reduceOnly');
+  if (o.tpTriggerPx != null) pushOpt(a, 'tpTriggerPx', o.tpTriggerPx);
+  if (o.tpOrdPx != null) pushOpt(a, 'tpOrdPx', o.tpOrdPx);
+  if (o.slTriggerPx != null) pushOpt(a, 'slTriggerPx', o.slTriggerPx);
+  if (o.slOrdPx != null) pushOpt(a, 'slOrdPx', o.slOrdPx);
+  return a;
+}
+
+// 设置杠杆的 argv（纯函数，便于离线单测）。
+// 对冲模式(long_short_mode)下 isolated 必须带 --posSide；cross 不带。
+export function setLeverageArgs(instType, instId, lever, mgnMode, posSide) {
+  const mod = tradeModule(instType);
+  const mode = String(mgnMode).toLowerCase() === 'cross' ? 'cross' : 'isolated';
+  const a = [mod, 'leverage', '--instId', instId, '--lever', String(lever), '--mgnMode', mode];
+  if (mode === 'isolated' && posSide) a.push('--posSide', posSide);
+  return a;
+}
+
+// 把白名单拒绝转换成 okx() 同构的失败结果，避免异常穿透到 tradeOnce / 循环。
+function guardTrade(fn) {
+  return (...a) => {
+    try { return fn(...a); }
+    catch (e) { return { ok: false, argv: '', error: String(e.message || e) }; }
+  };
+}
+
+// 查询/修改已有的止损止盈算法单（OCO）。
+// 改风控百分比后，已有仓位的挂单不会自己变，必须用 amend 改这两条触发价。
+export function algoOrdersArgs(instType, instId) {
+  const mod = tradeModule(instType);
+  const a = [mod, 'algo', 'orders'];
+  if (instId) a.push('--instId', instId);
+  return a;
+}
+
+// 改挂单的止损/止盈触发价。只传要改的那个，另一个保持不动。
+// newTpTriggerPx / newSlTriggerPx 是官方 CLI 的参数名（不是 tpTriggerPx）。
+export function algoAmendArgs(instType, instId, algoId, { tpTriggerPx, slTriggerPx } = {}) {
+  const mod = tradeModule(instType);
+  const a = [mod, 'algo', 'amend', '--instId', instId, '--algoId', String(algoId)];
+  if (tpTriggerPx != null) pushOpt(a, 'newTpTriggerPx', tpTriggerPx);
+  if (slTriggerPx != null) pushOpt(a, 'newSlTriggerPx', slTriggerPx);
+  return a;
+}
+
+export const trade = {
+  place: guardTrade((c, instType, order) => okx(c, placeOrderArgs(instType, order))),
+  cancel: guardTrade((c, instType, instId, ordId) =>
+    okx(c, [tradeModule(instType), 'cancel', instId, '--ordId', ordId])),
+  get: guardTrade((c, instType, instId, ordId) =>
+    okx(c, [tradeModule(instType), 'get', '--instId', instId, '--ordId', ordId])),
+  orders: guardTrade((c, instType) => okx(c, [tradeModule(instType), 'orders'])),
+  fills: guardTrade((c, instType, instId) =>
+    okx(c, [tradeModule(instType), 'fills', '--instId', instId])),
+
+  // 设置杠杆：官方下单命令 place 不支持 --lever，必须在下单前用本命令单独设置，
+  // 否则成交会用账户默认杠杆（如 cross=100 / isolated=15），与策略档位的杠杆不一致。
+  // 对冲模式（long_short_mode）下 isolated 必须对 long/short 分别设置；
+  // cross 则不传 posSide。失败不抛异常，由调用方按 ok 决定是否放弃本次开仓（fail-safe）。
+  setLeverage: guardTrade((c, instType, instId, lever, mgnMode, posSide) =>
+    okx(c, setLeverageArgs(instType, instId, lever, mgnMode, posSide))),
+  getLeverage: guardTrade((c, instType, instId, mgnMode, posSide) => {
+    const mod = tradeModule(instType);
+    const a = [mod, 'get-leverage', '--instId', instId, '--mgnMode', mgnMode];
+    if (mgnMode === 'isolated' && posSide) a.push('--posSide', posSide);
+    return okx(c, a);
+  }),
+
+  // 查已有止损止盈挂单（OCO/conditional），用来拿 algoId 和当前触发价。
+  algoOrders: guardTrade((c, instType, instId) =>
+    okx(c, algoOrdersArgs(instType, instId))),
+  // 改挂单触发价：改风控止盈止损后同步到已有仓位靠这个。
+  algoAmend: guardTrade((c, instType, instId, algoId, px) =>
+    okx(c, algoAmendArgs(instType, instId, algoId, px))),
+};

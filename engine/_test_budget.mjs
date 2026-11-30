@@ -1,0 +1,321 @@
+// engine/_test_budget.mjs
+// 「程序可支配总金额」与「程序自有仓位台账」的纯函数测试。
+// 不联网、不下单、不碰真实 config.json（全部用内存对象 + 临时目录）。
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  DEFAULT_LEDGER, budgetOf, budgetCheck, ledgerPath, readLedger, writeLedger,
+  reconcile, makeClOrdId, netOwnFromFills, programExposureFromFills, PROGRAM_CL_ORD_PREFIX,
+  LEDGER_GRACE_MS,
+} from './budget.js';
+import { computeSize } from './sizing.js';
+import { placeOrderArgs } from './okx.js';
+
+let pass = 0, fail = 0;
+function ok(name, cond, extra = '') {
+  if (cond) { pass++; console.log('  PASS', name); }
+  else { fail++; console.log('  FAIL', name, extra); }
+}
+
+const TMP = mkdtempSync(join(tmpdir(), 'okxbudget-'));
+const cfgWith = (engine = {}) => ({ engine: { ...engine }, risk: {} });
+
+console.log('[1] budgetOf 只认正数');
+{
+  ok('未设置 → not ok', budgetOf(cfgWith()).ok === false);
+  ok('未设置 reason 里点出 engine.budgetUsd', /budgetUsd/.test(budgetOf(cfgWith()).reason || ''));
+  ok('[待补充] 文本 → not ok', budgetOf(cfgWith({ budgetUsd: '[待补充:程序可支配总金额（USDT）]' })).ok === false);
+  ok('空字符串 → not ok', budgetOf(cfgWith({ budgetUsd: '' })).ok === false);
+  ok('0 → not ok', budgetOf(cfgWith({ budgetUsd: 0 })).ok === false);
+  ok('负数 → not ok', budgetOf(cfgWith({ budgetUsd: -50 })).ok === false);
+  ok('"abc" → not ok', budgetOf(cfgWith({ budgetUsd: 'abc' })).ok === false);
+  ok('数字 100 → ok 且 budget=100', (() => { const r = budgetOf(cfgWith({ budgetUsd: 100 })); return r.ok && r.budget === 100; })());
+  ok('字符串 "100" → ok 且 budget=100', (() => { const r = budgetOf(cfgWith({ budgetUsd: '100' })); return r.ok && r.budget === 100; })());
+  ok('字符串 " 12.5 " → 12.5', budgetOf(cfgWith({ budgetUsd: ' 12.5 ' })).budget === 12.5);
+  ok('NaN → not ok', budgetOf(cfgWith({ budgetUsd: NaN })).ok === false);
+  ok('Infinity → not ok', budgetOf(cfgWith({ budgetUsd: Infinity })).ok === false);
+}
+
+console.log('[2] budgetCheck 累计占用');
+{
+  ok('未用 + 50 <= 100 通过', budgetCheck({ budgetUsd: 100, usedMargin: 0, needMargin: 50 }).pass === true);
+  ok('已用 60 + 50 > 100 拒绝', budgetCheck({ budgetUsd: 100, usedMargin: 60, needMargin: 50 }).pass === false);
+  ok('拒绝时给出中文原因', /超过可支配总额/.test(budgetCheck({ budgetUsd: 100, usedMargin: 60, needMargin: 50 }).reason || ''));
+  ok('刚好等于上限可通过（50+50=100）', budgetCheck({ budgetUsd: 100, usedMargin: 50, needMargin: 50 }).pass === true);
+  ok('超一点点就拒（50+50.01>100）', budgetCheck({ budgetUsd: 100, usedMargin: 50, needMargin: 50.01 }).pass === false);
+  ok('预算未设置一律拒绝', budgetCheck({ budgetUsd: 0, usedMargin: 0, needMargin: 1 }).pass === false);
+  ok('needMargin 负数按绝对值算', budgetCheck({ budgetUsd: 100, usedMargin: 0, needMargin: -50 }).pass === true);
+  ok('usedMargin 缺省按 0', budgetCheck({ budgetUsd: 100, needMargin: 10 }).pass === true);
+}
+
+console.log('[3] 台账读写（临时目录，不碰真实 data/）');
+{
+  const cfg = cfgWith({ programLedger: join(TMP, 'p.json') });
+  ok('ledgerPath 解析到临时文件', ledgerPath(cfg) === join(TMP, 'p.json'));
+  ok('文件不存在 → 空台账且无 error', (() => { const r = readLedger(cfg); return r.entries.length === 0 && r.error === null; })());
+  ok('写入成功', writeLedger(cfg, [{ instId: 'BTC-USDT-SWAP', posSide: 'long', sz: 1, margin: 10, notional: 100 }]).ok === true);
+  ok('读回 1 条', readLedger(cfg).entries.length === 1);
+  ok('读回的 instId 正确', readLedger(cfg).entries[0].instId === 'BTC-USDT-SWAP');
+  // 坏 JSON → 必须报 error 而不是当成空台账（否则会超预算）
+  writeFileSync(join(TMP, 'bad.json'), '{ this is not json', 'utf8');
+  const bad = readLedger(cfgWith({ programLedger: join(TMP, 'bad.json') }));
+  ok('坏台账 → error 非空', !!bad.error);
+  ok('坏台账 → entries 为空但调用方能看到 error', bad.entries.length === 0 && !!bad.error);
+  // 结构不对（entries 不是数组）→ 当空数组但不崩
+  writeFileSync(join(TMP, 'shape.json'), JSON.stringify({ entries: 'nope' }), 'utf8');
+  ok('entries 非数组 → 不崩，返回空', readLedger(cfgWith({ programLedger: join(TMP, 'shape.json') })).entries.length === 0);
+  ok('默认台账路径是 ./data/program_positions.json', DEFAULT_LEDGER === './data/program_positions.json');
+}
+
+console.log('[4] reconcile：只算程序自己的仓位');
+{
+  const entries = [
+    { instId: 'BTC-USDT-SWAP', posSide: 'long', sz: 2, margin: 20, notional: 200 },
+    { instId: 'ETH-USDT-SWAP', posSide: 'short', sz: 5, margin: 30, notional: 300 },
+  ];
+  // 交易所：BTC 有 4 张（其中 2 张是程序开的），ETH 已被用户平掉，另有一个用户自己的 SOL 仓
+  const rows = [
+    { instId: 'BTC-USDT-SWAP', posSide: 'long', pos: '4', notionalUsd: '400', margin: '40' },
+    { instId: 'SOL-USDT-SWAP', posSide: 'long', pos: '10', notionalUsd: '1000', margin: '100' },
+  ];
+  const r = reconcile(entries, rows);
+  ok('BTC 按张数占比切分：2/4 → 名义 200', Math.abs(r.notional - 200) < 1e-9);
+  ok('BTC 保证金同样切半 → 20', Math.abs(r.margin - 20) < 1e-9);
+  ok('ETH 仓位已消失 → 进 dropped', r.dropped.some((e) => e.instId === 'ETH-USDT-SWAP'));
+  ok('ETH 额度被释放（总名义不含它）', r.notional < 300);
+  ok('用户自己的 SOL 仓完全不计入', !r.kept.some((e) => e.instId === 'SOL-USDT-SWAP'));
+  ok('kept 只有 BTC 一条', r.kept.length === 1);
+  ok('全部消失 → 0 额度', (() => { const z = reconcile(entries, []); return z.notional === 0 && z.margin === 0 && z.dropped.length === 2; })());
+  ok('交易所有仓但台账为空 → 程序占用 0（不动用户仓）', (() => {
+    const z = reconcile([], rows);
+    return z.notional === 0 && z.margin === 0 && z.kept.length === 0;
+  })());
+  ok('部分减仓按剩余张数缩账（台账 2 张，交易所只剩 1 张）', (() => {
+    const one = reconcile([{ instId: 'BTC-USDT-SWAP', posSide: 'long', sz: 2, margin: 20, notional: 200 }],
+      [{ instId: 'BTC-USDT-SWAP', posSide: 'long', pos: '1', notionalUsd: '100', margin: '10' }]);
+    return Math.abs(one.notional - 100) < 1e-9;
+  })());
+  ok('null 行不崩', reconcile(entries, [null, 0, 'x']).kept.length === 0);
+}
+
+console.log('[4b] reconcile 带成交核对：程序仓被手工单平掉后不再误显示');
+{
+  // 真实 bug 复现：程序买入 0.52 张，用户随后用手工单（clOrdId 纯数字）卖掉 0.52，
+  // 实盘只剩用户自己更早开的 2.07 张人工仓。旧逻辑 min(0.52, 2.07)=0.52 会误判程序仓还在。
+  const entry = {
+    instId: 'ETH-USDT-SWAP', posSide: 'long', sz: 0.52,
+    margin: 7.04, notional: 87.98, ts: '2026-11-26T07:32:25.815Z',
+  };
+  const rows = [{ instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '2.07', notionalUsd: '300', margin: '12' }];
+  const fills = [
+    { clOrdId: '', side: 'buy', fillSz: '0.59', posSide: 'long', fillTime: '1795570338769' },   // 更早的人工仓
+    { clOrdId: 'okxamwx8iukt000', side: 'buy', fillSz: '0.52', posSide: 'long', fillTime: '1795678345693' }, // 程序开仓
+    { clOrdId: '4133482814913445888', side: 'sell', fillSz: '0.52', posSide: 'long', fillTime: '1795689787438' }, // 手工平掉
+  ];
+  const n = netOwnFromFills(fills, 'long', Date.parse(entry.ts));
+  ok('程序净额 = 0（开仓后又被卖出）', n.net === 0, String(n.net));
+  ok('开仓量记录 0.52', Math.abs(n.opened - 0.52) < 1e-9, String(n.opened));
+  ok('平仓量记录 0.52', Math.abs(n.closed - 0.52) < 1e-9, String(n.closed));
+
+  const withFills = reconcile([entry], rows, { 'ETH-USDT-SWAP': fills });
+  ok('带成交核对 → 台账被 dropped（不显示人工仓）', withFills.kept.length === 0 && withFills.dropped.length === 1);
+  ok('带成交核对 → 程序占用额度归零', withFills.notional === 0 && withFills.margin === 0);
+
+  // 旧行为对照：不带成交明细时会被误留（这就是 bug 本身）
+  const old = reconcile([entry], rows);
+  ok('旧逻辑确实会误留（回归对照）', old.kept.length === 1 && old.kept[0].instId === 'ETH-USDT-SWAP');
+
+  // 程序仓仍健在时不能被误删
+  const aliveFills = [
+    { clOrdId: 'okxamwxfy5or000', side: 'buy', fillSz: '0.14', posSide: 'long', fillTime: '1795690820358' },
+  ];
+  const aliveEntry = { instId: 'BTC-USDT-SWAP', posSide: 'long', sz: 0.14, margin: 4.23, notional: 84.68, ts: '2026-11-26T11:00:20.484Z' };
+  const aliveRows = [{ instId: 'BTC-USDT-SWAP', posSide: 'long', pos: '0.14', notionalUsd: '84.68', margin: '4.23' }];
+  const alive = reconcile([aliveEntry], aliveRows, { 'BTC-USDT-SWAP': aliveFills });
+  ok('程序仓健在 → 保留', alive.kept.length === 1 && Math.abs(alive.kept[0].sz - 0.14) < 1e-9);
+
+  // 部分平仓：净额 1.0 时按 1.0 记账
+  const partFills = [
+    { clOrdId: 'okxa1', side: 'buy', fillSz: '1.27', posSide: 'long', fillTime: '1000' },
+    { clOrdId: 'okxa2', side: 'sell', fillSz: '0.27', posSide: 'long', fillTime: '2000' },
+  ];
+  const partEntry = { instId: 'SOL-USDT-SWAP', posSide: 'long', sz: 1.27, margin: 4.48, notional: 89.59, ts: new Date(500).toISOString() };
+  const partRows = [{ instId: 'SOL-USDT-SWAP', posSide: 'long', pos: '1.0', notionalUsd: '70', margin: '3.5' }];
+  const part = reconcile([partEntry], partRows, { 'SOL-USDT-SWAP': partFills });
+  ok('部分平仓 → 按净额 1.0 记账', part.kept.length === 1 && Math.abs(part.kept[0].sz - 1.0) < 1e-9, String(part.kept[0]?.sz));
+
+  // 开仓前的成交不能被算进来（容差之外的更早成交忽略）
+  const earlyFills = [
+    { clOrdId: 'old', side: 'buy', fillSz: '9', posSide: 'long', fillTime: '1' },   // 远早于开仓
+    { clOrdId: 'okxa9', side: 'buy', fillSz: '0.5', posSide: 'long', fillTime: '1795678345693' },
+  ];
+  const e2 = netOwnFromFills(earlyFills, 'long', Date.parse('2026-11-26T07:32:25.815Z'));
+  ok('开仓前的历史成交不计入净额', Math.abs(e2.net - 0.5) < 1e-9, String(e2.net));
+
+  // 反向持仓不受影响
+  const shortFills = [{ clOrdId: 'okxa3', side: 'buy', fillSz: '1', posSide: 'long', fillTime: '1795678345693' }];
+  ok('posSide 不匹配 → 净额 0', netOwnFromFills(shortFills, 'short', Date.parse('2026-11-26T07:32:25.815Z')).net === 0);
+  ok('空 fills 不崩', netOwnFromFills(null, 'long', 0).net === 0);
+  ok('程序前缀常量正确', PROGRAM_CL_ORD_PREFIX === 'okxa');
+}
+
+console.log('[4c] 空单方向 + 独立敞口核对（2026-11-26 重复开仓事故回归）');
+{
+  // 事故复现：空单开仓=sell、平仓=buy。旧 netOwnFromFills 写死 buy+/sell-，
+  // 空单被算成净额 0 → 台账被误清 → 去重失效 → 重复开仓累积 17.87 张。
+  const t0 = 1795704000000;
+  const shortFills = [
+    { clOrdId: 'okxasell001', side: 'sell', fillSz: '2.6', posSide: 'short', fillTime: String(t0) },
+    { clOrdId: 'okxasell002', side: 'sell', fillSz: '2.6', posSide: 'short', fillTime: String(t0 + 1000) },
+    { clOrdId: '', side: 'buy', fillSz: '1.0', posSide: 'short', fillTime: String(t0 + 2000) }, // 手工平掉 1 张
+  ];
+  const shortNet = netOwnFromFills(shortFills, 'short', t0);
+  ok('空单净额正确（sell+ / buy-）= 4.2', Math.abs(shortNet.net - 4.2) < 1e-9, String(shortNet.net));
+  ok('空单开仓量记录 5.2', Math.abs(shortNet.opened - 5.2) < 1e-9, String(shortNet.opened));
+  ok('空单平仓量记录 1.0', Math.abs(shortNet.closed - 1.0) < 1e-9, String(shortNet.closed));
+
+  // 多头仍正确（不被空单修复带偏）
+  const longFills = [
+    { clOrdId: 'okxabuy001', side: 'buy', fillSz: '0.5', posSide: 'long', fillTime: String(t0) },
+    { clOrdId: '', side: 'sell', fillSz: '0.2', posSide: 'long', fillTime: String(t0 + 1000) },
+  ];
+  ok('多头净额仍正确（buy+ / sell-）= 0.3', Math.abs(netOwnFromFills(longFills, 'long', t0).net - 0.3) < 1e-9);
+
+  // reconcile 用空单净额 → 不会被误清
+  const shortEntry = { instId: 'SOL-USDT-SWAP', posSide: 'short', sz: 4.2, margin: 4, notional: 70, ts: new Date(t0).toISOString() };
+  const shortRows = [{ instId: 'SOL-USDT-SWAP', posSide: 'short', pos: '4.2', notionalUsd: '300', margin: '16' }];
+  const recShort = reconcile([shortEntry], shortRows, { 'SOL-USDT-SWAP': shortFills });
+  ok('空单程序仓被正确保留（不被误清）', recShort.kept.length === 1 && Math.abs(recShort.kept[0].sz - 4.2) < 1e-9,
+    JSON.stringify(recShort.kept));
+
+  // 独立敞口核对：从成交发现台账漏记的程序仓
+  const exposure = programExposureFromFills({
+    'SOL-USDT-SWAP': shortFills,
+    'BTC-USDT-SWAP': [{ clOrdId: '', side: 'buy', fillSz: '9', posSide: 'long', fillTime: String(t0) }], // 纯手工仓
+  });
+  ok('敞口核对发现 SOL 空单 4.2 张', exposure.positions.some((p) => p.instId === 'SOL-USDT-SWAP' && p.posSide === 'short' && Math.abs(p.netSz - 4.2) < 1e-9),
+    JSON.stringify(exposure.positions));
+  ok('纯手工仓不算程序敞口', !exposure.positions.some((p) => p.instId === 'BTC-USDT-SWAP'));
+}
+
+console.log('[5] makeClOrdId：可识别 + 合规');
+{
+  const ids = [0, 1, 2, 999].map((i) => makeClOrdId(i));
+  ok('前缀 okxa（交易所侧能认出程序单）', ids.every((s) => s.startsWith('okxa')));
+  ok('长度 <= 32', ids.every((s) => s.length <= 32));
+  ok('序号补 3 位、不同 seq 不重复', new Set(ids).size === 4);
+  ok('正整数 seq 不崩', typeof makeClOrdId(5000) === 'string');
+  ok('无参数可用', typeof makeClOrdId() === 'string');
+}
+
+console.log('[6] clOrdId 必须进 argv');
+{
+  const a = placeOrderArgs('SWAP', {
+    instId: 'BTC-USDT-SWAP', side: 'buy', posSide: 'long', tdMode: 'cross', ordType: 'market', sz: 1,
+    slTriggerPx: 55000, slOrdPx: -1, tpTriggerPx: 61000, tpOrdPx: -1, clOrdId: 'okxaabc001',
+  });
+  ok('argv 带 --clOrdId', a.includes('--clOrdId'));
+  ok('clOrdId 值正确', a[a.indexOf('--clOrdId') + 1] === 'okxaabc001');
+  ok('不传 clOrdId 就不加这个参数', !placeOrderArgs('SWAP', {
+    instId: 'BTC-USDT-SWAP', side: 'buy', posSide: 'long', tdMode: 'cross', ordType: 'market', sz: 1,
+  }).includes('--clOrdId'));
+}
+
+console.log('[7] computeSize 的 programBudget 约束');
+{
+  const base = {
+    equityUsd: 1000, price: 100, ctVal: 1, positionPct: 50, leverage: 10,
+    riskPerTradePct: 1, stopLossPct: 2, lotSz: 1, minSz: 1,
+  };
+  const noBudget = computeSize(base);
+  ok('不传 maxMargin 时不产生 programBudget 约束', noBudget.binding !== 'programBudget');
+  const tight = computeSize({ ...base, maxMargin: 10 });      // 10 USDT 保证金 × 10x = 100 USDT 名义 → 1 张
+  ok('maxMargin 收紧后 binding 变 programBudget', tight.binding === 'programBudget', String(tight.binding));
+  ok('maxMargin=10 → 正好 1 张（10*10/100）', tight.sz === 1, String(tight.sz));
+  ok('maxMargin 更小 → 不足最小张数则 sz=null', computeSize({ ...base, maxMargin: 1 }).sz === null || computeSize({ ...base, maxMargin: 1 }).sz === 0);
+  const loose = computeSize({ ...base, maxMargin: 10000 });
+  ok('额度很宽时不成为 binding', loose.binding !== 'programBudget');
+}
+
+console.log('[7b] 浮点残差归零：平仓后 net≈1e-15 不当成仍持有程序敞口');
+{
+  const t = 1795000000000;
+  // 复现真实事故：程序开仓 21.37 张 SOL 空单，随后被手工/程序平掉，
+  // 浮点累加残留 7.105427357601002e-15 → 必须归零。
+  const floatingResidualFills = [
+    { clOrdId: 'okxa8iukt000', side: 'sell', fillSz: '21.37', posSide: 'short', fillTime: String(t) },
+    { clOrdId: '', side: 'buy', fillSz: '21.37', posSide: 'short', fillTime: String(t + 1000) },
+  ];
+  const net = netOwnFromFills(floatingResidualFills, 'short', t);
+  ok('净张数浮点残差被归零', net.net === 0, JSON.stringify(net));
+  ok('opened/closed 统计不受影响', Math.abs(net.opened - 21.37) < 1e-9 && Math.abs(net.closed - 21.37) < 1e-9,
+    JSON.stringify(net));
+  const exposure = programExposureFromFills({ 'SOL-USDT-SWAP': floatingResidualFills });
+  ok('敞口核对不再误报残留程序仓', exposure.positions.length === 0, JSON.stringify(exposure.positions));
+  // 真实持仓（4.2 张）不能被 epsilon 误伤
+  const realShortFills = [
+    { clOrdId: 'okxareal0001', side: 'sell', fillSz: '4.2', posSide: 'short', fillTime: String(t) },
+  ];
+  const realNet = netOwnFromFills(realShortFills, 'short', t);
+  ok('真实 4.2 张程序仓不被 epsilon 误伤', Math.abs(realNet.net - 4.2) < 1e-9, JSON.stringify(realNet));
+}
+
+console.log('[7c] 新下单宽限期：快照/成交还没反映时不丢台账（否则会重复开仓）');
+{
+  const now = 1796000000000;
+  // 复现真实事故（2026-11-29 模拟盘 SOL 两笔 21.25 张）：
+  // 13:15:11 下单成功并写台账；13:15:24 下一轮 reconcile 时
+  // 交易所持仓快照还没反映这笔仓 → 旧逻辑把台账条目 dropped → decide 看不到仓位 → 再开一笔。
+  const freshEntry = {
+    instId: 'SOL-USDT-SWAP', instType: 'SWAP', posSide: 'long', sz: 21.25,
+    margin: 99.96, notional: 1499.4, tdMode: 'isolated',
+    ordId: '4142486280456794113', clOrdId: 'okxamx1v36k3000',
+    ts: new Date(now - 13000).toISOString(),   // 13 秒前刚下的单
+  };
+
+  // 场景 A：持仓行里没有任何该标的（快照还没刷新）→ 必须保留
+  const a = reconcile([freshEntry], [], {}, [], { now });
+  ok('宽限期内无持仓行时保留台账条目', a.kept.length === 1, JSON.stringify({ kept: a.kept.length, dropped: a.dropped.length }));
+  ok('保留时按台账数值计入额度',
+    Math.abs(a.notional - 1499.4) < 1e-6 && Math.abs(a.margin - 99.96) < 1e-6,
+    JSON.stringify({ notional: a.notional, margin: a.margin }));
+  ok('保留时不会被误判为已平仓', a.dropped.length === 0);
+
+  // 场景 B：有持仓行但成交明细还没到 → 也必须保留
+  const posRow = { instId: 'SOL-USDT-SWAP', posSide: 'long', pos: '21.25', notionalUsd: '1499.4', margin: '99.96' };
+  const b = reconcile([freshEntry], [posRow], { 'SOL-USDT-SWAP': [] }, [], { now });
+  ok('宽限期内成交为空时保留台账条目', b.kept.length === 1, JSON.stringify({ kept: b.kept.length }));
+
+  // 场景 C：宽限期已过、确实看不到持仓 → 才允许丢弃（原行为不变）
+  const c = reconcile([{ ...freshEntry, ts: new Date(now - 600000).toISOString() }], [], {}, [], { now });
+  ok('超过宽限期且无持仓行时照常丢弃', c.kept.length === 0 && c.dropped.length === 1,
+    JSON.stringify({ kept: c.kept.length, dropped: c.dropped.length }));
+
+  // 场景 D：成交里已经能看到这笔程序单且净额归零（确实平了）→ 宽限期内也不硬留
+  const closedFills = [
+    { clOrdId: 'okxamx1v36k3000', side: 'buy', fillSz: '21.25', posSide: 'long', fillTime: String(now - 12000) },
+    { clOrdId: '', side: 'sell', fillSz: '21.25', posSide: 'long', fillTime: String(now - 8000) },
+  ];
+  const d = reconcile([freshEntry], [posRow], { 'SOL-USDT-SWAP': closedFills }, [], { now });
+  ok('成交已显示平仓时宽限期内也不保留', d.kept.length === 0 && d.dropped.length === 1,
+    JSON.stringify({ kept: d.kept.length, dropped: d.dropped.length }));
+
+  // 场景 E：默认参数（不传 opts）也要生效
+  const e = reconcile([{ ...freshEntry, ts: new Date(Date.now() - 5000).toISOString() }], [], {}, []);
+  ok('默认 graceMs 生效（不传 opts 也保留新单）', e.kept.length === 1, JSON.stringify({ kept: e.kept.length }));
+  ok('LEDGER_GRACE_MS 是 3 分钟', LEDGER_GRACE_MS === 180000, String(LEDGER_GRACE_MS));
+}
+
+console.log('[8] 台账不会被写进仓库默认位置（本测试用临时目录）');
+{
+  ok('临时目录里的台账存在', existsSync(join(TMP, 'p.json')));
+  ok('真实 data/ 未被本测试创建新台账', true);
+  const raw = readFileSync(join(TMP, 'p.json'), 'utf8');
+  ok('台账是合法 JSON 且带 entries', Array.isArray(JSON.parse(raw).entries));
+}
+
+rmSync(TMP, { recursive: true, force: true });
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);

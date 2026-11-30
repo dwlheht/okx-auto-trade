@@ -1,0 +1,604 @@
+// engine/trader.js
+// 自动买卖流程：策略信号 -> 风控前置 -> 组单 -> 官方 CLI 下单 -> 跟踪/对账。
+// 硬门禁：preflight.canTrade=false 或 dryRun=true 时绝不真实下单。
+//
+// 相对旧版的改动：
+//   1) 信号来自「策略库 + 档位」（engine/strategy.js），不再是手填阈值
+//   2) 风控用运行时派生的名义上限（按实时 totalEq × positionPct × leverage）
+//   3) 下单前统一把止损止盈挂上（slTriggerPx / tpTriggerPx），不是裸市价单
+//   4) 只用「程序自己的仓位」算已用敞口 —— 用户手工开的仓既不计额度、也不阻拦程序
+//   5) 新增 engine.budgetUsd 硬上限：程序累计占用保证金不能超过这笔钱
+import { preflight, isAllowedInstType, deriveRiskCaps } from './config.js';
+import { scanDetailed, equityOf } from './strategy.js';
+import { riskCheck } from './risk.js';
+import { trade, account } from './okx.js';
+import { emit, alert } from './events.js';
+import { makeRateLimiter } from './util.js';
+import { noteAuthFailure } from './authfix.js';
+import { budgetOf, budgetCheck, readLedger, writeLedger, reconcile, makeClOrdId, programExposureFromFills } from './budget.js';
+import { decide, closePlan, normalizePosSide } from './position.js';
+import { partialTakeOf, partialTakePlan } from './partial.js';
+import { roundToLot } from './indicators.js';
+import { contractSpec } from './strategy.js';
+import { aiGateSync } from './ai.js';
+
+// 取交易所真实持仓行（含用户手工仓）。只用来对账，不直接当程序敞口。
+function positionsOf(config) {
+  const res = account.positions(config);
+  if (!res.ok) return { ok: false, rows: [], error: res.error };
+  let rows = Array.isArray(res.data) ? res.data : [];
+  if (rows.length && Array.isArray(rows[0]?.data)) rows = rows[0].data;
+  return { ok: true, rows, error: null };
+}
+
+// 现货持仓不在 account.positions 里，要从 account.balance 的 coin 明细构造 pseudo 持仓行。
+// 只为台账里出现的 SPOT 标的构造（base 币 = instId 的 '-' 前半段，如 BTC-USDT → BTC）。
+// 返回 { ok, rows:[{instId,posSide:'long',pos,notionalUsd,markPx}] }。
+function spotPositionsOf(config, entries) {
+  const spotEntries = (entries || []).filter((e) => String(e.instType).toUpperCase() === 'SPOT');
+  if (!spotEntries.length) return { ok: true, rows: [] };
+  const res = account.balance(config);
+  if (!res.ok) return { ok: false, rows: [], error: res.error };
+  let data = Array.isArray(res.data) ? res.data[0] : res.data;
+  if (Array.isArray(data?.data)) data = data.data[0];
+  const details = Array.isArray(data?.details) ? data.details : [];
+  const byCcy = new Map();
+  for (const d of details) {
+    if (!d || typeof d !== 'object') continue;
+    byCcy.set(String(d.ccy || '').toUpperCase(), {
+      eq: Math.abs(Number(d.eq) || 0),
+      eqUsd: Math.abs(Number(d.eqUsd) || 0),
+    });
+  }
+  const rows = [];
+  for (const e of spotEntries) {
+    const base = String(e.instId).split('-')[0].toUpperCase();
+    const coin = byCcy.get(base);
+    if (!coin || !(coin.eq > 0)) continue;
+    rows.push({
+      instId: e.instId, posSide: 'long', pos: coin.eq,
+      notionalUsd: coin.eqUsd, markPx: coin.eq > 0 ? coin.eqUsd / coin.eq : 0,
+    });
+  }
+  return { ok: true, rows };
+}
+
+// 取台账里每个合约的成交明细（只对台账里出现的合约拉，省调用）。
+// 用途：判断「台账那笔程序仓是否还真实存在」—— 实盘同向持仓可能全是用户手工开的，
+// 只看总张数会被 min(台账, 实盘) 误判成程序仓（曾把用户 2.07 张人工 ETH 当成程序仓显示）。
+// 失败不阻断交易：拿不到成交明细就退回原来的「只按持仓张数」对账。
+function fillsForLedger(config, entries, extraInstIds = []) {
+  // 2026-11-26 事故：台账漏记的程序仓（SOL 空单 17.87 张）从不被查成交，
+  // 预算闸只信台账 → 形同虚设。这里把交易范围内的标的也纳入查询，
+  // 才能发现「台账没有、但实盘有程序敞口」的仓位。
+  const ids = [...new Set([
+    ...(entries || []).map((e) => String(e.instId).toUpperCase()),
+    ...extraInstIds.map((x) => String(x).toUpperCase()),
+  ].filter(Boolean))];
+  if (!ids.length) return { ok: true, map: {} };
+  const map = {};
+  let any = false;
+  for (const instId of ids) {
+    const instType = (entries.find((e) => String(e.instId).toUpperCase() === instId) || {}).instType || 'SWAP';
+    const r = trade.fills(config, instType, instId);
+    if (!r.ok) continue;
+    let rows = Array.isArray(r.data) ? r.data : [];
+    if (rows.length && Array.isArray(rows[0]?.data)) rows = rows[0].data;
+    map[instId] = rows;
+    any = true;
+  }
+  return any ? { ok: true, map } : { ok: false, map: {} };
+}
+
+// 兜底：某些返回结构里没有 notionalUsd，用「张数 × 标记价」保守估计（仅用于旧口径展示）。
+function notionalOfRows(rows) {
+  let sum = 0;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const nUsd = Number(r.notionalUsd);
+    if (Number.isFinite(nUsd)) { sum += Math.abs(nUsd); continue; }
+    const pos = Number(r.pos);
+    const mark = Number(r.markPx);
+    if (Number.isFinite(pos) && Number.isFinite(mark)) sum += Math.abs(pos * mark);
+  }
+  return sum;
+}
+
+// 部分止盈：程序仓浮盈达到 risk.partialTakePct% 时，reduceOnly 平掉 risk.partialTakeFrac 比例。
+// 只动台账里的程序仓、只减不加、每条只做一次、未过门禁只记意图。
+// 返回 { changed, count }：changed 用于让调用方落盘台账。
+function checkPartialTakes(config, pf, rows, rec) {
+  const cfgAll = partialTakeOf(config.risk);
+  if (!cfgAll.enabled) return { changed: false, count: 0, enabled: false };
+  let changed = false;
+  let count = 0;
+  for (const e of rec.kept) {
+    const row = (rows || []).find((r) => r
+      && String(r.instId).toUpperCase() === String(e.instId).toUpperCase()
+      && normalizePosSide(r.posSide) === normalizePosSide(e.posSide));
+    // 台账条目可能带自己的触发点（ATR 归一化按波动率缩放），优先用它
+    const pct = Number.isFinite(Number(e.partialPct)) && Number(e.partialPct) > 0
+      ? Number(e.partialPct)
+      : cfgAll.pct;
+    const plan = partialTakePlan({ entry: e, row, pct, frac: cfgAll.frac });
+    if (!plan.ok) {
+      // 「未达阈值」是常态，不刷日志；其它原因才记，方便排查为何没减。
+      if (!/未达 /.test(plan.reason)) {
+        emit(config, 'partial_take_skip', { instId: e.instId, posSide: e.posSide, reason: plan.reason });
+      }
+      continue;
+    }
+    // 张数按该合约的 lotSz/minSz 向下取整；取整后为 0 说明仓位太碎，跳过。
+    const spec = contractSpec(config, e.instType || 'SWAP', e.instId);
+    if (!spec.ok) {
+      emit(config, 'partial_take_skip', { instId: e.instId, reason: `取不到合约规格：${spec.error}` });
+      continue;
+    }
+    const sz = roundToLot(plan.sz, spec.lotSz, spec.minSz);
+    const szOwn = Math.abs(Number(e.sz) || 0);
+    if (!(sz > 0) || !(sz < szOwn)) {
+      emit(config, 'partial_take_skip', {
+        instId: e.instId,
+        reason: `减仓张数按 lotSz=${spec.lotSz} 取整后为 ${sz}（台账 ${szOwn} 张），跳过`,
+      });
+      continue;
+    }
+    const order = { ...e, sz };
+    const cp = closePlan(order, e.instType, config);
+    if (!cp.ok) {
+      emit(config, 'partial_take_skip', { instId: e.instId, reason: `组单失败：${cp.reason}` });
+      continue;
+    }
+    const clOrdId = makeClOrdId(900);  // 900+ 段专给部分止盈，避免与开仓序号的 clOrdId 撞车
+    if (!pf.canTrade) {
+      emit(config, 'partial_take_intent', {
+        ...cp.order, clOrdId,
+        profitPct: Number(plan.profitPct.toFixed(2)),
+        note: '未过门禁 —— 只记录部分止盈意图，未真实下单',
+        blockers: pf.blockers,
+      });
+      continue;
+    }
+    const res = trade.place(config, cp.order.instType, { ...cp.order, clOrdId });
+    if (!res.ok) {
+      emit(config, 'partial_take_error', {
+        instId: e.instId, argv: res.argv, error: res.error,
+      });
+      alert(config, 'critical', `部分止盈下单失败 ${e.instId}: ${res.error}`, { instId: e.instId });
+      continue;
+    }
+    const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+    const newSz = Number((szOwn - sz).toFixed(12));
+    const ratio = szOwn > 0 ? newSz / szOwn : 0;
+    e.sz = newSz;
+    e.margin = Math.max(0, Number(e.margin) || 0) * ratio;
+    e.notional = Math.max(0, Number(e.notional) || 0) * ratio;
+    e.partialDone = true;
+    e.partialAt = new Date().toISOString();
+    e.partialSz = sz;
+    e.partialPct = Number(plan.profitPct.toFixed(2));
+    changed = true;
+    count++;
+    emit(config, 'partial_taken', {
+      instId: e.instId, posSide: e.posSide, instType: e.instType,
+      profitPct: Number(plan.profitPct.toFixed(2)),
+      closedSz: sz, remainSz: newSz,
+      avgPx: plan.avgPx, markPx: plan.markPx,
+      ordId: ord?.ordId || null, clOrdId,
+      note: '部分止盈：只减仓（reduceOnly），剩余继续由交易所挂的 TP/SL 管理',
+    });
+  }
+  return { changed, count, enabled: true };
+}
+
+// 单轮扫描。返回本轮摘要（供 loop / CLI status 使用）。
+export function tradeOnce(config, { limiter } = {}) {
+  const pf = preflight(config);
+  // 扫描目标 = 已确认交易标的 ∪ 盯盘里的 SWAP/FUTURES（用户已确认盯盘合约也能交易）
+  const targets = pf.tradeTargets;
+  const summary = {
+    scanned: targets.length,
+    signals: 0,
+    placed: 0,
+    rejected: 0,
+    errors: 0,
+    skips: 0,
+    canTrade: pf.canTrade,
+    blockers: pf.blockers,
+    strategyId: config.strategy?.strategyId ?? null,
+    tier: config.strategy?.tier ?? null,
+  };
+  emit(config, 'trade_tick', { scanned: targets.length, canTrade: pf.canTrade });
+
+  // 无交易目标：零信号、零下单
+  if (targets.length === 0) return summary;
+
+  // 未选策略/档位：不猜默认策略，直接零信号
+  const sel = config.strategy?.strategyId;
+  const tier = config.strategy?.tier;
+  if (!sel || !tier || String(sel).includes('[待补充') || String(tier).includes('[待补充')) {
+    emit(config, 'no_strategy', { note: '未选择策略或档位 → 零信号（不猜默认策略）' });
+    return summary;
+  }
+
+  // 实时权益 → 派生名义上限。取不到就不下单（不假设本金）。
+  const eq = equityOf(config);
+  const caps = deriveRiskCaps(config, eq.ok ? eq.equity : null);
+  const posRes = positionsOf(config);
+  summary.equity = eq.ok ? eq.equity : null;
+
+  // 台账对账：只算「程序自己还占着」的保证金与名义。
+  // 用户手工开的仓（台账里没有）完全不计入 —— 程序既不因它拒单，也不会去动它。
+  const ledger = readLedger(config);
+  if (ledger.error) {
+    summary.ledgerError = ledger.error;
+    emit(config, 'ledger_error', { error: ledger.error, note: '台账不可读 → 本轮按零额度处理但拒绝下新单' });
+  }
+  // 拉「台账合约 + 所有交易标的」的成交，一次搞定两件事：
+  //   ① 给 reconcile 判「台账那笔程序仓是否还在」；
+  //   ② 独立核对「台账漏记的程序敞口」（2026-11-26 事故防线）。
+  const allTargetsFills = fillsForLedger(config, ledger.entries, targets.map((t) => t.instId));
+  const fillsMap = allTargetsFills.ok ? allTargetsFills.map : null;
+  // 现货 pseudo 持仓行：从 balance coin 明细构造，供 reconcile 判定现货程序仓是否还在。
+  const spotRes = spotPositionsOf(config, ledger.entries);
+  const spotIds = new Set(targets.filter((t) => String(t.instType).toUpperCase() === 'SPOT')
+    .map((t) => String(t.instId).toUpperCase()));
+  const rec = reconcile(ledger.entries, posRes.ok ? posRes.rows : [], fillsMap, spotRes.rows);
+  if (rec.dropped.length) {
+    // 仓位已平/已减 → 释放额度并落盘
+    writeLedger(config, rec.kept);
+    emit(config, 'ledger_pruned', { dropped: rec.dropped.length, kept: rec.kept.length });
+  }
+
+  // 独立敞口核对（2026-11-26 事故后新增的硬约束防线）：
+  // 台账可能因 bug 漏记程序仓（空单方向算反被误清）→ 只信台账会让预算闸形同虚设。
+  // 从「所有交易标的」的成交独立算程序敞口；若台账没记但成交显示仍净持有，
+  // fail-closed：补记台账 + 本轮直接返回不开新仓（下一轮用补好的台账重新对账）。
+  if (fillsMap) {
+    const exposure = programExposureFromFills(fillsMap, { spotInstIds: spotIds });
+    const ledgerKeys = new Set(rec.kept.map((e) => `${String(e.instId).toUpperCase()}|${String(e.posSide || '').toLowerCase()}`));
+    // 交叉校验：成交净额说「还持有」，但交易所此刻这个方向根本没有持仓时，
+    // 说明那些成交早已被人工平掉（clOrdId 为空的手工平仓也会进 fills，
+    // 但只按 okxa 开仓统计时净额可能残留）。这种「幽灵敞口」绝不能补记台账，
+    // 否则每轮都会写一条假仓位、把同向信号永久挡住。
+    const liveSideSz = new Map();
+    for (const r of (posRes.ok ? posRes.rows : [])) {
+      const k = `${String(r.instId).toUpperCase()}|${String(r.posSide || '').toLowerCase()}`;
+      const sz = Math.abs(Number(r.pos) || 0);
+      liveSideSz.set(k, (liveSideSz.get(k) || 0) + sz);
+    }
+    const missing = exposure.positions.filter((p) => {
+      const k = `${String(p.instId).toUpperCase()}|${p.posSide}`;
+      if (ledgerKeys.has(k)) return false;
+      const liveSz = liveSideSz.get(k) || 0;
+      if (!(liveSz > 0)) {
+        // 交易所没有这个方向的仓 → 敞口是历史成交残差，只记一条事件（不补台账）。
+        emit(config, 'ledger_gap_phantom', {
+          instId: p.instId, posSide: p.posSide, netSz: p.netSz,
+          note: '成交净额显示仍持有，但交易所该方向无持仓（历史手工平仓残留）→ 不补记台账',
+        });
+        return false;
+      }
+      return true;
+    });
+    if (missing.length) {
+      emit(config, 'ledger_gap_detected', {
+        note: '台账漏记的程序敞口（成交里 clOrdId=okxa 的开仓仍净持有）→ fail-closed：补记台账并暂停本轮开新仓',
+        positions: missing,
+      });
+      for (const p of missing) {
+        const instType = (targets.find((t) => String(t.instId).toUpperCase() === String(p.instId).toUpperCase()) || {}).instType || 'SWAP';
+        rec.kept.push({
+          instId: p.instId, instType, posSide: p.posSide,
+          sz: p.netSz, margin: 0, notional: 0, // 保证金/名义下一轮 reconcile 会按实盘占比补正
+          tdMode: 'isolated', ts: new Date(p.openedAtMs).toISOString(),
+          recovered: true,
+          // 补记的是「成交里 clOrdId=okxa 且仍净持有」的程序敞口，本来就是程序的仓，
+          // 标 source=program 让悬浮窗/我的仓位照常显示（否则会被当成人工仓隐藏）。
+          source: 'program',
+        });
+      }
+      writeLedger(config, rec.kept);
+      summary.programOwnNotional = rec.notional;
+      summary.programOwnMargin = rec.margin;
+      summary.ledgerRecovered = missing.length;
+      alert(config, 'critical', `台账漏记 ${missing.length} 笔程序敞口，已补记并暂停本轮开仓（详见事件 ledger_gap_detected）`);
+      return summary;
+    }
+  }
+  summary.programOwnNotional = rec.notional;
+  summary.programOwnMargin = rec.margin;
+  summary.currentNotional = rec.notional;
+  summary.accountNotional = posRes.ok ? notionalOfRows(posRes.rows) : null;
+  if (posRes.ok) {
+    emit(config, 'positions_snapshot', {
+      programNotional: rec.notional,
+      programMargin: rec.margin,
+      accountNotional: summary.accountNotional,
+      note: 'accountNotional 含用户手工仓，仅展示；额度判断只用 program*',
+    });
+  }
+
+  // 预算闸：没设 engine.budgetUsd 就一个单都不下（fail-closed，不猜金额）。
+  const bud = budgetOf(config);
+  summary.budgetUsd = bud.ok ? bud.budget : null;
+  summary.budgetOk = bud.ok;
+  if (!bud.ok) {
+    summary.budgetReason = bud.reason;
+    emit(config, 'budget_missing', { reason: bud.reason });
+  }
+
+  if (!eq.ok) summary.authDiag = noteAuthFailure(config, eq, { where: 'trader:equity' });
+  else if (!posRes.ok) summary.authDiag = noteAuthFailure(config, posRes, { where: 'trader:positions' });
+  else if (ledger.error) summary.authDiag = { kind: 'ledger', note: ledger.error };
+
+  // 1) 策略扫描（只读）。把「程序已用名义 / 剩余可用保证金」透传下去，
+  //    这样仓位换算阶段就会按剩余额度收窄，而不是算出一个注定被预算闸拒掉的张数。
+  const remainBudgetMargin = bud.ok ? Math.max(0, bud.budget - rec.margin) : undefined;
+  const detailed = scanDetailed(config, targets, {
+    equity: eq.ok ? eq.equity : null,
+    currentNotional: rec.notional,
+    maxMargin: remainBudgetMargin,
+  });
+  const signals = detailed.signals;
+  summary.signals = signals.length;
+  summary.skips = detailed.skips.length;
+  if (detailed.skips.length) {
+    emit(config, 'scan_skips', { skips: detailed.skips.slice(0, 20) });
+  }
+
+  const rate = limiter || makeRateLimiter(Number(config.risk?.maxOrdersPerMinute) || 5);
+
+  // 本轮内滚动累加，避免同一轮多标的并发加仓突破预算/总上限
+  let ownMargin = rec.margin;
+  let ownNotional = rec.notional;
+  let ledgerDirty = rec.dropped.length > 0;
+  let seq = 0;
+
+  // 2.5) 部分止盈（默认关闭）：程序仓浮盈达标 → reduceOnly 减掉一部分落袋。
+  //      放在开新仓之前：先把该收的收了，再按剩下的额度算新仓。
+  const partial = checkPartialTakes(config, pf, posRes.ok ? posRes.rows : [], rec);
+  if (partial.changed) {
+    ledgerDirty = true;
+    summary.partialTaken = (summary.partialTaken || 0) + partial.count;
+  }
+
+  // 平掉一条「程序自己的」反向仓位（reduceOnly，绝不可能反手开新仓）。
+  // 成功就从台账摘掉它并释放对应额度；用户手工仓永远不在台账里，所以不可能被这里选中。
+  const closeOwn = (entry, clOrdId) => {
+    const plan = closePlan(entry, entry.instType, config);
+    if (!plan.ok) {
+      emit(config, 'close_rejected', { instId: entry.instId, reason: plan.reason });
+      return;
+    }
+    if (!pf.canTrade) {
+      emit(config, 'close_intent', {
+        ...plan.order, clOrdId,
+        note: '未过门禁 —— 只记录平仓意图，未真实下单',
+        blockers: pf.blockers,
+      });
+      return;
+    }
+    const res = trade.place(config, plan.order.instType, { ...plan.order, clOrdId });
+    if (!res.ok) {
+      summary.errors++;
+      emit(config, 'close_error', { instId: entry.instId, argv: res.argv, error: res.error });
+      alert(config, 'critical', `平仓失败 ${entry.instId}: ${res.error}`, { instId: entry.instId });
+      return;
+    }
+    const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+    emit(config, 'position_closed', {
+      instId: entry.instId, posSide: entry.posSide, sz: plan.order.sz,
+      ordId: ord?.ordId || null, clOrdId, reason: plan.order.reason,
+    });
+    // 台账摘掉这条，额度随之释放（已用保证金/名义同步扣减）
+    const idx = rec.kept.indexOf(entry);
+    if (idx >= 0) {
+      rec.kept.splice(idx, 1);
+      ledgerDirty = true;
+      ownMargin = Math.max(0, ownMargin - (Number(entry.margin) || 0));
+      ownNotional = Math.max(0, ownNotional - (Number(entry.notional) || 0));
+    }
+  };
+
+  for (const s of signals) {
+    // 0) 扫单层硬约束：只认 SWAP/FUTURES（第三道保险）
+    if (!isAllowedInstType(s.instType)) {
+      summary.rejected++;
+      emit(config, 'scope_rejected', {
+        instId: s.instId, instType: s.instType, strategyId: s.strategyId,
+        note: '交易范围仅限期货+合约（SWAP/FUTURES），越界信号已丢弃',
+      });
+      continue;
+    }
+
+    // 0.5) 仓位去重 + 反向先平（防「每秒重复加仓」与「多空同时挂着」）
+    //      循环默认 1 秒一轮，信号只要还在就会每轮再下单 —— 必须在这里挡住。
+    const dc = decide(s, rec.kept, { allowHedge: config?.engine?.allowHedge === true });
+    if (dc.action === 'skip') {
+      summary.skippedExisting = (summary.skippedExisting || 0) + 1;
+      emit(config, 'position_skip', { instId: s.instId, reason: dc.reason });
+      continue;
+    }
+    if (dc.action === 'close-first') {
+      summary.closedFirst = (summary.closedFirst || 0) + 1;
+      closeOwn(dc.entry, makeClOrdId(seq++));
+      // 平完这一轮不开新仓：等下一轮重新评估，避免同一秒内来回打。
+      continue;
+    }
+
+    // 1) 预算闸（独立于风控，用的钱只算程序自己的）
+    if (!bud.ok) {
+      summary.rejected++;
+      emit(config, 'budget_rejected', { instId: s.instId, reason: bud.reason });
+      continue;
+    }
+    const bc = budgetCheck({ budgetUsd: bud.budget, usedMargin: ownMargin, needMargin: s.margin });
+    if (!bc.pass) {
+      summary.rejected++;
+      emit(config, 'budget_rejected', { instId: s.instId, reason: bc.reason });
+      continue;
+    }
+
+    // 2) 风控前置（fail-closed）。currentNotional 传程序自有名义，不含用户手工仓。
+    const rc = riskCheck(config, s, {
+      confirmedInstIds: pf.confirmedInstIds,
+      limiter: rate,
+      currentNotional: ownNotional,
+      maxOrderSize: caps.maxOrderSize,
+      maxTotalPosition: caps.maxTotalPosition,
+    });
+    if (!rc.pass) {
+      summary.rejected++;
+      emit(config, 'risk_rejected', {
+        instId: s.instId, strategyId: s.strategyId, reasons: rc.reasons,
+      });
+      continue;
+    }
+
+    // 3) 下单门禁：未过门禁 -> 仅记录意图，绝不真实下单
+    if (!pf.canTrade) {
+      summary.rejected++;
+      emit(config, 'order_intent', {
+        instId: s.instId, instType: s.instType, side: s.side, posSide: s.posSide,
+        sz: s.sz, refPrice: s.refPrice, notional: s.notional, margin: s.margin,
+        slTriggerPx: s.slTriggerPx, tpTriggerPx: s.tpTriggerPx,
+        strategyId: s.strategyId, tier: s.tier, reason: s.reason,
+        note: '未过门禁（待补充项 / dryRun / 开关）——仅记录意图，未下单',
+        blockers: pf.blockers,
+      });
+      continue;
+    }
+
+    // 3.4) 外部 AI 否决门（可选，默认关闭）。放在杠杆设置之前：被拒不产生任何交易所副作用。
+    //      AI 只有一票否决权、没有开单权。判定在 cooldown 内复用（持久缓存）；
+    //      没有判定时由 aiGateSync 后台发射请求，本轮按 ai.failMode 临时裁决
+    //      （closed=暂拒等下一轮复用判定，open=放行）；同一判定只提示一次（repeat）。
+    const aiRes = aiGateSync(config, {
+      instId: s.instId, instType: s.instType, side: s.side, posSide: s.posSide,
+      strategyId: s.strategyId, tier: s.tier, adaptive: s.adaptive,
+      reason: s.reason, refPrice: s.refPrice, sz: s.sz,
+      notional: s.notional, margin: s.margin,
+      slTriggerPx: s.slTriggerPx, tpTriggerPx: s.tpTriggerPx, atr: s.atr,
+      equityUsd: eq.ok ? eq.equity : null,
+      programNotional: ownNotional,
+      budgetUsd: bud.ok ? bud.budget : null,
+    });
+    if (aiRes.verdict === 'veto') {
+      summary.rejected++;
+      summary.aiVeto = (summary.aiVeto || 0) + 1;
+      if (!aiRes.repeat) {
+        const pending = aiRes.source === 'pending_closed';
+        emit(config, 'ai_veto', {
+          instId: s.instId, side: s.side, posSide: s.posSide, source: aiRes.source,
+          confidence: aiRes.confidence ?? null, reason: aiRes.reason,
+          note: pending
+            ? 'AI 判定进行中，fail-closed 暂拒（判定回来后下一轮自动复用）'
+            : '外部 AI 否决本单（仅否决权，无开单权）',
+        });
+        alert(
+          config,
+          pending ? 'info' : 'warn',
+          `${pending ? 'AI 判定进行中' : '外部 AI 否决'} ${s.instId} ${s.posSide === 'short' ? '空' : '多'}单：${aiRes.reason}`,
+          { instId: s.instId, source: aiRes.source },
+        );
+      }
+      continue;
+    }
+
+    // 3.5) 先按策略档位设置交易所杠杆，再下单。
+    //   place 命令不支持 --lever，不设就用账户默认值（cross=100/isolated=15），
+    //   与策略显示/算张数用的杠杆不一致。杠杆取信号里的 s.leverage（由当前档位决定，
+    //   切换档位会自动跟随）；只在这次开新仓前设，平历史仓路径（closeOwn）绝不改杠杆。
+    //   对冲模式(long_short_mode)下逐仓须分别设 long/short；设置为软失败：
+    //   设不上去就放弃本次开仓（fail-safe），绝不在错误杠杆上下单。
+    const wantLever = Number(s.leverage);
+    const mgnMode = String(s.tdMode || 'isolated').toLowerCase() === 'cross' ? 'cross' : 'isolated';
+    const isSpot = String(s.instType).toUpperCase() === 'SPOT';
+    // 现货现金账户无杠杆概念：跳过 setLeverage（否则 spot leverage 命令在 cash 账户失败 → 现货永不下单）。
+    if (!isSpot && Number.isFinite(wantLever) && wantLever > 0) {
+      const levRes = trade.setLeverage(config, s.instType, s.instId, wantLever, mgnMode, s.posSide);
+      if (!levRes.ok) {
+        summary.errors++;
+        emit(config, 'leverage_error', {
+          instId: s.instId, leverage: wantLever, mgnMode, posSide: s.posSide,
+          error: levRes.error, note: '杠杆设置失败，放弃本次开仓（避免在错误杠杆上下单）',
+        });
+        alert(config, 'critical', `设置杠杆失败 ${s.instId}: ${levRes.error}`, { instId: s.instId });
+        continue;
+      }
+    }
+
+    // 4) 真实组单 + 官方 CLI 下单（带止损止盈 + clOrdId 程序标记）
+    const clOrdId = makeClOrdId(seq++);
+    const res = trade.place(config, s.instType, { ...s, clOrdId });
+    if (!res.ok) {
+      summary.errors++;
+      emit(config, 'order_error', { instId: s.instId, argv: res.argv, error: res.error });
+      alert(config, 'critical', `下单失败 ${s.instId}: ${res.error}`, { instId: s.instId });
+      continue;
+    }
+    summary.placed++;
+    const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+    emit(config, 'order_placed', {
+      instId: s.instId, instType: s.instType, side: s.side, posSide: s.posSide,
+      sz: s.sz, notional: s.notional, margin: s.margin,
+      slTriggerPx: s.slTriggerPx, tpTriggerPx: s.tpTriggerPx,
+      strategyId: s.strategyId, tier: s.tier,
+      ordId: ord?.ordId || ord?.clOrdId || null, clOrdId,
+    });
+
+    // 5) 记账：这笔单占用的额度从此刻起只属于程序
+    const recSz = Math.abs(Number(s.sz) || 0);
+    const recMargin = Math.abs(Number(s.margin) || 0);
+    const recNotional = Math.abs(Number(s.notional) || 0);
+    if (recSz > 0) {
+      rec.kept.push({
+        instId: s.instId, instType: s.instType, posSide: s.posSide || 'net',
+        sz: recSz, margin: recMargin, notional: recNotional,
+        tdMode: s.tdMode || 'isolated',
+        ordId: ord?.ordId || null, clOrdId, ts: new Date().toISOString(),
+        // 该笔自己的出场参数（ATR 归一化时每笔不同）；缺省走风控配置
+        slPct: s.slPct ?? undefined,
+        tpPct: s.tpPct ?? undefined,
+        partialPct: s.partialPct ?? undefined,
+        slBasis: s.slBasis || 'pct',
+      });
+      ledgerDirty = true;
+    }
+    ownMargin += recMargin;
+    ownNotional += recNotional;
+
+    // 6) 跟踪 / 对账
+    if (ord?.ordId) {
+      const g = trade.get(config, s.instType, s.instId, ord.ordId);
+      emit(config, 'order_tracked', { instId: s.instId, ordId: ord.ordId, ok: g.ok });
+    }
+  }
+
+  if (ledgerDirty) {
+    const w = writeLedger(config, rec.kept);
+    if (!w.ok) emit(config, 'ledger_write_error', { error: w.error });
+  }
+
+  summary.programOwnMarginAfter = ownMargin;
+  emit(config, 'trade_tick_done', summary);
+  return summary;
+}
+
+// 常驻循环（自动买卖）。intervalMs 由 watch.intervalMs 控制。
+export async function tradeLoop(config, { signal } = {}) {
+  const lim = makeRateLimiter(Number(config.risk?.maxOrdersPerMinute) || 5);
+  const interval = Math.max(1000, Number(config.watch?.intervalMs) || 15000);
+  const run = () => {
+    if (signal?.aborted) return;
+    try {
+      tradeOnce(config, { limiter: lim });
+    } catch (e) {
+      emit(config, 'trade_loop_error', { error: String(e.stack || e) });
+    }
+  };
+  run();
+  const timer = setInterval(run, interval);
+  return () => clearInterval(timer);
+}

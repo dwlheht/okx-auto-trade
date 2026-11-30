@@ -1,0 +1,89 @@
+{
+  "_comment": "复制为 config.json 后填写。凡 [待补充:……] 都是未确认项；未确认前引擎不对任何标的真实下单。默认全部待确认、集合为空、自动买卖开关关闭、演练模式开启。交易范围已锁定为期货+合约（SWAP/FUTURES），现货/期权等一律排除；盯盘货币可在 watch.symbols 或设置界面自定义增删（只读）。",
+  "_comment_ai": "外部AI否决门（可选，默认关闭）：开仓前把信号+市场上下文发给OpenAI兼容/chat/completions（可指向本地模型）。AI只有一票否决权、无开单权；closed=出错/无判定时拒单（默认fail-safe），open=出错放行。cooldownMs为每标的判定有效期，期内复用省费用。apiKey仅存本地，不随包分发。",
+  "ai": {
+    "enabled": false,
+    "endpoint": "",
+    "model": "",
+    "apiKey": "",
+    "failMode": "closed",
+    "cooldownMs": 900000,
+    "timeoutMs": 20000,
+    "temperature": 0,
+    "maxTokens": 200
+  },
+  "mode": "[待补充:实盘/模拟盘 — 填 \"demo\" 或 \"live\"]",
+  "targetPlatform": "[待补充:插件目标平台]",
+  "runtime": "[待补充:运行环境]",
+  "account": {
+    "uid": "[待补充:账户 UID（OKX 账户 UID；填好后点界面「绑定并校验」，由官方 CLI 读回真实 uid 比对）]",
+    "verifiedAt": "",
+    "mainUid": "",
+    "perm": "",
+    "label": "",
+    "permissions": "[待补充:账户权限（API Key 权限、是否含提现、IP 白名单）]"
+  },
+  "scope": {
+    "sectorsDefinition": "已确认：交易范围仅限 OKX 交割期货(FUTURES) 与永续合约(SWAP)；现货(SPOT)/期权(OPTION) 等一律排除。sectors 写法：{ \"板块名\": [ { \"instId\": \"BTC-USDT-SWAP\", \"instType\": \"SWAP\" } ] }，instType 只能填 SWAP 或 FUTURES。默认只勾 BTC 与 ETH 永续，其余标的请在设置界面「交易范围」卡手动勾选/添加；全部取消 => {} => 零订阅、零下单。",
+    "allowedInstTypes": [
+      "SWAP",
+      "FUTURES"
+    ],
+    "sectors": {
+      "自选永续合约": [
+        {
+          "instId": "BTC-USDT-SWAP",
+          "instType": "SWAP"
+        },
+        {
+          "instId": "ETH-USDT-SWAP",
+          "instType": "SWAP"
+        }
+      ]
+    }
+  },
+  "strategy": {
+    "strategyId": "[待补充:策略选择（八选一）— donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend]",
+    "tier": "[待补充:风险档位（十选一）— extreme | aggressive | growth | plus | balanced | even | steady | cautious | conservative | ultra]",
+    "bar": "1H",
+    "signalSource": "已改为策略库（8 策略 × 10 档位），不再手填阈值",
+    "openCondition": "由 engine/strategies.js 的所选策略定义（见 README「策略库与风险档位」）",
+    "closeCondition": "ATR 止损 / 档位止盈 / 反向通道突破",
+    "positionSizing": "按实时 totalEq × 档位 positionPct/leverage/riskPerTradePct 自动换算张数（engine/sizing.js）",
+    "rules": []
+  },
+  "risk": {
+    "positionPct": "[待补充:仓位比例（占权益 %，选定档位后自动填）]",
+    "leverage": "[待补充:杠杆倍数（选定档位后自动填）]",
+    "stopLossPct": "[待补充:止损百分比（选定档位后自动填）]",
+    "takeProfitPct": "[待补充:止盈百分比（选定档位后自动填）]",
+    "riskPerTradePct": "[待补充:单笔风险上限（占权益 %，选定档位后自动填）]",
+    "maxDrawdownPct": "[待补充:最大回撤（选定档位后自动填）]",
+    "maxOrdersPerMinute": "[待补充:下单频率（选定档位后自动填）]",
+    "circuitBreaker": "[待补充:熔断开关（选定档位后自动填 true）]",
+    "maxOrderSize": "[待补充:单笔名义上限（留空则由 positionPct×leverage 派生）]",
+    "maxTotalPosition": "[待补充:总仓位上限（留空则由 positionPct×leverage×3 派生）]",
+    "tdMode": "isolated"
+  },
+  "watch": {
+    "intervalMs": 1000,
+    "refreshMs": 3000,
+    "bar": "1H",
+    "symbols": [],
+    "indicators": "[待补充:盯盘指标]",
+    "channels": "[待补充:告警通道（面板 / 推送 / 声音 / Webhook）]",
+    "webhookUrl": "",
+    "alertRules": []
+  },
+  "engine": {
+    "enabled": true,
+    "dryRun": true,
+    "autoStartTrade": false,
+    "budgetUsd": "[待补充:程序可支配总金额（USDT）]",
+    "programLedger": "./data/program_positions.json",
+    "maxOrdersPerMinute": 5,
+    "logPath": "./data/events.jsonl",
+    "cliCommand": "okx",
+    "timeoutMs": 20000
+  }
+}

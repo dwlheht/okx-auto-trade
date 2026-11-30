@@ -1,0 +1,70 @@
+{
+  "_comments": "仅用于本地结构自检（status/check/watch-once）。数值与标的都是格式示意，不是真实交易范围/品种/策略/风控；不接真实账户、不下单。真实配置请复制 config.example.json 自行填写。交易范围示意仅用 SWAP/FUTURES（与已确认边界一致）。",
+  "mode": "demo",
+  "targetPlatform": "[待补充:插件目标平台]",
+  "runtime": "[待补充:运行环境]",
+  "account": {
+    "uid": "[待补充:账户 UID]",
+    "verifiedAt": "",
+    "mainUid": "",
+    "perms": "",
+    "label": "",
+    "permissions": "[待补充:账户权限]"
+  },
+  "scope": {
+    "sectorsDefinition": "已确认：交易范围仅限 OKX 交割期货(FUTURES) 与永续合约(SWAP)",
+    "allowedInstTypes": ["SWAP", "FUTURES"],
+    "sectors": {
+      "板块A_永续示意": [
+        { "instId": "BTC-USDT-SWAP", "instType": "SWAP" },
+        { "instId": "ETH-USDT-SWAP", "instType": "SWAP" }
+      ],
+      "板块B_交割示意": [
+        { "instId": "BTC-USD-261127", "instType": "FUTURES" }
+      ]
+    }
+  },
+  "strategy": {
+    "strategyId": "donchian-breakout",
+    "tier": "balanced",
+    "bar": "1H",
+    "signalSource": "策略库（8 策略 × 10 档位）",
+    "openCondition": "由 engine/strategies.js 的所选策略定义",
+    "closeCondition": "ATR 止损 / 档位止盈 / 反向通道突破",
+    "positionSizing": "按 totalEq × 档位换算张数（engine/sizing.js）",
+    "rules": []
+  },
+  "risk": {
+    "positionPct": 20,
+    "leverage": 10,
+    "stopLossPct": 3,
+    "takeProfitPct": 8,
+    "riskPerTradePct": 1.5,
+    "maxDrawdownPct": 20,
+    "maxOrdersPerMinute": 4,
+    "circuitBreaker": true,
+    "maxOrderSize": "[待补充:单笔上限（留空则派生）]",
+    "maxTotalPosition": "[待补充:总仓位上限（留空则派生）]"
+  },
+  "watch": {
+    "intervalMs": 1000,
+    "bar": "1H",
+    "symbols": [
+      { "instId": "SOL-USDT-SWAP", "instType": "SWAP", "sector": "自定义盯盘示意" }
+    ],
+    "indicators": "[待补充:盯盘指标]",
+    "channels": "console",
+    "webhookUrl": "",
+    "alertRules": [
+      { "id": "示意-涨幅告警", "field": "last", "op": "gt", "value": 999999999, "cooldownMs": 60000, "level": "warn" }
+    ]
+  },
+  "engine": {
+    "enabled": false,
+    "dryRun": true,
+    "maxOrdersPerMinute": 5,
+    "logPath": "./data/events.selftest.jsonl",
+    "cliCommand": "okx",
+    "timeoutMs": 5000
+  }
+}

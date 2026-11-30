@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OKX自动交易",
+    "description": "基于 OKX 官方 MCP server / CLI / agent skills 接入，并补全盯盘循环与按板块自动扫单引擎。所有未确认的交易范围、策略规则与风控边界保留 [待补充] 并硬门禁：已确认集合为空时零订阅、零下单。",
+    "detail": "docs/DETAIL.md"
+  }
+}

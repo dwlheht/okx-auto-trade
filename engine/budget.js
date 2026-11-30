@@ -1,0 +1,306 @@
+// engine/budget.js
+// 「程序可支配总金额」与「程序自有仓位台账」。
+//
+// 两条硬规则：
+//   1) 自动买卖最多只能用 engine.budgetUsd 这笔钱（按保证金占用计），超了就不下单。
+//   2) 程序只认自己开的仓位。用户手工下的仓，既不计入程序已用金额，
+//      也不会让程序因为「账户仓位太满」而误判 —— 更不会去平/撤用户的仓。
+//
+// 程序自己的仓位靠本地台账记录（data/program_positions.json）：
+// 下单成功时记一笔 { instId, posSide, sz, margin, notional, ordId, clOrdId, ts }，
+// 每轮用交易所真实持仓对账：仓位没了就把台账条目删掉（额度自动释放）；
+// 仓位还在但张数变少（部分平仓）就按比例缩记账本。
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+
+export const DEFAULT_LEDGER = './data/program_positions.json';
+
+function isPendingText(v) {
+  return typeof v !== 'string' || v.trim() === '' || v.includes('[待补充');
+}
+
+// 解析 engine.budgetUsd。没填 / 非数字 / <= 0 一律视为「未设置」→ 不允许自动买卖。
+export function budgetOf(config) {
+  const v = config?.engine?.budgetUsd;
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+    return { ok: true, budget: v, reason: null };
+  }
+  if (typeof v === 'string' && !isPendingText(v)) {
+    const n = Number(v.trim());
+    if (Number.isFinite(n) && n > 0) return { ok: true, budget: n, reason: null };
+  }
+  return {
+    ok: false,
+    budget: null,
+    reason: `程序可支配总金额未设置或不是正数（engine.budgetUsd=${JSON.stringify(v ?? null)}）`,
+  };
+}
+
+// 单笔登记前的预算判定：已用保证金 + 本单保证金 不能超过总额。
+export function budgetCheck({ budgetUsd, usedMargin, needMargin }) {
+  const budget = Number(budgetUsd);
+  const used = Number(usedMargin) || 0;
+  const need = Math.abs(Number(needMargin) || 0);
+  if (!Number.isFinite(budget) || budget <= 0) {
+    return { pass: false, reason: '程序可支配总金额未设置（engine.budgetUsd）→ 不允许自动买卖' };
+  }
+  if (used + need > budget) {
+    return {
+      pass: false,
+      reason: `程序已用保证金 ${used.toFixed(2)} + 本单 ${need.toFixed(2)} 将超过可支配总额 ${budget.toFixed(2)} USDT`,
+    };
+  }
+  return { pass: true, reason: null };
+}
+
+export function ledgerPath(config) {
+  const p = config?.engine?.programLedger || DEFAULT_LEDGER;
+  return resolve(p);
+}
+
+export function readLedger(config) {
+  const p = ledgerPath(config);
+  if (!existsSync(p)) return { entries: [], error: null };
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf8'));
+    const entries = Array.isArray(raw?.entries) ? raw.entries.filter((e) => e && typeof e === 'object' && e.instId) : [];
+    return { entries, error: null };
+  } catch (e) {
+    // 台账坏了不能当成「程序没有仓位」（那会超预算）→ 交给调用方按失败处理
+    return { entries: [], error: `台账读取失败 ${p}: ${e.message}` };
+  }
+}
+
+export function writeLedger(config, entries) {
+  const p = ledgerPath(config);
+  try {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, `${JSON.stringify({ entries }, null, 2)}\n`, 'utf8');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+// 程序单标记：clOrdId 以 okxa 开头（makeClOrdId 生成）。仅用于统计「程序开了多少」。
+export const PROGRAM_CL_ORD_PREFIX = 'okxa';
+
+// 从成交明细里算出「程序这笔仓现在还剩下多少张」。
+// fills 是 okx <swap|futures> fills --instId <id> 的行（字段 clOrdId / side / fillSz / posSide / fillTime）。
+//
+// 为什么不能只数 clOrdId 带前缀的成交：程序开的仓可能被用户用「手工单」卖掉，
+// 那笔平仓单 clOrdId 是纯数字、不带 okxa 前缀，但它减的正是程序的仓。
+// 所以判定口径是「从程序开仓时刻起，该合约该方向的净持仓变化」：
+//   开仓后买入 +、卖出 -，净额就是程序仓剩余（交易所平仓按 FIFO，净额归零即程序仓已不存在）。
+// openedAtMs 允许一点容差：下单到成交有几毫秒到几秒的延迟（实测 entry.ts 比 fillTime 晚 ~120ms）。
+// 返回 { net, opened, closed }，net 为净张数（>=0）。
+const FILL_TIME_TOLERANCE_MS = 5000;
+
+// 净张数浮点残差阈值：交易所成交张数是小数，开仓/平仓累加后理论归零，
+// 但 IEEE754 会残留 ~1e-15 的量级（实测平掉 21.37 张 SOL 空单后 net=7.1e-15）。
+// 若不过滤，programExposureFromFills 的 `net > 0` 会把它当成「仍持有程序敞口」→
+// fail-closed 每轮补记台账 + 暂停开新仓，永久卡死交易循环。
+// 最小合法 lotSz 是 0.01 张，1e-8 比它小 6 个数量级，绝不会误伤真实持仓。
+export const NET_EPSILON = 1e-8;
+
+export function netOwnFromFills(fills, posSide, openedAtMs) {
+  const rows = Array.isArray(fills) ? fills : [];
+  const want = String(posSide || '').toLowerCase();
+  const since = Number(openedAtMs) > 0 ? Number(openedAtMs) - FILL_TIME_TOLERANCE_MS : 0;
+  // 多空开仓方向相反：多头开仓=buy、平仓=sell；空头开仓=sell、平仓=buy。
+  // 2026-11-26 事故：这里曾写死「buy+ / sell-」的多头口径，空单被算成净额 0 →
+  // 台账被 reconcile 误清 → 去重失效 → 重复开仓累积到预算 7 倍。方向必须按 posSide 定。
+  const isShort = want === 'short';
+  const openSide = isShort ? 'sell' : 'buy';
+  const closeSide = isShort ? 'buy' : 'sell';
+  let net = 0;
+  let opened = 0;
+  let closed = 0;
+  for (const f of rows) {
+    if (!f || typeof f !== 'object') continue;
+    // 有 posSide 时严格比对；成交行没带 posSide 就不筛（老接口可能没有）
+    if (want && f.posSide && String(f.posSide).toLowerCase() !== want) continue;
+    // 只看程序开仓之后的成交（更早的手工仓与这笔程序仓无关）
+    const t = Number(f.fillTime ?? f.ts) || 0;
+    if (since && t && t < since) continue;
+    const sz = Math.abs(Number(f.fillSz) || 0);
+    if (!(sz > 0)) continue;
+    const side = String(f.side || '').toLowerCase();
+    const isProgram = String(f.clOrdId || '').startsWith(PROGRAM_CL_ORD_PREFIX);
+    if (side === openSide) { net += sz; if (isProgram) opened += sz; }
+    else if (side === closeSide) { net -= sz; closed += sz; }
+  }
+  // 浮点残差归零：|net| 小于阈值视为已平仓（见 NET_EPSILON 注释）。
+  if (Math.abs(net) < NET_EPSILON) net = 0;
+  return { net: Math.max(0, net), opened, closed };
+}
+
+// 对账：把台账条目和交易所真实持仓行对齐，算出「程序自己还占着多少」。
+// positionRows 是 okx account positions 的行（字段 instId / posSide / pos / notionalUsd / margin）。
+// fillsByInst 可选：{ 'INSTID': [成交行...] }。给了就用「程序单成交净额」判定程序仓是否还在，
+// 避免「台账里那笔早被手工卖掉、实盘只剩用户人工仓」时被 min(台账, 实盘) 误判成程序仓。
+// 现货 SPOT 不出现在 account positions 里：第三参 fillsByInst 之外的第四参 spotRows 提供
+// 从 account.balance coin 明细构造的 pseudo 持仓行（instId='BTC-USDT', posSide='long', pos=币数量）。
+// 不传 spotRows 时，现货台账条目会因「实盘找不到」被 dropped —— 调用方务必传入。
+// 新下单宽限期（毫秒）：刚下的单，交易所持仓快照/成交明细往往还没反映出来
+// （data_refresher 3~9 秒一轮，fills 还可能有更长的延迟）。
+// 这段时间里若把台账条目当成「已平仓」删掉，下一轮 decide() 就看不到仓位 →
+// 同一根 K 线会重复开仓（2026-11-29 模拟盘 SOL 两笔 21.25 张即此原因）。
+// 宽限期内一律按台账数值占用额度：宁可保守不多下单，也不重复开仓。
+export const LEDGER_GRACE_MS = 180000;
+
+export function reconcile(entries, positionRows, fillsByInst, spotRows, opts = {}) {
+  const rows = [
+    ...(Array.isArray(positionRows) ? positionRows : []),
+    ...(Array.isArray(spotRows) ? spotRows : []),
+  ];
+  const fillsMap = fillsByInst && typeof fillsByInst === 'object' ? fillsByInst : null;
+  const graceMs = Number.isFinite(Number(opts.graceMs)) ? Number(opts.graceMs) : LEDGER_GRACE_MS;
+  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+
+  // 这笔台账条目是否还在宽限期内、且成交里看不到它已平仓的信号。
+  const stillFresh = (e, fillsFor) => {
+    const ts = Date.parse(e.ts) || 0;
+    if (!(ts > 0)) return false;
+    const age = now - ts;
+    if (age < 0 || age >= graceMs) return false;
+    // 成交里已经能看到这笔程序单、且净额已归零 → 确实平了，不硬留。
+    if (Array.isArray(fillsFor) && e.clOrdId) {
+      const seen = fillsFor.some((f) => String(f && f.clOrdId || '') === String(e.clOrdId));
+      if (seen) {
+        const own = netOwnFromFills(fillsFor, e.posSide, ts);
+        if (!(own.net > 0)) return false;
+      }
+    }
+    return true;
+  };
+  const live = new Map();
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const sz = Math.abs(Number(r.pos) || 0);
+    if (!(sz > 0)) continue;
+    const key = `${r.instId}|${r.posSide || 'net'}`;
+    const prev = live.get(key);
+    if (prev) prev.sz += sz;
+    else {
+      live.set(key, {
+        sz,
+        notionalUsd: Number(r.notionalUsd),
+        margin: Number(r.margin),
+      });
+    }
+  }
+
+  const kept = [];
+  const dropped = [];
+  let margin = 0;
+  let notional = 0;
+
+  for (const e of entries) {
+    const key = `${e.instId}|${e.posSide || 'net'}`;
+    const hit = live.get(key);
+    const bookSz = Math.abs(Number(e.sz) || 0);
+    const fillsFor = fillsMap ? fillsMap[String(e.instId).toUpperCase()] : null;
+
+    if (!hit) {
+      // 刚下单、快照还没反映：保留并按台账数值占额度，避免下一轮重复开仓。
+      if (stillFresh(e, fillsFor)) {
+        margin += Number(e.margin) || 0;
+        notional += Number(e.notional) || 0;
+        kept.push({ ...e });
+        continue;
+      }
+      dropped.push(e);
+      continue;
+    }
+
+    // 有成交明细时，先用「程序单成交净额」判定这笔程序仓是否还真实存在。
+    // 实盘同向持仓可能全是用户手工开的（我们那笔早被卖掉），此时只看 hit.sz 会误判。
+    let ownSz = Math.min(bookSz, hit.sz);
+    if (fillsMap) {
+      const fills = fillsFor;
+      if (Array.isArray(fills)) {
+        const own = netOwnFromFills(fills, e.posSide, Date.parse(e.ts) || 0);
+        if (!(own.net > 0)) {
+          // 成交还没到（宽限期内且看不到这笔程序单）→ 先按台账占额度
+          if (stillFresh(e, fills)) {
+            margin += Number(e.margin) || 0;
+            notional += Number(e.notional) || 0;
+            kept.push({ ...e });
+            continue;
+          }
+          dropped.push(e);
+          continue;
+        }
+        // 程序净持仓可能比台账小（部分被手工平掉）→ 以两者较小者记账
+        ownSz = Math.min(bookSz, own.net, hit.sz);
+      }
+    }
+
+    if (!(ownSz > 0)) { dropped.push(e); continue; }
+    const share = hit.sz > 0 ? ownSz / hit.sz : 0;
+
+    // 交易所给的是整仓值；按张数占比切出属于程序的那一份。
+    const ownNotional = Number.isFinite(hit.notionalUsd)
+      ? Math.abs(hit.notionalUsd) * share
+      : Number(e.notional) || 0;
+    const ownMargin = Number.isFinite(hit.margin)
+      ? Math.abs(hit.margin) * share
+      : Number(e.margin) || 0;
+
+    margin += ownMargin;
+    notional += ownNotional;
+    kept.push({ ...e, sz: ownSz, margin: ownMargin, notional: ownNotional });
+  }
+
+  return { kept, dropped, margin, notional };
+}
+
+// 程序下单专用的委托标记：交易所侧能一眼认出「这是自动程序下的」。
+export function makeClOrdId(seq = 0) {
+  const stamp = Date.now().toString(36);
+  const n = String(seq % 1000).padStart(3, '0');
+  return `okxa${stamp}${n}`.slice(0, 32);
+}
+
+// ---------- 预算硬约束：从交易所成交独立计算程序敞口（不依赖台账）----------
+// 2026-11-26 事故教训：台账可能因 bug 失真（空单方向算反 → 被误清），
+// 预算闸只信台账就会形同虚设。这里提供「从全市场程序成交算净敞口」的独立口径，
+// 与台账对账值取大者，确保任何情况下都不会超预算。
+//
+// fillsByInst: { INSTID: [成交行...] }，每个标的的 fills（clOrdId/side/fillSz/posSide/fillTime）。
+// opts.spotInstIds: Set<INSTID> —— 现货标的集合。现货 fills 没有 posSide，默认按 'long'
+//   （现金账户只做多），否则会被误判成 short（openSide=sell）导致程序 buy 开仓漏检敞口。
+// knownOpenedAt: { INSTID|posSide: 最早开仓毫秒 }，用于只统计程序开始交易后的成交。
+// 返回 { marginUsd, notionalUsd, positions:[{instId,posSide,netSz}] }
+// 保证金用「张数 × 每笔名义 / 杠杆」的保守估计：这里只做张数层面的敞口，
+// 具体的保证金由调用方用真实持仓的 margin 字段按张数占比切分。
+export function programExposureFromFills(fillsByInst, opts = {}) {
+  const map = fillsByInst && typeof fillsByInst === 'object' ? fillsByInst : {};
+  const spotIds = opts.spotInstIds instanceof Set ? opts.spotInstIds : new Set();
+  const out = { positions: [] };
+  for (const [instId, rows] of Object.entries(map)) {
+    if (!Array.isArray(rows)) continue;
+    const isSpot = spotIds.has(String(instId).toUpperCase());
+    // 按 posSide 分组：现货无 posSide → 统一归到 long（现金账户只做多）。
+    const sides = new Map();
+    for (const f of rows) {
+      if (!f || typeof f !== 'object') continue;
+      const side = isSpot ? 'long' : String(f.posSide || 'short').toLowerCase();
+      if (!sides.has(side)) sides.set(side, []);
+      sides.get(side).push(f);
+    }
+    for (const [posSide, list] of sides) {
+      // 只认 clOrdId 带 okxa 的开仓成交；纯手工仓不算程序敞口。
+      const openSide = posSide === 'short' ? 'sell' : 'buy';
+      const programOpens = list.filter((f) =>
+        String(f.clOrdId || '').startsWith(PROGRAM_CL_ORD_PREFIX) &&
+        String(f.side || '').toLowerCase() === openSide);
+      if (!programOpens.length) continue; // 没有程序开仓 → 不是程序敞口
+      const t0 = Math.min(...programOpens.map((f) => Number(f.fillTime ?? f.ts) || 0));
+      const r = netOwnFromFills(list, posSide, t0);
+      if (r.net > 0) out.positions.push({ instId, posSide, netSz: r.net, openedAtMs: t0 });
+    }
+  }
+  return out;
+}

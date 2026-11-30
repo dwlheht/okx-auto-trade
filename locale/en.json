@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OKX auto-trading",
+    "description": "Connects OKX through the official MCP server / CLI and agent skills, and adds a market-watch loop plus a sector-by-sector auto-trading engine. All unconfirmed trading scope, rules and risk limits stay as [to be filled] and are hard-gated: with an empty confirmed set nothing is subscribed and no order is placed.",
+    "detail": "docs/DETAIL.md"
+  }
+}

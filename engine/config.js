@@ -1,0 +1,504 @@
+// engine/config.js
+// 配置加载与「待补充」门禁。原则：任何 [待补充:……] 未确认项都不做假设；
+// 已确认标的集合为空 => 遍历集合为空 => 零订阅、零下单。
+import { readFileSync, existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+export const PENDING = '[待补充';
+
+// 交易范围（用户 2026-11-29 要求放宽）：OKX 的 FUTURES(交割期货) + SWAP(永续合约) + SPOT(现货)。
+// 现货只做多（现金账户，无杠杆/无空头）：strategy.js 会跳过现货做空信号，trader.js 跳过设杠杆。
+// 这是结构性硬约束，不随 config.json 放宽：即便配置里写了别的类型，也只取这里的交集；
+// 下单层（okx.js）、风控层（risk.js）、扫单层（trader.js）会各自再拦一次。
+// OPTION 始终排除（只读）。注意：放宽交易范围不改变资金上限硬约束（budgetUsd）。
+export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'FUTURES', 'SPOT']);
+// 盯盘列表允许看所有类型参考价（含 OPTION 只读）。
+export const WATCHABLE_INST_TYPES = Object.freeze(['SPOT', 'SWAP', 'FUTURES', 'OPTION']);
+// instId 白名单：仅字母数字与 . _ -，不含空格/引号/shell 元字符（与 okx.js 的 SAFE_ARG 对齐）。
+export const VALID_INST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
+
+export function isAllowedInstType(t) {
+  return ALLOWED_INST_TYPES.includes(String(t || '').toUpperCase());
+}
+// 保证金模式：默认逐仓 isolated；配置显式写 cross 才用全仓。
+// 任何非法/缺失值一律回退 isolated（fail-safe，风险隔离优先）。
+export function resolveTdMode(config) {
+  const v = String(config?.risk?.tdMode ?? '').toLowerCase();
+  return v === 'cross' ? 'cross' : 'isolated';
+}
+
+// 多时间框架共振：返回 HTF（高级别）K 线周期。与 bar 相同或缺省则表示不启用共振。
+// 合法值见 OKX candles 的 --bar：1m/3m/5m/15m/30m/1H/2H/4H/6H/12H/1D/1W/1M/3M。
+export function htfBarOf(config) {
+  const b = String(config?.strategy?.bar ?? '1H').toUpperCase();
+  const h = String(config?.strategy?.htfBar ?? b).toUpperCase();
+  if (!h || h === b) return null; // 不启用共振
+  return h;
+}
+
+// 是否启用了 HTF 共振过滤（htfBar 与 bar 不同且都合法）。
+export function htfEnabled(config) {
+  return htfBarOf(config) != null;
+}
+
+// 外部 AI 否决门是否启用（只有 ai.enabled === true 才调用外部 API）。
+export function aiEnabled(config) {
+  return config?.ai?.enabled === true;
+}
+
+// 归一化 ai 配置（缺字段给安全缺省；非法 failMode 一律按 closed 处理——fail-safe）。
+export function aiOf(config) {
+  const a = config?.ai || {};
+  const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  return {
+    enabled: a.enabled === true,
+    endpoint: String(a.endpoint ?? '').trim(),
+    model: String(a.model ?? '').trim(),
+    apiKey: String(a.apiKey ?? '').trim(),
+    failMode: String(a.failMode ?? 'closed') === 'open' ? 'open' : 'closed',
+    cooldownMs: num(a.cooldownMs, 900000),
+    timeoutMs: num(a.timeoutMs, 20000),
+    temperature: num(a.temperature, 0),
+    maxTokens: num(a.maxTokens, 200),
+  };
+}
+export function isValidInstId(s) {
+  return typeof s === 'string' && VALID_INST_ID.test(s);
+}
+
+export function isPending(v) {
+  if (v == null) return false;
+  if (typeof v === 'string') return v.includes(PENDING);
+  if (Array.isArray(v)) return v.some(isPending);
+  if (typeof v === 'object') return Object.values(v).some(isPending);
+  return false;
+}
+
+export function collectPending(obj, path = '$', out = []) {
+  if (typeof obj === 'string' && obj.includes(PENDING)) {
+    out.push({ path, value: obj });
+    return out;
+  }
+  if (Array.isArray(obj)) {
+    obj.forEach((v, i) => collectPending(v, `${path}[${i}]`, out));
+    return out;
+  }
+  if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) collectPending(v, `${path}.${k}`, out);
+  }
+  return out;
+}
+
+// 出厂默认：所有未给出信息一律 [待补充:……]；范围/规则/盯盘货币集合为空。
+// 注意：「交易范围仅限期货+合约」「可自定义盯盘货币」是用户已确认项，不再是 [待补充]。
+export function defaultConfig() {
+  return {
+    mode: '[待补充:实盘/模拟盘 — 填 "demo" 或 "live"]',
+    targetPlatform: '[待补充:插件目标平台]',
+    runtime: '[待补充:运行环境]',
+    // 账户绑定：只填 UID（OKX 账户 UID），不再要求用户理解 config.toml 的 profile。
+    // 绑定动作由界面 / CLI 调官方 `okx account config` 读回真实 uid 比对后才算成功。
+    account: {
+      uid: '[待补充:账户 UID（OKX 账户 UID，填写后由官方 CLI 读回真实 uid 校验）]',
+      verifiedAt: '',      // 最近一次校验通过的时间（ISO 字符串），空 = 未校验
+      mainUid: '',         // 校验通过后回填：主账户 UID（与 uid 相同即主账户）
+      perm: '',            // 校验通过后回填：API Key 权限，如 read_only,trade
+      label: '',           // 校验通过后回填：API Key 备注名
+      permissions: '[待补充:账户权限（API Key 权限、是否含提现、IP 白名单）]',
+    },
+    scope: {
+      sectorsDefinition: '已确认：交易范围含 OKX 交割期货(FUTURES)、永续合约(SWAP)、现货(SPOT，仅做多)；期权(OPTION) 一律排除',
+      // 允许的 instType。引擎会与 ALLOWED_INST_TYPES 取交集，配置不能扩权。
+      allowedInstTypes: ['SWAP', 'FUTURES', 'SPOT'],
+      // 机器可读来源：{ 板块名: [ { instId, instType, ... } ] }。
+      // 默认 5 币（BTC/ETH/SOL/DOGE/OKB 永续，用户 2026-11-29 确认）；界面可勾选/取消/手动添加删除。
+      // 全部取消 => {} => 零订阅、零下单（这条硬门禁不变）。
+      sectors: {
+        '自选永续合约': [
+          { instId: 'BTC-USDT-SWAP', instType: 'SWAP' },
+          { instId: 'ETH-USDT-SWAP', instType: 'SWAP' },
+          { instId: 'SOL-USDT-SWAP', instType: 'SWAP' },
+          { instId: 'DOGE-USDT-SWAP', instType: 'SWAP' },
+          { instId: 'OKB-USDT-SWAP', instType: 'SWAP' },
+        ],
+      },
+    },
+    strategy: {
+      // 策略库选择（8 选 1）：见 engine/strategies.js 的 STRATEGIES。
+      // donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion
+      // | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend
+      strategyId: '[待补充:策略选择（八选一）]',
+      // 风险档位（10 选 1，由激进到保守）：
+      // extreme | aggressive | growth | plus | balanced | even | steady | cautious | conservative | ultra
+      tier: '[待补充:风险档位（十选一）]',
+      // K 线周期；策略结构判断统一用它。
+      bar: '1H',
+      // 多时间框架共振周期（可选）：与 bar 不同则启用 HTF 趋势过滤。
+      // 例如 bar='15m'、htfBar='4H' 时：只有 15m 信号方向与 4H 趋势一致才开仓。
+      // 缺省与 bar 相同（'1H'），即不启用共振（向后兼容）。
+      htfBar: '1H',
+      // 选定策略+档位后由界面/CLI 自动填充的风控边界会覆盖下面 risk 段的数值；
+      // 这里保留「可手动微调」的痕迹（一旦微调，selected() 仍按用户值执行）。
+      signalSource: '已改为策略库（8 策略 × 10 档位），不再手填阈值',
+      openCondition: '由 engine/strategies.js 的所选策略定义（见 interface 的策略说明）',
+      closeCondition: 'ATR 止损 / 档位止盈 / 反向通道突破',
+      positionSizing: '按实时 totalEq × 档位 positionPct/leverage/riskPerTradePct 自动换算张数（engine/sizing.js）',
+      rules: [],
+    },
+    risk: {
+      // 以下 4 项为档位预设的核心数值（选定档位后自动填入，允许手动微调）
+      positionPct: '[待补充:仓位比例（占权益 %，选定档位后自动填）]',
+      leverage: '[待补充:杠杆倍数（选定档位后自动填）]',
+      stopLossPct: '[待补充:止损百分比（选定档位后自动填）]',
+      takeProfitPct: '[待补充:止盈百分比（选定档位后自动填）]',
+      // 部分止盈（默认关闭）：浮盈达到 partialTakePct% 时 reduceOnly 平掉 partialTakeFrac 比例，
+      // 剩余继续由交易所挂的 TP/SL 管理。0 = 关闭。见 engine/partial.js 顶部的回测依据。
+      partialTakePct: 0,
+      partialTakeFrac: 0.5,
+      // 止损止盈按 ATR 归一化（0=关闭，用上面的固定百分比；>0 时 SL=k×ATR%，TP 按原 RR 同比放大）
+      slAtrMult: 0,
+      slAtrMinPct: 1.0,
+      slAtrMaxPct: 8.0,
+      riskPerTradePct: '[待补充:单笔风险上限（占权益 %，选定档位后自动填）]',
+      // 以下为附加边界
+      maxDrawdownPct: '[待补充:最大回撤]',
+      maxOrdersPerMinute: '[待补充:下单频率]',
+      circuitBreaker: '[待补充:熔断]',
+      // 名义金额上限：留 [待补充] 表示「由 positionPct/leverage 运行时派生」，
+      // 不是缺失项 —— preflight 不把这两项算进未确认（见 DERIVED_RISK_KEYS）。
+      maxOrderSize: '[待补充:单笔名义上限（留空则由 positionPct×leverage 派生）]',
+      maxTotalPosition: '[待补充:总仓位上限（留空则由 positionPct×leverage×3 派生）]',
+      // 保证金模式：isolated=逐仓（默认，风险隔离到单仓）/ cross=全仓（共享保证金）。
+      // 开仓与平仓必须用同一模式；逐笔实际模式记在台账，历史无该字段的按 cross 处理。
+      tdMode: 'isolated',
+    },
+    watch: {
+      // 轮询间隔：允许的最小值（engine/watch.js 与 engine/trader.js 都把下限 clamp 在 1000ms）。
+      intervalMs: 1000,
+      // 界面看板 / 悬浮窗的行情刷新间隔（毫秒）。三处共用这一个值：
+      // 设置界面看板、桌面悬浮窗、服务端 ticker 缓存 TTL，改一处全都跟着变。
+      // 下限 2000ms 的由来：一轮全市场 tickers 要 3 次 CLI 调用（SPOT/SWAP/FUTURES），
+      // 本机实测 1.5~1.8s；官方行情接口限速 20 次/2s（按 IP），再快只会排队而不是更快。
+      refreshMs: 3000,
+      bar: '1H',
+      // 涨跌% 基准：'today' = 北京时间今日（sodUtc8，与 OKX App 行情列表一致）；
+      //            '24h'   = 滚动 24 小时（open24h）。
+      changeBasis: 'today',
+      // 用户自定义盯盘货币：[{ instId, instType, sector? }]，可在设置界面增删。
+      // 其中的 SWAP/FUTURES/SPOT 会一并纳入自动买卖扫描（现货仅做多）；OPTION 只读。
+      // 空 => 除公开行情速览外不订阅任何货币。
+      symbols: [],
+      indicators: '[待补充:盯盘指标]',
+      channels: '[待补充:告警通道（面板 / 推送 / 声音 / Webhook）]',
+      webhookUrl: '[待补充:告警 Webhook 地址（选用 Webhook 时填，否则留空字符串）]',
+      // 单条: { id, field, op: gt|gte|lt|lte, value, cooldownMs }
+      alertRules: [],
+    },
+    engine: {
+      enabled: true,        // 自动买卖总开关：默认开（插件启动即自动运行）
+      dryRun: true,         // 演练模式：默认开 = 模拟盘，只记意图不真实下单
+      // 程序可支配总金额（USDT，按保证金占用计）。自动买卖累计占用的保证金
+      // 不能超过这笔钱；没填 = 不下单（fail-closed，不猜金额）。
+      // 这笔额度独立于用户手工仓位：用户自己开的仓既不计入、也不会被程序平掉。
+      budgetUsd: '[待补充:程序可支配总金额（USDT）]',
+      // 程序自有仓位台账（判断「程序还占着多少钱」的唯一依据）。
+      programLedger: './data/program_positions.json',
+      // 是否随插件启动就自动开「自动买卖」循环（默认 false：真钱下单不静默发生）
+      autoStartTrade: false,
+      maxOrdersPerMinute: 5,
+      // 是否允许「同一币种同时持多和空」（对冲/对向仓）。默认 false：
+      // 持多时出现做空信号会先平掉多仓（避免两边同时吃手续费、风险敞口翻倍）。
+      // 打开后两个方向各自独立开仓，同向仍然只持一笔（不会每轮重复加仓）。
+      allowHedge: false,
+      logPath: './data/events.jsonl',
+      cliCommand: 'okx',   // 官方 CLI 可执行名；Windows 可改为 okx.cmd
+      timeoutMs: 20000,
+    },
+    // 外部 AI 否决门（可选，默认关闭）。开仓下单前把市场上下文 + 信号发给
+    // 外部 LLM（OpenAI 兼容 /chat/completions，可指向本地模型），AI 只能「否决」，
+    // 不能开单、不能改参数（安全边界：AI 无下单权）。所有值都不是 [待补充] 门禁项：
+    // 这是可选项，关着时不影响任何交易。
+    ai: {
+      enabled: false,       // 总开关：false 时完全不调用外部 API（零成本、零延迟）
+      endpoint: '',         // 如 https://api.openai.com/v1/chat/completions 或 http://127.0.0.1:11434/v1/chat/completions（本地）
+      model: '',            // 模型名（如 deepseek-chat / gpt-4o-mini / qwen2.5:14b）
+      apiKey: '',          // 仅存本地 config.json（0600），不随包分发；本地模型可留空
+      failMode: 'closed',  // closed = AI 出错/超时时拒单（默认，fail-safe）；open = 出错放行
+      cooldownMs: 900000,  // 每标的判定有效期（15 分钟）：期内直接复用上次判定，省 API 费用
+      timeoutMs: 20000,    // 单次调用超时
+      temperature: 0,      // 0 = 判定尽量稳定
+      maxTokens: 200,
+    },
+  };
+}
+
+function deepMerge(base, over) {
+  if (Array.isArray(over)) return over.slice();
+  if (over && typeof over === 'object' && base && typeof base === 'object' && !Array.isArray(base)) {
+    const out = { ...base };
+    for (const [k, v] of Object.entries(over)) out[k] = deepMerge(base[k], v);
+    return out;
+  }
+  return over === undefined ? base : over;
+}
+
+// 去掉 UTF-8 BOM。Windows 记事本 / PowerShell Set-Content 默认会写 BOM，
+// 而 JSON.parse 遇到 BOM 直接抛 "Unexpected token '﻿'" —— 用户手改配置后打不开界面。
+export function stripBom(s) {
+  return String(s).replace(/^\uFEFF/, '');
+}
+
+export function loadConfig(file) {
+  const p = resolve(file);
+  let user = {};
+  if (existsSync(p)) {
+    try {
+      user = JSON.parse(stripBom(readFileSync(p, 'utf8')));
+    } catch (e) {
+      throw new Error(`配置文件解析失败 ${p}: ${e.message}`);
+    }
+  }
+  // 兼容旧配置：profile 名已不再是用户要填的东西（账户改为 UID 绑定）。
+  // 若旧文件里仍是 [待补充] 占位，直接丢掉，避免它继续出现在未确认清单里；
+  // 若旧文件里填了真实 profile 名，保留（引擎仍会用 --profile 传下去）。
+  if (user && typeof user === 'object' && 'profile' in user) {
+    if (String(user.profile ?? '').includes('[待补充')) {
+      delete user.profile;
+    }
+  }
+  return deepMerge(defaultConfig(), user);
+}
+
+// 配置里的 allowedInstTypes 只能收窄、不能扩权：永远返回 ALLOWED_INST_TYPES 的子集。
+export function allowedInstTypes(config) {
+  const fromCfg = Array.isArray(config?.scope?.allowedInstTypes)
+    ? config.scope.allowedInstTypes : [];
+  const set = fromCfg.length ? fromCfg : ALLOWED_INST_TYPES;
+  const out = ALLOWED_INST_TYPES.filter((t) =>
+    set.some((x) => String(x).toUpperCase() === t));
+  return out.length ? out : [...ALLOWED_INST_TYPES];
+}
+
+// 涨跌% 基准：'today' = 北京时间今日 00:00 开盘（OKX 字段 sodUtc8，与 App 行情列表一致，默认）；
+//            '24h'   = 滚动 24 小时（OKX 字段 open24h）。
+// 两者可差好几个百分点（例如某天全市场 24h 涨 5%、今日跌 1.5%），界面必须与用户所见同口径。
+export const CHANGE_BASES = Object.freeze(['today', '24h']);
+export function changeBasisOf(config) {
+  const b = String(config?.watch?.changeBasis || '').trim().toLowerCase();
+  return CHANGE_BASES.includes(b) ? b : 'today';
+}
+
+// 行情刷新间隔（毫秒）：界面看板、桌面悬浮窗、服务端 ticker 缓存共用这一个值。
+// 下限 2000ms 是硬下限，理由见 docs/DETAIL.md「刷新频率」：
+//   一轮全市场 tickers = 3 次 CLI（SPOT/SWAP/FUTURES），本机实测 1.5~1.8s；
+//   OKX 行情接口官方限速 20 次/2s（按 IP），再快只会排队，不会更快。
+export const REFRESH_MIN_MS = 2000;
+export const REFRESH_MAX_MS = 60000;
+export const REFRESH_DEFAULT_MS = 3000;
+export function refreshMsOf(config) {
+  const n = Number(config?.watch?.refreshMs);
+  if (!Number.isFinite(n) || n <= 0) return REFRESH_DEFAULT_MS;
+  return Math.min(REFRESH_MAX_MS, Math.max(REFRESH_MIN_MS, Math.round(n)));
+}
+
+// 涨跌% = (last − 基准) / 基准 × 100，保留 2 位。基准缺失时返回 null（界面显示 —）。
+// 只做算术，不联网、不下单，可安全用于测试。
+// 注意：Number(null) === 0、Number('') === 0，会算出 -100% 这种假跌幅，
+// 所以先把 null/undefined/空白统一判为无效，再转数字。
+function numOrNaN(v) {
+  if (v == null) return NaN;
+  if (typeof v === 'string' && v.trim() === '') return NaN;
+  return Number(v);
+}
+export function changePct(last, open24h, basis = 'today', sodUtc8 = null) {
+  const l = numOrNaN(last);
+  const primary = numOrNaN(basis === '24h' ? open24h : sodUtc8);
+  const fallback = numOrNaN(open24h);
+  const o = Number.isFinite(primary) && primary !== 0 ? primary : fallback;
+  if (!Number.isFinite(l) || !Number.isFinite(o) || o === 0) return null;
+  return Math.round(((l - o) / o) * 10000) / 100;
+}
+
+// 自定义盯盘货币：归一化 + 格式校验 + 去重。只读用途，允许 SPOT/OPTION 参考价。
+export function watchSymbols(config) {
+  const raw = config?.watch?.symbols;
+  if (!Array.isArray(raw)) return [];
+  const out = [], seen = new Set();
+  for (const s of raw) {
+    const obj = (typeof s === 'string') ? { instId: s, instType: 'SWAP' } : s;
+    if (!obj || typeof obj !== 'object') continue;
+    const instId = String(obj.instId || '').trim();
+    const instType = String(obj.instType || 'SWAP').toUpperCase();
+    if (!isValidInstId(instId) || isPending(instId)) continue;
+    if (!WATCHABLE_INST_TYPES.includes(instType) || isPending(instType)) continue;
+    if (seen.has(instId)) continue;
+    seen.add(instId);
+    out.push({
+      instId,
+      instType,
+      sector: (typeof obj.sector === 'string' && obj.sector) || '自定义盯盘货币',
+    });
+  }
+  return out.slice(0, 100);
+}
+
+// 展平已确认交易标的：只认 scope.sectors 里 instId 合法、instType 在期货/合约白名单内的条目。
+// 越界条目（SPOT/OPTION 等）不返回，单独记入 excluded 供界面提示与门禁拦截。
+export function inspectInstruments(config) {
+  const allowed = allowedInstTypes(config);
+  const sectors = config?.scope?.sectors;
+  const instruments = [], excluded = [], seen = new Set();
+  if (sectors && typeof sectors === 'object') {
+    for (const [sector, list] of Object.entries(sectors)) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const instId = String(item.instId || '').trim();
+        const instType = String(item.instType || '').toUpperCase();
+        if (!isValidInstId(instId) || isPending(instId) || isPending(instType)) continue;
+        if (!allowed.includes(instType)) {
+          excluded.push({
+            instId, instType, sector,
+            reason: `类型 ${instType} 不在交易范围（仅 ${allowed.join('/')}）`,
+          });
+          continue;
+        }
+        if (seen.has(instId)) continue;
+        seen.add(instId);
+        instruments.push({ ...item, instId, instType, sector });
+      }
+    }
+  }
+  return { instruments, excluded };
+}
+
+// 兼容旧调用方：只要已确认标的数组。
+export function flattenInstruments(config) {
+  return inspectInstruments(config).instruments;
+}
+
+// 盯盘清单 = 自定义盯盘货币 ∪ 已确认交易标的（按 instId 去重）。
+export function watchListOf(config, instruments) {
+  const out = [], seen = new Set();
+  for (const i of [...watchSymbols(config), ...(instruments || [])]) {
+    if (seen.has(i.instId)) continue;
+    seen.add(i.instId);
+    out.push(i);
+  }
+  return out;
+}
+
+// 交易目标 = 已确认交易标的(scope.sectors) ∪ 盯盘货币里类型为 SWAP/FUTURES 的那些。
+// 用户已确认：盯盘的合约货币也可以交易，所以它们要进扫描、能被下单；
+// 盯盘里的 SPOT/OPTION 仍只读（不进这里），交易范围硬约束不变。
+export function tradeTargetsOf(config, instruments) {
+  const allowed = allowedInstTypes(config);
+  const out = [], seen = new Set();
+  for (const i of [...(instruments || []), ...watchSymbols(config)]) {
+    if (seen.has(i.instId)) continue;
+    if (!allowed.includes(String(i.instType || '').toUpperCase())) continue;
+    seen.add(i.instId);
+    out.push(i);
+  }
+  return out;
+}
+
+const TRADE_PENDING_PREFIXES = [
+  '$.mode', '$.account', '$.scope', '$.strategy', '$.risk',
+];
+
+// 这两项不要求用户手填：它们的值由 positionPct × leverage 在运行时按实时权益派生。
+// 所以它们出现在 defaultConfig 里只是「说明文字」，不算未确认项。
+export const DERIVED_RISK_KEYS = Object.freeze(['maxOrderSize', 'maxTotalPosition']);
+
+// 配置里真正需要用户确认的 [待补充] 项（剔除派生项）。
+export function pendingOf(config) {
+  return collectPending(config).filter(
+    (p) => !DERIVED_RISK_KEYS.some((k) => p.path === `$.risk.${k}`),
+  );
+}
+
+// 由档位 + 实时权益派生的名义金额上限。
+// 权益不可用时返回 null（调用方应据此拒绝下单，而不是用一个假设本金）。
+export function deriveRiskCaps(config, equityUsd) {
+  const eq = Number(equityUsd);
+  const posPct = Number(config?.risk?.positionPct);
+  const lev = Number(config?.risk?.leverage);
+  const explicitOrder = config?.risk?.maxOrderSize;
+  const explicitTotal = config?.risk?.maxTotalPosition;
+
+  const out = { maxOrderSize: null, maxTotalPosition: null, source: 'derived' };
+
+  if (Number.isFinite(explicitOrder)) {
+    out.maxOrderSize = Number(explicitOrder);
+    out.source = 'explicit';
+  }
+  if (Number.isFinite(explicitTotal)) {
+    out.maxTotalPosition = Number(explicitTotal);
+    out.source = 'explicit';
+  }
+
+  if (Number.isFinite(eq) && eq > 0 && Number.isFinite(posPct) && Number.isFinite(lev)) {
+    const notionalCap = eq * (posPct / 100) * lev;
+    if (out.maxOrderSize == null) out.maxOrderSize = notionalCap;
+    if (out.maxTotalPosition == null) out.maxTotalPosition = notionalCap * 3;
+  }
+  return out;
+}
+
+// 门禁：返回可否交易 / 可否盯盘 / 全部待补充项 / 阻断原因。
+export function preflight(config) {
+  const pending = pendingOf(config);
+  const { instruments, excluded } = inspectInstruments(config);
+  const watchList = watchListOf(config, instruments);
+  // 交易目标 = scope.sectors ∪ 盯盘里的 SWAP/FUTURES（用户已确认盯盘合约也能交易）
+  const tradeTargets = tradeTargetsOf(config, instruments);
+  const blockers = [];
+  const confirmedInstIds = new Set(tradeTargets.map((i) => i.instId));
+
+  if (!['demo', 'live'].includes(config.mode)) {
+    blockers.push('mode 未确认（需填 "demo" 或 "live"，默认停在模拟盘语义）');
+  }
+  if (tradeTargets.length === 0) {
+    blockers.push(`交易目标为空（scope.sectors 与盯盘货币里都没有 ${ALLOWED_INST_TYPES.join('/')}）→ 零订阅、零下单`);
+  }
+  if (excluded.length) {
+    blockers.push(`交易范围越界：${excluded.length} 个标的类型不在允许范围（${ALLOWED_INST_TYPES.join('/')}），已排除，请清理 scope.sectors`);
+  }
+  if (config.engine?.enabled !== true) {
+    blockers.push('engine.enabled=false（自动买卖总开关关闭）');
+  }
+  if (config.engine?.dryRun !== false) {
+    blockers.push('engine.dryRun=true（演练模式，不会真实下单）');
+  }
+  // 账户绑定：只认「填了 UID 且被官方 CLI 读回校验通过」。
+  {
+    const a = config.account || {};
+    const uidText = String(a.uid ?? '');
+    if (!/^[0-9]{6,32}$/.test(uidText.trim())) {
+      blockers.push('账户未绑定 UID（account.uid 待补充或格式不对）');
+    } else if (!a.verifiedAt) {
+      blockers.push(`账户 UID ${uidText.trim()} 尚未校验（请在设置界面点「绑定并校验」，由官方 CLI 读回比对）`);
+    }
+  }
+  const tradePending = pending.filter((p) =>
+    TRADE_PENDING_PREFIXES.some((pre) => p.path === pre || p.path.startsWith(pre + '.'))
+  );
+  if (tradePending.length) {
+    blockers.push(`策略/风控/账户/范围/模式仍有 ${tradePending.length} 项 [待补充]`);
+  }
+
+  return {
+    canTrade: blockers.length === 0,
+    canWatch: watchList.length > 0,
+    confirmedInstIds,
+    instruments,
+    tradeTargets,
+    excludedInstruments: excluded,
+    watchList,
+    watchCount: watchList.length,
+    allowedInstTypes: allowedInstTypes(config),
+    pending,
+    blockers,
+  };
+}

@@ -1,0 +1,516 @@
+# OKX自动交易（DeepSeek Harness）
+
+> 版本号规则见 [docs/VERSIONING.md](docs/VERSIONING.md)：三段式 `<主>.<次>.<修>`，两个小数点分隔；**大版本更新改第一段、功能更新改中间段、bug 修复改最后一段**。单一事实源是 `package.json` 的 `version`，界面页脚与 skill 元数据都由它派生。
+
+用 OKX 官方开源方案接 OKX API，做「按板块自动买卖 + 盯盘」。官方轮子已经把 OKX V5 的签名、鉴权、限频、下单、行情、机器人全封装好了，本插件**不重写轮子**，只做三件事：接线、补盯盘常驻循环、补自动扫单引擎。
+
+## 依据的两个官方仓库
+
+| 仓库 | 用途 | npm 包 |
+|---|---|---|
+| [okx/agent-trade-kit](https://github.com/okx/agent-trade-kit) | MCP server + CLI，170 个工具（market/spot/swap/futures/option/account/bot/earn/news/smartmoney/event） | `@okx_ai/okx-trade-mcp`、`@okx_ai/okx-trade-cli`（当前 1.5.1，Node>=18） |
+| [okx/agent-skills](https://github.com/okx/agent-skills) | 官方 agent skills（market / trade / portfolio / bot / earn / smartmoney / sentiment / auth / skill-mp） | `skills/` 目录 |
+
+官方是「按需调用的工具」，没有常驻循环，所以补：
+
+- **盯盘** `engine/watch.js`：按 `watch.intervalMs` 轮询 ticker / candles / 账户持仓，按 `watch.alertRules` 分级告警，事件落 `data/events.jsonl` 可回放。
+- **自动买卖** `engine/trader.js` + `engine/strategy.js` + `engine/risk.js`：遍历已确认「板块↔标的」→ 策略信号 → 风控前置 → 官方 CLI 下单 → 查单/对账。
+
+## 目录
+
+```
+okx-auto-trade/
+├── package.json                 # DSH bundle 清单（dsh.bundle.patch / dsh.client 指向下）
+├── cordis.patch.yml             # 注册本插件宿主入口（只插本插件，交易走官方 CLI，不依赖 MCP）
+├── index.js                     # 宿主半侧：DSH Web 同源反向代理 /api/okx -> 127.0.0.1:8765
+├── client.js                    # 浏览器半侧：设置页 iframe + shell.overlay 行情浮层（只读，不下单）
+├── config.example.json          # 配置模板：全部 [待补充] + 空集合
+├── config.selftest.json         # 仅结构自检用（示意值，不接真实账户）
+├── locale/en.json, zh.json      # 插件标题/说明
+├── icon.svg                     # 插件图标
+├── docs/DETAIL.md              # 插件详情
+├── docs/VERSIONING.md          # 版本号规则（三段式；大版本/功能/bug 分别改哪一段）
+├── skills/okx-auto-trade/SKILL.md  # DSH skill（硬规则 + 命令）
+├── ui/
+│   ├── server.js   # 本地 Web UI 服务（127.0.0.1:8765，零第三方依赖）
+│   └── index.html  # 四页签界面：行情首页 / 配置(策略点选) / 实盘 / 事件流水
+└── engine/
+    ├── config.js     # 配置加载 + [待补充] 门禁 preflight + 范围白名单
+    ├── okx.js        # 官方 CLI 适配层（只读行情 / 账户 / 下单路由）
+    ├── events.js     # 事件落库(JSONL) + 告警分发
+    ├── util.js       # 数值抽取 / 比较 / 限频
+    ├── math.js       # 本地指标计算：SMA/EMA/RSI/ATR/MACD/ADX/唐奇安
+    ├── indicators.js # 官方指标输出严格解析（K 线、tick/lot 对齐）
+    ├── strategies.js # 策略库：8 策略 × 10 档位 + 风控预设（唯一数据源）
+    ├── sizing.js     # 仓位换算：三重预算取最小 → 手数
+    ├── strategy.js   # 信号判定（按所选策略+档位，已收盘 K 线）
+    ├── risk.js       # 风控前置（fail-closed）
+    ├── trader.js     # 自动买卖流程 + 常驻循环
+    ├── watch.js      # 盯盘单轮 + 常驻循环
+    ├── version.js    # 版本号单一事实源（读 package.json；校验/递增纯函数）
+    ├── cli.js        # 独立运行入口 status/matrix/preset/check/doctor/watch/trade
+    └── _test_*.mjs   # 离线单测（策略库 31 + 信号判定 29 + 交易目标 21 + 组单参数 26 + 仓位规则 54 + 预算台账 55 + 行情适配 46 + 刷新间隔 25 + 涨跌口径 19 + 版本号 36 + 鉴权分类 27）
+```
+
+## 硬门禁（默认全关，安全边界）
+
+未给出的信息一律 `[待补充:……]`，**不假设、不缩小、不扩展**交易范围：
+
+- `[待补充:「所有的板块」的具体范围]`、`[待补充:交易品种]`、`[待补充:策略规则]`、`[待补充:账户权限]`、`[待补充:风控边界]`、`[待补充:实盘/模拟盘]`、`[待补充:插件目标平台]`、`[待补充:运行环境]`。
+
+门禁规则（`engine/config.js` preflight + `engine/risk.js`）：
+
+1. 交易目标集合为空（`scope.sectors` 与盯盘货币里都没有 SWAP/FUTURES/SPOT）⇒ 遍历集合为空 ⇒ **零订阅、零展示、零下单**。
+2. 风控边界任一为 `[待补充]` ⇒ `riskCheck` fail-closed 拒单（宁可不下，不擅自放宽）。
+3. `mode` 未填 `demo`/`live`、`engine.enabled=false`、或 `engine.dryRun=true` ⇒ 不过门禁，只记录「下单意图」，绝不真实下单。注意 `mode` 与 `dryRun` 是两件事：`mode` 决定走实盘还是沙盒接口，`dryRun` 决定是否真实下单；`demo + dryRun=false` 是「沙盒假钱 + 真实下单」，能看到持仓与成交。
+4. 启动交易：在「实盘」页「运行模式」勾选 **实盘** 或 **模拟盘**（可同时），勾上即启动该盘循环（`POST /api/loop/start {kind:'trade:live'|'trade:demo'}`），取消即停。仍需清单全绿 + 该盘预算已填 + 不含 `[待补充]`。
+
+## 安装与运行
+
+> **装到另一台机器**：见 [INSTALL.md](./INSTALL.md)（前置依赖、安装步骤、常见问题）。
+> 也可直接分发 `npm pack` 生成的 tarball。
+
+```bash
+# 1) 官方轮子（[待补充:运行环境] 确认后）
+npm install -g @okx_ai/okx-trade-cli
+okx config init                    # 凭据只写本机 ~/.okx/config.toml，不进本仓库
+
+# 2) DSH 插件：Plugins → Add plugin 选本目录（或 profile install_bundle）
+#    cordis.patch.yml 只注册本插件宿主入口，交易全部走官方 CLI，
+#    不依赖 MCP server，干净机器上也能直接装。
+#    想额外用官方 MCP 工具，请用 DSH 的 MCP 设置页单独加
+#    @okx_ai/okx-trade-mcp，不要写进本包（那需要 dsh-mcp-client，并非每台客户端都有）。
+
+# 3) 配置
+cp config.example.json config.json
+#    填 mode/scope.sectors/watch，逐项清掉 [待补充]
+#    账户不用填 profile 名：只填 OKX 账户 UID → 界面点「绑定并校验」，或
+#    node engine/cli.js --config config.json bind --uid <你的 OKX UID>
+#      （插件调官方 CLI 读回这把 key 的真实 uid 比对，一致才写盘并回填权限）
+#    策略与风控不用手填：界面点选策略卡 + 档位 → 自动填入，或
+#    node engine/cli.js --config config.json preset --strategy <id> --tier <id>
+
+# 4) 独立引擎（不依赖 DSH 也能跑）
+node engine/cli.js --config config.json status       # 门禁状态 + [待补充] 清单
+node engine/cli.js --config config.json matrix       # 8 策略 × 10 档位完整参数表
+node engine/cli.js --config config.json doctor       # 官方 CLI 体检 + 只读行情
+node engine/cli.js --config config.json watch-once   # 盯盘单轮
+node engine/cli.js --config config.json trade-once   # 扫描单轮（不过门禁不下单）
+node engine/cli.js --config config.json watch        # 常驻盯盘
+node engine/cli.js --config config.json trade        # 常驻自动买卖
+```
+
+自检（不接账户）：`node engine/cli.js --config config.selftest.json status` / `watch-once` / `trade-once`。`config.selftest.json` 已带 `donchian-breakout + balanced` 与对应风控数值，但仍是 `enabled=false / dryRun=true`，只验结构不真下单。离线单测一把跑完：`npm test`（策略库 31 + 信号判定 29 + 交易目标 21 + 组单参数 26 + 仓位规则 54 + 预算台账 55 + 行情适配 46 + 刷新间隔 25 + 涨跌口径 19 + 版本号 36 + 鉴权分类 27）。
+
+## 交易范围与盯盘货币
+
+- **可交易类型：`SWAP`（永续）、`FUTURES`（交割）、`SPOT`（现货）**。`OPTION` 只读、永不进 `tradeTargets`、不产生委托。
+  - `config.js`：`ALLOWED_INST_TYPES = ['SWAP','FUTURES','SPOT']`；`inspectInstruments()` 把越界标的放进 `excludedInstruments`，`preflight()` 有越界项即 `canTrade=false`。
+  - `SPOT` 的特殊限制（写死）：**只做多、不调 leverage、`tdMode=cash`、不传 `posSide`/`reduceOnly`**；`sell` 信号一律跳过。现货持仓不在 `account positions` 里，由 `account balance` 的现金余额构造 pseudo positionRow 参与对账。
+  - `risk.js`：信号类型不在白名单 → 直接拒单（`scope_rejected`）。
+- **关注清单是统一一份、勾选式**（「配置」页「关注的交易货币」卡）：一格一个标的，点一下勾上、再点一下取消，**勾完立刻落盘**（`POST /api/watch/toggle` + `POST /api/scope/toggle`）。
+  - 勾上的 `SWAP`/`FUTURES`/`SPOT` 一律纳入自动买卖（现货只做多）；`OPTION` 只读。
+  - 候选默认 5 币：`BTC/ETH/SOL/DOGE/OKB-USDT-SWAP`；需要别的用「手动添加」，类型下拉只有 `SWAP`/`FUTURES`/`SPOT`。
+  - **全部取消 ⇒ 交易目标为空 ⇒ 零订阅、零下单**，这条硬门禁不变。
+  - 服务端 `setScopeItem()` 两道校验：`isValidInstId` 正则 + `ALLOWED_INST_TYPES`；上限 50 个；POST 需 `x-okx-ui: 1`。
+  - 勾选即时写盘，所以「保存配置」**不会重写** `scope.sectors` / `watch.symbols`（`buildConfigFromForm()` 保留服务端当前值）。
+- **交易目标是两处并集**：`tradeTargetsOf()` = `scope.sectors ∪ watch.symbols`（类型属于 SWAP/FUTURES/SPOT 的，按 instId 去重）。
+- **刷新间隔**：`watch.refreshMs` 默认 **3000 ms**、下限 **2000 ms**（看板 / 悬浮窗 / ticker 缓存共用）；`watch.intervalMs` 控制盯盘轮询，默认 1000 ms、下限 1000 ms。
+- **看板「管理我的关注」默认折叠**（`<details>`）；「原始配置」卡同样默认折叠。
+
+## 运行模式（实盘 / 模拟盘，可同时跑）
+
+设置页「实盘」页第二张卡「运行模式」，位于「自动买卖循环」上方。
+
+- **两个勾选框**：实盘、模拟盘。**可以同时勾选**，两边各起一个 `engine/cli.js trade --config data/run/<盘>.json --quiet` 进程，各写自己的台账（`data/program_positions-<盘>.json`）与日志（`data/events-<盘>.jsonl`），各有自己的只读快照（`data/readonly_snapshot-<盘>.json`）。
+- **勾上 = `POST /api/loop/start {kind:'trade:live'|'trade:demo'}`；取消 = `POST /api/loop/stop`**，SIGTERM 后进程几秒内退出，悬浮窗对应板块立刻消失。
+- **配置隔离**：`config.profiles.json` 存两份（`live` / `demo`），`config.json` 是「当前生效」那份；切盘 = 目标 profile 整份写入 `config.json`；任何保存都同步写回当前 profile。预算、标的、风控互不影响。
+- **两个引擎开关**（同在运行模式卡）：
+  - `engine.dryRun`（「只演练（不真下单）」）：true 时即使循环在跑也只记意图。
+  - `engine.allowHedge`（「允许同币种多空并存」）：true 时 `decide()` 不再 close-first，同标的多空可并存；同向仍只持一笔。
+- **`mode` 与 `dryRun` 是两件事**：`mode` 决定走哪套接口（live=实盘真钱 / demo=沙盒假钱），`dryRun` 决定是否真实下单。推荐组合：`live+ false`（真钱真下单）、`demo + false`（沙盒真实下单，能看持仓/成交/盈亏）。
+- **面板手动重启不会自动恢复循环**：走外部启动路径不触发 `index.js` 的版本升级恢复逻辑；发版触发的自动重启才恢复。
+
+## 部分止盈（1.9.0）
+
+程序仓浮盈达到 `risk.partialTakePct`（默认 3.5%）时，自动下 `reduceOnly` 市价单平掉 `risk.partialTakeFrac`（默认 0.5 = 一半），剩余继续由交易所挂的 TP/SL 管理。
+
+- 只动台账里的程序仓、只减不加；每条仓只做一次（台账 `partialDone` 标记）。
+- 张数与交易所持仓不一致时跳过（防人工仓污染均价）；未过门禁只记 `partial_take_intent` 不下单。
+- 十档位各有自己的触发% / 落袋比例（越保守触发越早、落袋越多）。
+- 回测依据（210 天 15m 含费 0.05%）：整段缩小止盈到 1.5~3% 全是负期望；「到 +2% 先平一半、剩余跑 TP9%」把最大回撤从 87% 降到 46%、胜率从 27% 升到 54%。
+
+## 行情首页（合约 / 现货 切换 + 主流 / 我的关注 + 涨跌%）
+
+「盯盘看板」页顶部是行情首页，表格本身只读，**不会把现货变成可交易**；但勾进「我的关注」的合约会进交易目标：
+
+- **两个页签**：`合约`（永续 SWAP）与 `现货`（SPOT）。合约页「主流」固定展示 10 个主流币种的 USDT 永续（BTC/ETH/SOL/XRP/BNB/DOGE/ADA/LINK/AVAX/TRX），**不展示交割期货**（FUTURES 仍是合法交易类型，只是不进主流展示清单；需要的话可手动添加 instId）。现货页仅用于看行情，SPOT 不会进 `scope.sectors`、不会进交易目标、不会产生信号/委托；保存接口仍会把写进交易范围的 SPOT 400 拒绝。
+- **每页两段**：`主流`（后端内置清单，逐个用官方 `market tickers` 核实存在）与 `★ 我的关注`（= `watch.symbols`；非 SPOT 归合约页、SPOT 归现货页）。主流行有「＋ 关注」、关注行有「移除」。
+- **涨跌百分比**：默认 **今日涨跌** `(last − sodUtc8) / sodUtc8 × 100`（`sodUtc8` = 北京时间今日 00:00 开盘价，与 **OKX App / 官网行情列表显示一致**）；可在设置页下拉切到 **24 小时涨跌** `(last − open24h) / open24h × 100`（滚动 24h，对应 OKX 字段 `open24h`）。两种口径同一天可以差好几个百分点甚至符号相反（例：全市场 24h 涨 5%、今日跌 1.5%），所以默认必须跟用户所见同口径；配置项是 `watch.changeBasis`（`today` / `24h`，非法值一律回落 `today`）。**红涨绿跌**（A 股配色）、保留 2 位；同时显示 24h 高/低。批量接口一次拿全市场（SPOT/SWAP/FUTURES），短 TTL 缓存（跟随 `watch.refreshMs`，默认 3 秒、下限 2 秒），前端按同一间隔自动刷新。基准缺失时显示 `—`，绝不显示错误的 0%。
+- 新增只读接口 `GET /api/market`（返回 `contract/spot` 各含 `mainstream/favorites` + `confirmed`），旧 `GET /api/quotes` 保留且同样补了 `changePct` 字段。`/api/symbols` 增加 `spotPresets` 一键候选。
+
+### 坐标图（点哪一行就看哪个标的）
+
+行情表下方跟着一张 K 线图，默认显示当前页**第一行**，点任意一行（主流、我的关注、交易目标都行）就切过去：
+
+- 手画蜡烛：`<svg>` 直接渲染，零依赖。红涨绿跌，影线=最高/最低、实心=开盘/收盘；最后一根若未收盘画成半透明。左侧价格轴 5 档，下方是起止时间与区间涨跌。
+- 周期四档：`15m / 1H / 4H / 1D`（对应官方 `market candles` 的 `--bar`；默认 1H）。切页签时保留已选标的；标的从当前页消失才回退到第一行。
+- 只读接口 `GET /api/chart?instId=&bar=`（120 根，官方返回最新在前这里翻成旧→新；缓存取 `max(8 秒, watch.refreshMs)`，前端按「刷新间隔 × 3，最少 8 秒」自动刷新，窗口尺寸变化时重绘）。`instId` 不合法或 `bar` 不在白名单一律 400。
+- 图表数据也走 `engine/okx.js` 的 `market.candles` 与 `engine/indicators.js` 的 `parseCandles`，和策略算指标用的是同一条链路 —— 图上看到的和策略判断用的是同一份 K 线。
+
+## 设置界面（内嵌 + 本地 Web UI，零第三方依赖）
+
+设置界面内嵌在 DSH 的插件设置分区里（iframe 载入本机 UI 服务），不弹独立窗口、不启动独立进程：
+- DSH 设置页「OKX自动交易」分区里直接展示本机 UI 服务（iframe 载入 `http://127.0.0.1:8765`）——配置、盯盘与 K 线图直接显示在 harness 里。界面宽度自适应 iframe，**没有横向滚动条**，直接贴合设置面板宽度（表格、风控栅格、币种勾选格在窄栏里自动折行/收窄）。
+- 网页方式保留（调试/远程看都方便）：
+```bash
+npm run ui        # 等价于 node ui/server.js
+# 打开 http://127.0.0.1:8765   （也可在 DSH 里 sidebar_open 该地址）
+```
+
+## 背景色（主题）
+
+配置页顶部「外观」卡可切 **跟随系统 / 亮色 / 暗色**，点一下立即生效并记住（存在 `ui_prefs.json`，与 `config.json` 完全分离，不参与引擎/风控/preflight）。「跟随系统」会跟随 Windows 的浅色/深色设置实时变化。
+
+`ui/server.js` 只监听 `127.0.0.1`，复用 `engine/` 与官方 CLI，四个页签：
+
+- **盯盘看板**：行情首页（合约/现货切换 + 主流行情 + 涨跌%，默认 **3 秒**自动刷新，可在配置页「刷新 ms」改，下限 2000ms）、坐标图、我的仓位（只显示程序自有仓）。盯盘循环在插件启动时自动开启，本页不再提供启停按钮。顶部状态条常驻显示 CLI / 鉴权 / 模式 / 可交易 / 盯盘 / 自动买卖六项。
+- **配置**：顶部「基本」卡压成**一行**（账户 UID / 「绑定并校验」/ `interval(默认 1000ms)` / `refresh(刷新间隔，默认 3000ms，下限 2000)` / `bar` 控件并排，窄屏 <1000px 才换行）；「运行模式」卡是 **模拟盘 / 实盘** 两个按钮（默认模拟盘，切实盘要二次确认，保存时一并写入 `mode` 与 `engine.dryRun`）。策略卡（8 选 1）+ 档位按钮（10 选 1）点选 → 「应用这套组合」自动填入风控边界，之后仍可微调；交易范围是**勾选式**（一格一标的，点一下即落盘，默认勾 `BTC-USDT-SWAP`/`ETH-USDT-SWAP`，其余手动勾或手动添加，下拉只有 SWAP/FUTURES；这张卡**不折叠**，常显）。风控固定 4 列多行，数字框限宽 150px、熔断下拉 240px，不会被拉成一条长条。账户只填 OKX 账户 UID，点「绑定并校验」由官方 CLI 读回真实 uid 比对（不一致拒绝、配置不改）。最底部的整份 `config.json` 原始 JSON 卡是**折叠**的（`<details>`，默认不展开）。保存写入工作区 `config.json`（已被 `.gitignore` 排除）。
+- **实盘**：检查清单（模式/标的/风控/可支配总额 全绿才可启动）+ **程序可支配总金额**（`engine.budgetUsd`，只用这么多保证金，填了才允许自动买卖）+ 自动买卖循环的开始/停止（启动需门禁全绿 + 二次确认）。
+- **事件流水**：`data/events.jsonl` 最近 120 条，行情/信号/拒单/委托/告警可回放。
+
+安全边界（写进服务端代码，不是口号）：
+
+1. `config.json` **永不保存** `api_key/secret_key/passphrase`——任何写进来的密钥字段被拒；凭据只在 `~/.okx/config.toml`。
+2. 所有写操作要求同源自定义头 `x-okx-ui: 1`；`OPTIONS` 预检只放行 `127.0.0.1|localhost` 来源（挡跨站调用）。
+3. 门禁仍由 `engine/config.js preflight` 全权把关，界面不绕过；启用 ≠ 启动循环 ≠ 下单。
+4. 从 CLI 回来的错误串统一 `redact()`（脱敏 UUID/32 位十六进制/OK-ACCESS 头）后才经界面回显，避免密钥泄漏。
+5. 启动自动买卖前会二次 `preflight` + 预算校验，任一不过直接拒绝且**不改动配置**；`trade-once` / 交易循环在门禁已开时额外要求显式 `confirm`。
+
+## 悬浮窗（浏览器内浮层，跨平台零依赖）
+
+从 1.0.0 起，悬浮窗是 **DSH 页面内的浮层**（`client.js` 注册到 `shell.overlay` 的 `okx-auto-trade-float`），不依赖 Python / tkinter / Windows。缺点是 DSH 最小化或关闭后不显示。
+
+- **开关**：设置界面 **配置 → 外观 → 悬浮窗** 点「开启 / 关闭」。服务端 `/api/float/start|stop` 只写 `data/float.on` 标记。
+- **两个板块（上下）**：上=实盘、下=模拟盘，各自是自己的台账数据，接口 `/api/positions/dual` 分别按 `data/run/live.json` 与 `data/run/demo.json` 读台账 + 各自只读快照；每条仓位带 `mode` 与 `source`（`program` / `manual`）。
+- **按运行状态显示**：只渲染 `loop === true` 的那一盘；某盘停了对应板块立刻消失；两盘都停显示「自动买卖未运行」。
+- **每行的颜色 = 方向**：纯多 `#f0a020`（橙）、纯空 `#4a9eff`（蓝）、无仓 `#e8eaf0`（白，开仓价与浮盈显示「—」）。同币种多空并存时，一行 = 一笔仓（按 `posSide` 展开）。
+- **板块头部的「总盈亏」只统计 `source === 'program'` 的仓**，人工手动仓不计入。
+- **操作**：按住标题栏拖动、双击贴回右上；按住行上下拖拽排序（存在浏览器 `localStorage`）；点 `×` 关闭。
+- **价格格式**：`pxFmt` 按量级固定位数（≥10 两位、≥0.01 四位、其余六位），与面板「我的仓位」一致。
+- **数据源**：`/api/state`、`/api/quotes`、`/api/positions`、`/api/positions/dual`，均复用服务端缓存。
+
+## 账户绑定（填 UID，不填 profile）
+
+用户只需要知道自己的 **OKX 账户 UID**（网页「账户总览」或 App「个人中心」可查），不需要理解 `~/.okx/config.toml` 里的 `[profiles.xxx]`。
+
+- 界面：配置页「账户 UID」填数字 → 点 **绑定并校验**。
+- 命令行：`node engine/cli.js bind --uid <UID>`（只读查看当前 key 属谁：`node engine/cli.js account`）。
+
+校验方式是**读回比对**，不是信任输入：插件调官方 `okx account config`，拿到这把 API Key 的真实 `uid`，与用户填的 UID 逐字比较。
+
+- 一致 → 写入 `account.uid` + `verifiedAt`，并回填 `mainUid / perm / label`，同时把 `account.permissions` 由手填说明改为**读回的真实权限摘要**（如「API Key 权限 read_only（只读）、trade（交易）；无提现/划转权限；IP 白名单：未设置；主账户」）。
+- 不一致 → 400 拒绝，返回这把 key 实际归属的 uid，**配置文件一字不改**。
+- 未校验（只填了 UID 没点绑定）→ `preflight` 加一条阻断「账户 UID 尚未校验」，`canTrade=false`。
+
+因此「填了 UID」和「绑定成功」是两件事：绑定成功以 `verifiedAt` 有值为准，门禁只认后者。
+
+## 私有鉴权失败的自动诊断与自动修复
+
+私有接口（需要签名：balance / positions / 下单）失败时，插件不再只回一句错误，而是**先分类、再给可执行动作，能安全的就当场自动修**。实现在 `engine/authfix.js`。
+
+十个分类（`classifyAuthError`）：`env_mismatch` / `passphrase_wrong` / `header_encoding` / `clock_skew` / `ip_not_whitelisted` / `key_invalid` / `permission_denied` / `cli_missing` / `network` / `unknown`，每个分类都带中文原因、建议、`actions`（`auto` / `manual` / `command`）。
+
+**能自动修的只有一种**：`50101 API Key 与环境不匹配`（`env_mismatch`）。判据是本地 `~/.okx/config.toml` 里 `[profiles.default]` 的 `demo` 标志——插件只读 `demo/site/default_profile` 三个安全键，**api_key / secret_key / passphrase 永不进入返回值**（有单测断言三条凭据不出现在输出里）。判定后只改 `config.mode` 一个字段，然后**真的重发一次** `account balance` 验证；`enabled` / `dryRun` 一律不动，所以不会因为「修好了鉴权」就变成会自动下单。
+
+其余九类只给建议、不改配置：口令错要去 OKX 换 Key、IP 没加白名单要去 OKX 后台加、时钟偏差要校系统时间、`ByteString ... 65535` 是全角字符进不了 HTTP 头。这些都不是插件能替用户决定的。
+
+三个入口：
+
+```bash
+node engine/cli.js auth                # 诊断，只读，绝不写盘
+node engine/cli.js auth --fix          # 诊断 + 允许写 mode 一个字段
+node engine/cli.js account             # 只看这把 key 属于谁（uid/权限/acctLv）
+```
+
+- 界面：1.2.0 起「链路体检」板块已移除；私有鉴权失败时顶部状态条的「鉴权」pill 显示失败，分类诊断与自动修正走 CLI `auth` / `auth --fix` 或接口 `POST /api/auth/diagnose|fix`。
+- 接口：`POST /api/auth/diagnose`（只读，绝不写盘）与 `POST /api/auth/fix`（写 mode 一个字段后立刻复诊），都需要 `x-okx-ui: 1`。
+- 循环/单轮：`engine/watch.js` 与 `engine/trader.js` 用 `noteAuthFailure()` 落 `auth_error` 事件，**同一分类 60 秒内只落一次**（同一进程内去重；常驻 `watch`/`trade` 循环因此不会每秒刷屏，单轮命令每次运行至多一条），也不阻塞盯盘。
+
+顺带修掉的一个真实问题：Windows PATH 里 `okx` 有三个同名产物（无扩展名 bash 脚本 / `okx.cmd` / `okx.ps1`），`cmd.exe` 会命中无扩展名那个，导致 **exit 0 但 stdout 全空**，旧代码误报「JSON 解析失败」。现在 `engine/okx.js` 的 `resolveCliCommand()` 按 `PATHEXT` 主动解析到 `okx.cmd`，并且在「退出码 0 但无输出」时单独报 `emptyOutput`，不再把真实原因藏起来。
+
+## 策略库与风险档位（8 策略 × 10 档位）
+
+配置页不再手填阈值 JSON：**点策略卡 → 点档位 → 「应用这套组合」**，风控边界自动填入，之后仍可逐项手动微调再保存。数据源只有一份 `engine/strategies.js`（界面、CLI、文档共用，不会漂移）。
+
+```bash
+node engine/cli.js matrix                      # 打印 8×10 完整参数表
+node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界面点选
+```
+
+### 八种策略：适用行情与信号逻辑
+
+判定一律用**已收盘 K 线**（避免盘中假突破），周期默认 `1H`，每次取 300 根。
+
+**1. 唐奇安通道突破（海龟）· `donchian-breakout` · 趋势突破**
+
+- 适用行情：单边趋势 / 趋势启动段。震荡里假突破多，靠止损压小亏损；走出大趋势靠少数大盈利覆盖小亏。
+- 信号：收盘价 > 之前 `entryN` 根的最高价（**不含当前这根**）→ 多；收盘价 < 之前 `entryN` 根的最低价 → 空。出场靠止损/止盈（见下面「持仓规则」）。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**2. EMA 趋势 + 回调入场 · `ema-trend-pullback` · 趋势跟随（回调）**
+
+- 适用行情：方向明确的趋势中段。不追突破，等回落到均线附近再顺势进场；震荡市没有趋势会自动不开仓。
+- 信号：`EMA(emaFast) > EMA(emaSlow)` 且 收盘价 > `EMA(emaSlow)` → 只做多，再要求 `RSI(rsiPeriod) ≤ pullbackRsi`（不追在冲高位置）；空头完全对称（`EMA(emaFast) < EMA(emaSlow)`、收盘价 < `EMA(emaSlow)`、`RSI ≥ 100 − pullbackRsi`）。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**3. MACD 动量 + ADX 过滤 · `macd-momentum` · 动量**
+
+- 适用行情：趋势加速段 / 动量延续。`ADX < adxMin` 视为震荡直接不开仓——这是它相对裸 MACD 交叉的核心改进。
+- 信号：`dif > dea` → 多头方向；要求 MACD 柱（`dif − dea`）绝对值大于上一根（动量在扩张而非衰竭）；且 `ADX(adxPeriod) ≥ adxMin` 才允许开仓。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**4. 布林带均值回归 · `bollinger-reversion` · 均值回归**
+
+- 适用行情：震荡区间。价格触下轨并回升做多、触上轨并回落做空；**ADX 高于上限说明已进趋势，直接不做逆势**（避免接刀）。
+- 信号：收盘价 ≤ 布林下轨（`bbPeriod`、`bbMult`）且 `RSI(rsiPeriod) ≤ rsiOversold` → 多；收盘价 ≥ 上轨且 `RSI ≥ 100 − rsiOversold` → 空；且 `ADX(adxPeriod) < adxMax` 才允许开仓。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**5. 双均线交叉 · `dual-ma-cross` · 趋势跟随（交叉）**
+
+- 适用行情：趋势启动的第一根。快线上穿慢线做多、下穿做空；用 `ADX ≥ adxMin` 压掉区间里的反复假交叉。
+- 信号：上一根 `EMA(fastN) ≤ EMA(slowN)` 且本根 `>` → 金叉做多；反向为死叉做空。交叉判定只看相邻两根，不追已经走完的行情。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**6. 量能突破 · `volume-breakout` · 突破（量能确认）**
+
+- 适用行情：放量突破。价格创新高但成交量没放大时假突破概率显著更高，所以**量能是硬条件，不是加分项**。
+- 信号：收盘价 > 前 `entryN` 根最高 **且** 成交量 > `volMult × 均量(volPeriod)` → 多；反向为做空；缩量突破一律不做。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**7. 肯特纳通道突破 · `keltner-breakout` · 波动率突破**
+
+- 适用行情：波动收缩后的扩张。通道宽随 ATR 自适应，比固定 N 根通道更早捕捉到启动。
+- 信号：收盘价 > 上轨 `EMA(kcPeriod) + kcMult × ATR(kcPeriod)` 且 `ADX ≥ adxMin` → 多；跌破下轨 → 空。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**8. 多因子趋势组合 · `multi-factor-trend` · 多因子组合**
+
+- 适用行情：趋势行情里做趋势延续。专为压掉「单指标滞后 / 假突破」带来的亏损而设计——把方向、动量、量能三个独立确认叠起来，**缺一不可，宁缺毋滥**。
+- 信号（四个条件同时成立才开仓）：
+  1. 方向：收盘价 > 前 `entryN` 根最高（多）/ < 前 `entryN` 根最低（空），即唐奇安通道突破方向；
+  2. 动量：MACD `dif/dea` 方向与开仓方向一致，**且** MACD 柱较上一根扩张（动能在放大，不在衰竭）；
+  3. 量能：成交量 > `volMult × 均量(volPeriod)`，缩量突破不做；
+  4. 过滤：`ADX(adxPeriod) ≥ adxMin`，行情不是纯震荡。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+### 十个档位（由激进到保守）
+
+| 档位 | id | 定位 |
+| --- | --- | --- |
+| 极激进 | `extreme` | 最高杠杆与仓位，回撤容忍度最大；只适合极小资金试错 |
+| 激进 | `aggressive` | 高杠杆高仓位，接受大回撤换高弹性 |
+| 进取 | `growth` | 偏进攻，仓位与杠杆仍高，但止损收紧 |
+| 积极 | `plus` | 进攻与防守之间，止损比进取更紧一档 |
+| 平衡 | `balanced` | **默认推荐**：风险与收益的中间值 |
+| 均衡 | `even` | 比平衡再收一档，回撤优先于收益 |
+| 稳健 | `steady` | 低杠杆，优先控制回撤，收益预期放低 |
+| 谨慎 | `cautious` | 很低杠杆，单笔风险压到 1% 以内 |
+| 保守 | `conservative` | 最低杠杆与仓位，只为验证策略是否成立 |
+| 极保守 | `ultra` | 极限保守：几乎只做观察仓，等于纸上验证 |
+
+### 8 策略 × 10 档位 完整参数对照表
+
+后半段对八种策略都一样（档位决定风控，不随策略变），前半段是各策略自己的参数。
+
+### 行情适配提示（`engine/regime.js`）
+
+策略卡上会打「适配 / 不适用 / 中性」徽标：按最近 K 线的 ADX 判断当下是**趋势市**（ADX≥25）、**震荡市**（ADX≤18）还是中性。趋势市里趋势类策略（唐奇安 / 均线回调 / MACD / 双均线 / 量能突破 / 肯特纳）标「适配」、均值回归（布林带）标「不适用」；震荡市正好反过来。**这只是提示，不干预下单**：即使选了「不适用」的策略，程序仍会照常出信号，只是提醒你当下行情信号质量可能较差。
+
+### 持仓规则（每轮下单前执行）
+
+1. **同向不加仓**：该标的已有程序自己开的同方向仓位 → 本轮跳过，不会每轮重复加仓。
+2. **反向先平**：出现反向信号时，先按 `--reduceOnly` 市价平掉程序自己的那笔反向仓，本轮不再开新仓；下一轮重新评估。
+3. **只碰自己的仓**：上面判断只认本地台账 `data/program_positions.json`（每笔带 `okxa…` 前缀 `clOrdId`）。用户手工开的仓不在台账里，**既不计入额度，也不会被平掉或改动**。
+4. **额度自动释放**：台账里有、交易所已没有的仓（手动平掉了）会在下一轮对账时剔除，预算额度立刻释放。
+5. **出场**：开仓时随单挂好止损（档位 `stopLossPct`，各档统一 3.2%）与止盈（`takeProfitPct`，各档统一 8.5%），任一触发即离场；另有部分止盈（浮盈达 `partialTakePct` 平掉 `partialTakeFrac`）。程序不做「反向突破平仓」。
+
+
+#### 唐奇安通道突破（海龟）（`donchian-breakout`）
+
+| 档位 | entryN | exitN | atrMult | atrPeriod | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 15 | 8 | 1.8 | 14 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 20 | 10 | 2 | 14 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 20 | 10 | 2 | 14 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 22 | 11 | 2.1 | 14 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 25 | 12 | 2.2 | 14 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 30 | 14 | 2.3 | 14 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 35 | 16 | 2.5 | 14 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 40 | 18 | 2.7 | 14 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 55 | 20 | 3 | 20 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 60 | 24 | 3.2 | 20 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+#### EMA 趋势 + 回调入场（`ema-trend-pullback`）
+
+| 档位 | emaFast | emaSlow | rsiPeriod | pullbackRsi | atrMult | atrPeriod | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 9 | 30 | 14 | 58 | 1.8 | 14 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 9 | 30 | 14 | 55 | 2 | 14 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 12 | 40 | 14 | 50 | 2 | 14 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 15 | 50 | 14 | 48 | 2.1 | 14 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 20 | 60 | 14 | 45 | 2.2 | 14 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 20 | 80 | 14 | 42 | 2.3 | 14 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 20 | 100 | 14 | 40 | 2.5 | 14 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 30 | 130 | 14 | 38 | 2.6 | 14 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 50 | 200 | 14 | 35 | 3 | 20 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 55 | 200 | 14 | 33 | 3.2 | 20 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+#### MACD 动量 + ADX 过滤（`macd-momentum`）
+
+| 档位 | macdFast | macdSlow | macdSignal | adxPeriod | adxMin | atrMult | atrPeriod | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 12 | 26 | 9 | 14 | 12 | 1.8 | 14 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 12 | 26 | 9 | 14 | 15 | 2 | 14 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 12 | 26 | 9 | 14 | 18 | 2 | 14 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 12 | 26 | 9 | 14 | 20 | 2.1 | 14 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 12 | 26 | 9 | 14 | 22 | 2.2 | 14 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 12 | 26 | 9 | 14 | 24 | 2.3 | 14 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 12 | 26 | 9 | 14 | 26 | 2.5 | 14 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 12 | 26 | 9 | 14 | 28 | 2.6 | 14 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 12 | 26 | 9 | 14 | 30 | 3 | 20 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 12 | 26 | 9 | 14 | 32 | 3.2 | 20 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+#### 布林带均值回归（`bollinger-reversion`）
+
+| 档位 | bbPeriod | bbMult | adxPeriod | adxMax | rsiPeriod | rsiOversold | atrMult | atrPeriod | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 20 | 1.8 | 14 | 30 | 14 | 35 | 1.8 | 14 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 20 | 2 | 14 | 28 | 14 | 33 | 2 | 14 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 20 | 2 | 14 | 26 | 14 | 32 | 2 | 14 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 20 | 2.1 | 14 | 25 | 14 | 31 | 2.1 | 14 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 20 | 2.2 | 14 | 24 | 14 | 30 | 2.2 | 14 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 22 | 2.2 | 14 | 23 | 14 | 29 | 2.3 | 14 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 24 | 2.3 | 14 | 22 | 14 | 28 | 2.5 | 14 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 26 | 2.4 | 14 | 21 | 14 | 27 | 2.6 | 14 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 28 | 2.5 | 14 | 20 | 14 | 26 | 3 | 20 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 30 | 2.6 | 14 | 18 | 14 | 25 | 3.2 | 20 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+#### 双均线交叉（`dual-ma-cross`）
+
+| 档位 | fastN | slowN | adxPeriod | adxMin | atrMult | atrPeriod | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 5 | 20 | 14 | 12 | 1.8 | 14 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 5 | 25 | 14 | 15 | 2 | 14 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 7 | 30 | 14 | 18 | 2 | 14 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 9 | 40 | 14 | 20 | 2.1 | 14 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 10 | 50 | 14 | 22 | 2.2 | 14 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 12 | 60 | 14 | 24 | 2.3 | 14 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 15 | 80 | 14 | 26 | 2.5 | 14 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 20 | 100 | 14 | 28 | 2.6 | 14 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 25 | 150 | 14 | 30 | 3 | 20 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 30 | 200 | 14 | 32 | 3.2 | 20 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+#### 量能突破（`volume-breakout`）
+
+| 档位 | entryN | volPeriod | volMult | atrMult | atrPeriod | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 10 | 20 | 1.2 | 1.8 | 14 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 15 | 20 | 1.3 | 2 | 14 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 20 | 20 | 1.4 | 2 | 14 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 20 | 24 | 1.5 | 2.1 | 14 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 24 | 24 | 1.6 | 2.2 | 14 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 28 | 26 | 1.7 | 2.3 | 14 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 32 | 28 | 1.8 | 2.5 | 14 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 36 | 30 | 1.9 | 2.6 | 14 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 45 | 30 | 2 | 3 | 20 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 50 | 30 | 2.2 | 3.2 | 20 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+#### 肯特纳通道突破（`keltner-breakout`）
+
+| 档位 | kcPeriod | kcMult | adxPeriod | adxMin | atrMult | atrPeriod | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 15 | 1.5 | 14 | 12 | 1.8 | 14 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 20 | 1.6 | 14 | 15 | 2 | 14 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 20 | 1.8 | 14 | 18 | 2 | 14 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 22 | 1.9 | 14 | 20 | 2.1 | 14 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 24 | 2 | 14 | 22 | 2.2 | 14 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 26 | 2.1 | 14 | 24 | 2.3 | 14 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 30 | 2.2 | 14 | 26 | 2.5 | 14 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 34 | 2.4 | 14 | 28 | 2.6 | 14 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 40 | 2.6 | 14 | 30 | 3 | 20 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 45 | 2.8 | 14 | 32 | 3.2 | 20 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+#### 多因子趋势组合（`multi-factor-trend`）
+
+> 三条件同时成立才开仓：唐奇安方向 + MACD 动量共振 + 放量，再加 `ADX ≥ adxMin`。MACD 固定 12/26/9。
+
+| 档位 | entryN | ADX≥ | 量×均量 | ATR× | 仓位% | 杠杆 | 止损% | 止盈% | 部分止盈% | 落袋比例 | 单笔风险% | 回撤上限% | 每分钟单数 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 极激进 | 10 | 22 | 1.1 | 1.8 | 50 | 25 | 3.2 | 8.5 | 7.4 | 0.25 | 4 | 35 | 8 |
+| 激进 | 10 | 23 | 1.2 | 2.0 | 40 | 20 | 3.2 | 8.5 | 7 | 0.3 | 3 | 30 | 6 |
+| 进取 | 10 | 24 | 1.3 | 2.0 | 30 | 18 | 3.2 | 8.5 | 6.5 | 0.35 | 2 | 25 | 5 |
+| 积极 | 10 | 25 | 1.4 | 2.1 | 25 | 16 | 3.2 | 8.5 | 6 | 0.4 | 1.8 | 22 | 5 |
+| 平衡 | 10 | 25 | 1.1 | 2.2 | 20 | 15 | 3.2 | 8.5 | 5.5 | 0.45 | 1.5 | 20 | 4 |
+| 均衡 | 12 | 26 | 1.2 | 2.3 | 16 | 14 | 3.2 | 8.5 | 5 | 0.5 | 1.2 | 16 | 4 |
+| 稳健 | 15 | 27 | 1.3 | 2.5 | 12 | 13 | 3.2 | 8.5 | 4.6 | 0.55 | 1 | 12 | 3 |
+| 谨慎 | 20 | 27 | 1.4 | 2.7 | 9 | 11 | 3.2 | 8.5 | 4.2 | 0.6 | 0.8 | 10 | 3 |
+| 保守 | 40 | 28 | 1.1 | 3.0 | 6 | 10 | 3.2 | 8.5 | 3.8 | 0.65 | 0.5 | 6 | 2 |
+| 极保守 | 40 | 30 | 1.2 | 3.2 | 4 | 8 | 3.2 | 8.5 | 3.4 | 0.7 | 0.3 | 5 | 1 |
+
+### 仓位怎么算（`engine/sizing.js`）
+
+单笔张数取**三重预算的最小值**，再按 `lotSz` 向下取整；不足 `minSz` 直接不下单并写明原因：
+
+1. 单笔风险：`权益 × riskPerTradePct ÷ 止损距离`
+2. 仓位杠杆：`权益 × positionPct × leverage`
+3. 硬上限：`maxOrderSize`（单笔）与 `maxTotalPosition − 当前敞口`（总仓位）
+
+`maxOrderSize / maxTotalPosition` 默认留空 → 由 `positionPct × leverage` 派生（总仓位上限 = 单笔上限 × 3），运行时按**真实 `totalEq`** 计算，不写死金额。
+
+### 策略与风控的安全边界
+
+- 未选策略或档位（仍是 `[待补充]`）→ `tradeOnce` 直接落 `no_strategy` 事件、**零信号零下单**，不猜默认策略。
+- 风控 10 项（`positionPct/leverage/stopLossPct/takeProfitPct/partialTakePct/partialTakeFrac/riskPerTradePct/maxDrawdownPct/maxOrdersPerMinute/circuitBreaker`）任一 `[待补充]` → fail-closed 拒单；`circuitBreaker` 必须为 `true` 才允许真实下单。
+- 档位只影响**参数**，不影响交易范围：策略信号仍必须在 `SWAP/FUTURES/SPOT` 白名单内（`risk.js` + `trader.js` 双重拦截）；`OPTION` 只读。
+- 点选/应用 ≠ 启用：仍需「实盘」页清单全绿 + 填好该盘预算，并在「运行模式」勾选对应盘才真正启动。
+- **程序可支配总金额（`engine.budgetUsd`）**：按**保证金占用**计，自动程序累计占用不能超过这个数；没填 → 自动买卖一律不下单（fail-closed）。它只约束程序自己的仓位：用户手工开的仓既不计入额度，也不会被程序平掉或改动。程序自有委托都带 `okxa…` 前缀的 `clOrdId`，仓位归属记在 `data/program_positions.json` 台账里，与用户持仓分开对账。
+
+## OKX API 对接方式（全部由官方 CLI 负责）
+
+统一走 OKX V5：REST `https://www.okx.com`；四头鉴权 `OK-ACCESS-KEY` / `OK-ACCESS-SIGN`（Base64(HMAC-SHA256(secret, timestamp+method+requestPath+body))）/ `OK-ACCESS-TIMESTAMP` / `OK-ACCESS-PASSPHRASE`；模拟盘加 `x-simulated-trading: 1`（CLI 用 `--demo`）。本插件通过 `okx` CLI 子命令调用：
+
+```
+okx market ticker|candles|indicator|filter|funding-rate|open-interest ...
+okx account balance|positions|max-size ...
+okx spot place|cancel|get|orders|fills ...
+okx swap place|cancel|close|leverage ...        (--posSide --tdMode)
+okx futures place|cancel|get ...
+okx bot grid create|stop / dca create|stop / recurring create ...
+```
+
+CLI 全局参数：`--profile <name>`、`--demo`、`--json`；退出码 0 成功 / 1 失败；批量只要一笔 `sCode != "0"` 即 exit 1。命令参考：agent-trade-kit `docs/cli-reference.md`（子命令用**空格**，不要写成连字符）。
+
+## 自动买卖流程
+
+`信号 → 风控前置(engine/risk.js) → 门禁(preflight) → 组单(engine/okx.js 按 instType 路由 swap/futures/spot) → 官方 CLI 下单 → 按 ordId 查单/对账 → 事件落库`。
+
+信号来自 `engine/strategy.js`：按所选策略在已收盘 K 线上算指标（`engine/math.js` 本地计算，含唐奇安/EMA/RSI/MACD/ADX/ATR），命中即产出带 `slTriggerPx/tpTriggerPx` 的信号；张数由 `engine/sizing.js` 按档位与真实权益换算。旧的手填阈值规则（`strategy.rules`）保留字段但不再参与判定。
+
+状态机意图：下单意图 → 已发 → 查单跟踪；撤改单、滑点上限、失败重试次数属 `[待补充:策略规则]` / `[待补充:风控边界]`。每笔 `signal / no_strategy / scope_rejected / risk_rejected / order_intent / order_placed / order_error / order_tracked` 都落 `engine.logPath` 用于对账回放。
+
+## 盯盘
+
+准实时实现：官方 CLI 是请求/响应式，本引擎用「定时轮询 + 事件落库」；若需原生 WebSocket 推送（`/ws/v5/public` 与 `/ws/v5/private`、心跳/重连/订阅恢复/REST 补洞），见 `[待补充:运行环境]` 的扩展点。告警通道取值 `[待补充:告警通道]`，未确认时默认只走 console，绝不擅自外发；选用 Webhook 才读 `watch.webhookUrl`。看板/面板渲染属 `[待补充:插件目标平台]`。
+
+## 开发步骤（落地顺序）
+
+1. 先对齐全部 `[待补充]` 项，产出「板块↔品种」清单与策略/风控参数表；不齐不写交易代码。
+2. 装官方 MCP/CLI + okx config init，验证 `node engine/cli.js doctor` 只读行情通。
+3. 模拟盘（`--demo`）验证 profile、限频、查撤单闭环。
+4. 接盯盘数据层与告警（watch-once → watch）。
+5. 接策略 + 风控前置，模拟盘零仓位跑信号（trade-once 看 `order_intent`）。
+6. 灰度：单品种 → 单板块 → 多板块逐级放开；放开范围只取 `[待补充:「所有的板块」的具体范围]`，不自动扩到未确认板块。
+7. 转实盘需显式开关 + 二次确认，默认停在模拟盘。
+
+> 字段与限频以当前官方 V5 文档为准；命令以 [agent-trade-kit](https://github.com/okx/agent-trade-kit) / [agent-skills](https://github.com/okx/agent-skills) 当前 README 为准，版本变更需回归。

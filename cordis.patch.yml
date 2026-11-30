@@ -1,0 +1,16 @@
+# OKX自动交易 —— 插件装配补丁
+#
+# 只插入本插件自己的 Host 半侧（index.js）。
+# 交易能力走官方 CLI（@okx_ai/okx-trade-cli），不依赖任何 MCP server，
+# 所以这个 patch 在干净机器上也能直接装。
+#
+# 若你另外想接官方 OKX MCP server（@okx_ai/okx-trade-mcp），那是独立的
+# MCP 连接，请用 DSH 的 MCP 设置页单独添加，不要塞进本包 ——
+# 它需要 @deepseek-ai/dsh-mcp-client，而该包并非每台客户端都装了，
+# 写在这里会让安装结果多出一条解析失败的告警。
+#
+# 交易范围（「所有的板块」）不在此处定义，见 config.json 的 scope.sectors：
+# 该集合为空 => 零订阅、零下单。这里只开放工具通道，不擅自缩小或扩展范围。
+- insert:
+    - id: okx-auto-trade
+      name: '@local/okx-auto-trade'
