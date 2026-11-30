@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "title": {
+    "en": "OKX Auto Trade Plugins",
+    "zh": "OKX自动交易 插件源"
+  },
+  "description": {
+    "en": "DSH bundles for OKX auto-trading and market watch, built on the official OKX agent-trade-kit CLI.",
+    "zh": "基于 OKX 官方 agent-trade-kit CLI 的 DeepSeek Harness 插件：按板块自动买卖与盯盘。"
+  },
+  "metadata": {
+    "categories": {
+      "trading": {
+        "title": { "en": "Trading", "zh": "交易" }
+      },
+      "market-data": {
+        "title": { "en": "Market data", "zh": "行情" }
+      }
+    },
+    "labels": {
+      "okx": { "title": { "en": "OKX", "zh": "OKX" } },
+      "auto-trading": { "title": { "en": "Automated trading", "zh": "自动交易" } },
+      "risk-control": { "title": { "en": "Risk control", "zh": "风控" } },
+      "market-watch": { "title": { "en": "Market watch", "zh": "盯盘" } },
+      "experimental": { "title": { "en": "Experimental", "zh": "实验性" } }
+    },
+    "sortKeys": {
+      "github_stars": {
+        "title": { "en": "GitHub stars", "zh": "GitHub 星标" },
+        "order": "desc"
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "@local/okx-auto-trade",
+      "title": { "en": "OKX Auto Trade", "zh": "OKX自动交易" },
+      "description": {
+        "en": "Auto buy/sell across configured sectors plus a resident market-watch loop, on top of the official OKX CLI. Includes 8 strategies x 10 risk tiers, fail-closed risk gates, a margin budget hard cap, an embedded local UI, and a read-only overlay.",
+        "zh": "按已确认板块自动买卖 + 常驻盯盘：信号→风控前置→门禁→组单→下单→对账。含 8 策略 × 10 档位、fail-closed 风控闸、保证金预算硬上限、内嵌本地界面与只读悬浮窗。交易范围仅 SWAP/FUTURES/SPOT（现货只做多），OPTION 只读。"
+      },
+      "icon": "icons/okx-auto-trade.svg",
+      "author": "dwlheht",
+      "homepage": "https://github.com/dwlheht/okx-auto-trade#readme",
+      "repository": {
+        "url": "https://github.com/dwlheht/okx-auto-trade"
+      },
+      "metadata": {
+        "category": "trading",
+        "labels": ["okx", "auto-trading", "risk-control", "market-watch", "experimental"],
+        "sortKeys": {
+          "github_stars": 0
+        }
+      },
+      "versions": [
+        {
+          "version": "2.2.4",
+          "publishTimestamp": 1796016000,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade",
+            "commit": "c64ae86411e1df6bd8d5f389dd818beb52640f97"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        }
+      ]
+    }
+  ]
+}
