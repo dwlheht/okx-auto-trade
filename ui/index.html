@@ -157,8 +157,11 @@ td .favbtn{padding:2px 8px;font-size:12px}
 /* UID 输入框 + 绑定按钮：绑成一个不可拆分的组，按钮永远紧跟输入框，
    不参与外层 flex-wrap 拆分（窄屏/侧边栏里也不会掉到下一行） */
 .uid-bind-group{display:inline-flex;gap:8px;align-items:flex-end;flex:0 0 auto;min-width:0}
-.uid-bind-group .w-uid{width:120px}
+.uid-bind-group .w-uid{width:200px}
 .uid-bind-group .w-btn{flex:0 0 auto}
+.uid-bind-group .w-btn .btn{min-width:88px}
+/* 参数字段（间隔/刷新/K线）单独第二排 */
+.params-row{margin-top:10px}
 .basic-row .w-int{width:104px}
 .basic-row .w-int2{width:104px}
 .basic-row .w-bar{width:72px}
@@ -346,6 +349,8 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
         <div class="bf w-btn"><label>&nbsp;</label>
           <button class="btn" onclick="bindAccount()" style="white-space:nowrap">绑定</button></div>
       </div>
+    </div>
+    <div class="basic-row params-row">
       <div class="bf w-int"><label>间隔 ms <span class="mini">≥1000</span></label>
         <input id="f_interval" type="number" min="1000" step="500" value="1000"></div>
       <div class="bf w-int2"><label>刷新 ms <span class="mini">≥2000</span></label>
