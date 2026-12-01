@@ -209,6 +209,12 @@ function checkPartialTakes(config, pf, rows, rec) {
 // 单轮扫描。返回本轮摘要（供 loop / CLI status 使用）。
 export function tradeOnce(config, { limiter } = {}) {
   const pf = preflight(config);
+  // 运行期安全内核（2026-12-01 系统性防御）：读熔断标记 + 历史安全状态。
+  // 必须在函数最开头初始化 —— 一致性校验（下方）就会用到 sf（TDZ 教训）。
+  const sf = safetyConfigOf(config);
+  const safetyTrip = sf.enabled ? readTripMarker(config) : null;
+  let safetyState = sf.enabled ? readSafetyState(config) : null;
+  const criticals = []; // 本轮累计的严重异常（资金/台账红线）
   // 扫描目标 = 已确认交易标的 ∪ 盯盘里的 SWAP/FUTURES（用户已确认盯盘合约也能交易）
   const targets = pf.tradeTargets;
   const summary = {
@@ -224,6 +230,13 @@ export function tradeOnce(config, { limiter } = {}) {
     tier: config.strategy?.tier ?? null,
   };
   emit(config, 'trade_tick', { scanned: targets.length, canTrade: pf.canTrade });
+  // 已熔断 → 本轮零下单（fail-closed）。熔断标记需人工解除，不因重启/时间自动恢复。
+  if (safetyTrip) {
+    summary.safetyTripped = true;
+    summary.safetyTripReason = safetyTrip.reason;
+    emit(config, 'safety_trip_active', { reason: safetyTrip.reason, kind: safetyTrip.kind, ts: safetyTrip.ts });
+    return summary;
+  }
 
   // 无交易目标：零信号、零下单
   if (targets.length === 0) return summary;
@@ -402,20 +415,6 @@ export function tradeOnce(config, { limiter } = {}) {
   const og = orderGuardOf(config);
   const cooldownState = readCooldowns(config);
   let cooldownDirty = false;
-
-  // 运行期安全内核（2026-12-01 系统性防御）：读熔断标记 + 历史安全状态。
-  const sf = safetyConfigOf(config);
-  const safetyTrip = sf.enabled ? readTripMarker(config) : null;
-  let safetyState = sf.enabled ? readSafetyState(config) : null;
-  const criticals = []; // 本轮累计的严重异常（资金/台账红线）
-
-  // 已熔断 → 本轮零下单（fail-closed）。熔断标记需人工解除，不因重启/时间自动恢复。
-  if (safetyTrip) {
-    summary.safetyTripped = true;
-    summary.safetyTripReason = safetyTrip.reason;
-    emit(config, 'safety_trip_active', { reason: safetyTrip.reason, kind: safetyTrip.kind, ts: safetyTrip.ts });
-    return summary;
-  }
 
   // 本轮内滚动累加，避免同一轮多标的并发加仓突破预算/总上限
   let ownMargin = rec.margin;
