@@ -213,6 +213,18 @@ export function defaultConfig() {
       // 持多时出现做空信号会先平掉多仓（避免两边同时吃手续费、风险敞口翻倍）。
       // 打开后两个方向各自独立开仓，同向仍然只持一笔（不会每轮重复加仓）。
       allowHedge: false,
+      // 防重复下单三道防线（2026-12-01 重复开仓事故后新增，默认全开）：
+      //   cooldownMs       同币同向开仓冷却（毫秒），3 分钟内不再对同币开新仓；
+      //   checkOpenOrders  下单前紧邻查同币未完成挂单，有则跳过；
+      //   checkRecentFills 下单前查同币最近程序开仓成交，有则跳过；
+      //   checkAvailableBalance 本单保证金不得超过账户实际可用 USDT（与预算闸取更严）。
+      // 全部 fail-closed：查不到/算不出 → 拒单，绝不放行。
+      orderGuard: {
+        cooldownMs: 180000,
+        checkOpenOrders: true,
+        checkRecentFills: true,
+        checkAvailableBalance: true,
+      },
       logPath: './data/events.jsonl',
       cliCommand: 'okx',   // 官方 CLI 可执行名；Windows 可改为 okx.cmd
       timeoutMs: 20000,

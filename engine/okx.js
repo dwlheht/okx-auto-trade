@@ -304,7 +304,12 @@ export const trade = {
     okx(c, [tradeModule(instType), 'cancel', instId, '--ordId', ordId])),
   get: guardTrade((c, instType, instId, ordId) =>
     okx(c, [tradeModule(instType), 'get', '--instId', instId, '--ordId', ordId])),
-  orders: guardTrade((c, instType) => okx(c, [tradeModule(instType), 'orders'])),
+  // orders 列未成交委托；传 instId 时只查该币（下单前紧邻查同币挂单，防重复）。
+  orders: guardTrade((c, instType, instId) => {
+    const a = [tradeModule(instType), 'orders'];
+    if (instId) a.push('--instId', instId);
+    return okx(c, a);
+  }),
   fills: guardTrade((c, instType, instId) => {
     const mod = tradeModule(instType);
     const a = [mod, 'fills', '--instId', instId];

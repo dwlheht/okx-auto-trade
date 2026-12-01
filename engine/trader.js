@@ -21,6 +21,17 @@ import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
 import { contractSpec } from './strategy.js';
 import { aiGateSync } from './ai.js';
+import {
+  orderGuardOf, readCooldowns, writeCooldowns, checkCooldown, markCooldown,
+  checkRecentActivity, checkAvailableBalance, usdtAvailableFromBalance,
+} from './order-guard.js';
+
+// 把 CLI orders 返回（可能是 [..] / {data:[..]} / [{data:[..]}]）拍平成行数组。
+function flattenOrders(data) {
+  let rows = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
+  if (rows.length && Array.isArray(rows[0]?.data)) rows = rows[0].data;
+  return rows;
+}
 
 // 取交易所真实持仓行（含用户手工仓）。只用来对账，不直接当程序敞口。
 function positionsOf(config) {
@@ -349,6 +360,13 @@ export function tradeOnce(config, { limiter } = {}) {
 
   const rate = limiter || makeRateLimiter(Number(config.risk?.maxOrdersPerMinute) || 5);
 
+  // 防重复下单三道防线（2026-12-01 事故后新增）：
+  //   ① 同币开仓冷却（持久状态，重启后仍生效）；② 下单前紧邻查挂单+成交；③ 账户实际可用余额。
+  // 冷却状态按 profile 隔离落盘；每轮读入、下单成功后写回。
+  const og = orderGuardOf(config);
+  const cooldownState = readCooldowns(config);
+  let cooldownDirty = false;
+
   // 本轮内滚动累加，避免同一轮多标的并发加仓突破预算/总上限
   let ownMargin = rec.margin;
   let ownNotional = rec.notional;
@@ -506,6 +524,59 @@ export function tradeOnce(config, { limiter } = {}) {
       continue;
     }
 
+    // 3.45) 防重复下单三道防线（用户 2026-12-01 要求）。放在 AI 门之后、杠杆设置之前：
+    //       被拒不产生任何交易所副作用（不查杠杆、不下单）。三道全过才放行。
+    // ① 同币开仓冷却：N 分钟内同币同向不再开新仓（持久状态）。
+    if (og.cooldownMs > 0) {
+      const cd = checkCooldown(cooldownState, s.instId, s.posSide, og.cooldownMs, Date.now());
+      if (cd.blocked) {
+        summary.rejected++;
+        summary.cooldownBlocked = (summary.cooldownBlocked || 0) + 1;
+        emit(config, 'order_guard_cooldown', { instId: s.instId, posSide: s.posSide, reason: cd.reason, waitMs: cd.waitMs });
+        continue;
+      }
+    }
+
+    // ② 下单前紧邻查询同币未完成挂单 + 最近程序开仓成交。
+    //    接口取不到时对应项传 undefined（视为"未提供"跳过该项，但①和③仍守着）；
+    //    返回了异常结构（非数组）由 checkRecentActivity fail-closed 拒单。
+    if (og.checkOpenOrders || og.checkRecentFills) {
+      let openOrders;
+      if (og.checkOpenOrders) {
+        const ordRes = trade.orders(config, s.instType, s.instId);
+        openOrders = ordRes.ok ? flattenOrders(ordRes.data) : undefined;
+      }
+      let recentFills;
+      if (og.checkRecentFills) {
+        recentFills = Array.isArray(fillsMap?.[String(s.instId).toUpperCase()])
+          ? fillsMap[String(s.instId).toUpperCase()]
+          : undefined;
+      }
+      const ra = checkRecentActivity({
+        openOrders, recentFills, instId: s.instId, posSide: s.posSide,
+        recentOpenWindowMs: og.cooldownMs || DEFAULT_COOLDOWN_MS,
+      });
+      if (ra.blocked) {
+        summary.rejected++;
+        summary.activityBlocked = (summary.activityBlocked || 0) + 1;
+        emit(config, 'order_guard_activity', { instId: s.instId, posSide: s.posSide, reason: ra.reason });
+        continue;
+      }
+    }
+
+    // ③ 账户实际可用 USDT：本单保证金同时不得超过预算余额（已由预算闸保证）与账户可用。
+    //    复用 eq.raw（equityOf 已查过 balance），取不到 availBal 则 fail-closed 拒单。
+    if (og.checkAvailableBalance) {
+      const avail = usdtAvailableFromBalance(eq.ok ? { ok: true, data: [eq.raw] } : null);
+      const ab = checkAvailableBalance({ availableUsd: avail, needMargin: s.margin });
+      if (!ab.pass) {
+        summary.rejected++;
+        summary.balanceBlocked = (summary.balanceBlocked || 0) + 1;
+        emit(config, 'order_guard_balance', { instId: s.instId, needMargin: s.margin, availableUsd: avail, reason: ab.reason });
+        continue;
+      }
+    }
+
     // 3.5) 先按策略档位设置交易所杠杆，再下单。
     //   place 命令不支持 --lever，不设就用账户默认值（cross=100/isolated=15），
     //   与策略显示/算张数用的杠杆不一致。杠杆取信号里的 s.leverage（由当前档位决定，
@@ -548,6 +619,13 @@ export function tradeOnce(config, { limiter } = {}) {
       ordId: ord?.ordId || ord?.clOrdId || null, clOrdId,
     });
 
+    // 下单成功后登记同币冷却时间戳（本轮内内存、轮末统一落盘），
+    // 防止同一根 K 线内/接下来 N 分钟再次对同币开新仓。
+    if (og.cooldownMs > 0) {
+      markCooldown(cooldownState, s.instId, s.posSide, Date.now());
+      cooldownDirty = true;
+    }
+
     // 5) 记账：这笔单占用的额度从此刻起只属于程序
     const recSz = Math.abs(Number(s.sz) || 0);
     const recMargin = Math.abs(Number(s.margin) || 0);
@@ -579,6 +657,11 @@ export function tradeOnce(config, { limiter } = {}) {
   if (ledgerDirty) {
     const w = writeLedger(config, rec.kept);
     if (!w.ok) emit(config, 'ledger_write_error', { error: w.error });
+  }
+  // 冷却状态落盘（轮末统一写一次，避免每单一次 IO；原子替换）。
+  if (cooldownDirty) {
+    const cw = writeCooldowns(config, cooldownState);
+    if (!cw.ok) emit(config, 'cooldown_write_error', { error: cw.error });
   }
 
   summary.programOwnMarginAfter = ownMargin;

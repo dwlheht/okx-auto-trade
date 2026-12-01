@@ -82,6 +82,12 @@
     "budgetUsd": "[待补充:程序可支配总金额（USDT）]",
     "programLedger": "./data/program_positions.json",
     "maxOrdersPerMinute": 5,
+    "orderGuard": {
+      "cooldownMs": 180000,
+      "checkOpenOrders": true,
+      "checkRecentFills": true,
+      "checkAvailableBalance": true
+    },
     "logPath": "./data/events.jsonl",
     "cliCommand": "okx",
     "timeoutMs": 20000
