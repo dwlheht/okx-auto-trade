@@ -510,6 +510,28 @@ function quoteRow(i, config, idx) {
 }
 function rowsOf(list, config, idx) { return list.map((i) => quoteRow(i, config, idx)); }
 
+// 手动添加标的用的实时候选：从当前环境（由 config.mode 决定实盘/模拟盘）拉取真实存在的
+// 标的列表，避免用户手输已到期/不存在的合约（如 placeholder 里写死的旧到期日）导致
+// assertInstrumentExists 拒绝、误以为"添加不生效"。5 分钟缓存，避免频繁 CLI 调用。
+const _instrumentCache = new Map(); // key = `${mode}:${instType}` → { ts, rows }
+function availableInstruments(config, instType) {
+  const key = `${config.mode === 'live' ? 'live' : 'demo'}:${instType}`;
+  const now = Date.now();
+  const hit = _instrumentCache.get(key);
+  if (hit && now - hit.ts < 5 * 60 * 1000) return hit.rows;
+  let rows = [];
+  try {
+    const r = market.instruments(config, instType);
+    const data = Array.isArray(r?.data) ? r.data : [];
+    const flat = data.length && data[0]?.data ? data[0].data : data;
+    rows = flat
+      .filter((x) => x && x.instId && String(x.state || '').toLowerCase() === 'live')
+      .map((x) => ({ instId: x.instId, instType, ctType: x.ctType || '', ctValCcy: x.ctValCcy || '', state: x.state }));
+  } catch { /* 查询失败返回空，前端保留手输入口 */ }
+  _instrumentCache.set(key, { ts: now, rows });
+  return rows;
+}
+
 // 首页行情：合约 / 现货 两页，每页「主流」+「我的关注」，全部只读、带涨跌%。
 function marketHome(config) {
   const idx = tickerIndex(config);
@@ -1830,6 +1852,14 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/profiles') return send(res, 200, { ok: true, profiles: profilesView() });
       if (p === '/api/quotes') return send(res, 200, quotes());
       if (p === '/api/market') return send(res, 200, marketHome(readConfig()));
+      if (p === '/api/available-instruments') {
+        const instType = String(q.get('instType') || 'FUTURES').toUpperCase();
+        if (!WATCHABLE_INST_TYPES.includes(instType)) {
+          return send(res, 400, { ok: false, error: `不支持的类型 ${instType}` });
+        }
+        const cfg = readConfig();
+        return send(res, 200, { ok: true, mode: cfg.mode, instType, rows: availableInstruments(cfg, instType) });
+      }
       if (p === '/api/chart') {
         const instId = String(q.get('instId') || '').trim().toUpperCase();
         const bar = String(q.get('bar') || '1H').trim();

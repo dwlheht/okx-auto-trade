@@ -354,10 +354,11 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <h2>关注的交易货币 <span class="hint" id="focusScopeHint">勾选即关注 · 合约纳入自动买卖 · 现货/期权只读</span></h2>
     <div class="sg compact" id="focusGrid"></div>
     <div class="add-row">
-      <div class="add-id"><label>手动添加标的 instId</label>
-        <input id="f_focusId" placeholder="SOL-USDT-SWAP / BTC-USD-261127" autocomplete="off" spellcheck="false"></div>
+      <div class="add-id"><label>手动添加标的 instId（点输入框看当前环境实时候选）</label>
+        <input id="f_focusId" list="f_focusCandidates" placeholder="点此选择或输入完整 instId" autocomplete="off" spellcheck="false" onfocus="loadFocusCandidates()">
+        <datalist id="f_focusCandidates"></datalist></div>
       <div class="add-type"><label>类型</label>
-        <select id="f_focusType">
+        <select id="f_focusType" onchange="loadFocusCandidates()">
           <option value="SWAP">SWAP 永续</option>
           <option value="FUTURES">FUTURES 交割</option>
           <option value="SPOT">SPOT 现货</option>
@@ -366,6 +367,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       <div class="add-btn"><button class="btn" onclick="addFocusManual()">+ 添加</button></div>
     </div>
     <div class="msg" id="focusMsg"></div>
+    <div class="note" id="focusCandidateHint" style="margin-top:4px">候选按当前运行模式实时拉取（实盘/模拟盘标的不同）；交割期货格式为 BTC-USD-到期日，请从候选中选，勿手输已到期合约。</div>
     <div class="note" style="margin-top:8px" id="focusNote">勾选即关注；SWAP/FUTURES 同时纳入自动买卖；现货/期权只读；都空 = 零下单。</div>
   </div>
 
@@ -954,6 +956,35 @@ async function toggleFocus(instId, instType, on){
   }catch(e){
     msg.className='msg show err'; msg.textContent='操作失败: '+e.message;
   }
+}
+
+// 加载当前环境（实盘/模拟盘）真实存在的标的作为候选项，避免手输到期/不存在的合约。
+// 结果按类型缓存，切换类型或点输入框时刷新。
+const FOCUS_CAND_CACHE = {};
+async function loadFocusCandidates(){
+  try{
+    const typeEl = document.getElementById('f_focusType');
+    const dl = document.getElementById('f_focusCandidates');
+    const hint = document.getElementById('focusCandidateHint');
+    if(!typeEl || !dl) return;
+    const type = typeEl.value;
+    if(FOCUS_CAND_CACHE[type]){ fillDatalist(dl, FOCUS_CAND_CACHE[type], hint, type); return; }
+    if(hint) hint.textContent = `正在拉取当前环境 ${type} 实时候选…`;
+    const r = await get('/api/available-instruments?instType='+encodeURIComponent(type));
+    const rows = Array.isArray(r?.rows) ? r.rows : [];
+    const ids = rows.map(x=>x.instId);
+    FOCUS_CAND_CACHE[type] = ids;
+    fillDatalist(dl, ids, hint, type);
+  }catch(e){
+    const hint = document.getElementById('focusCandidateHint');
+    if(hint) hint.textContent = '候选加载失败，仍可手动输入完整 instId（请确认当前环境支持）。';
+  }
+}
+function fillDatalist(dl, ids, hint, type){
+  dl.innerHTML = ids.map(id=>`<option value="${esc(id)}"></option>`).join('');
+  if(hint) hint.textContent = ids.length
+    ? `当前环境 ${type} 有 ${ids.length} 个可选标的（点输入框下拉查看，或继续手输）。`
+    : `当前环境未拉取到 ${type} 候选（可能网络故障），仍可手动输入完整 instId。`;
 }
 
 // 手动添加（不在候选清单里的）
