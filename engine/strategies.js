@@ -272,9 +272,9 @@ const RISK_PRESETS = {
   //   越激进 → 仓位/杠杆/单笔风险越大、部分止盈越晚且落袋越少（让利润跑）；
   //   越保守 → 仓位/杠杆/单笔风险越小、部分止盈越早且落袋越多（先换现金）。
   // partialTakePct 必须小于 takeProfitPct，否则永远等不到触发；_test_strategy 有断言。
-  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 3.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
-  balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.5, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 5.5, partialTakeFrac: 0.45 },
-  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
+  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 9.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
+  balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 5.5, partialTakeFrac: 0.45 },
+  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 3.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
 };
 
 // 历史说明（1.8.1 起的旧设计，已被上面的统一 SL/TP 取代，保留注释便于追溯）：

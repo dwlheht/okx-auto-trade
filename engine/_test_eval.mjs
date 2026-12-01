@@ -355,6 +355,9 @@ t('K 线不足 60 根 → skip', () => {
 t('小权益买不起最小张数 → skip 并给原因（不下单）', () => {
   const c = mkConfig('donchian-breakout');
   // 真实情形：账户 4.45 USDT，BTC-USDT-SWAP 每张 = 65000 × 0.01 = 650 USDT
+  // 显式压低单笔风险预算：本测试验证的是"风险预算买不起最小张数就 skip"这条边界，
+  // 不能依赖档位默认 riskPerTradePct（会随档位调整变化，导致测试意图漂移）。
+  c.risk.riskPerTradePct = 0.1;
   const cs = [];
   for (let i = 0; i < 120; i++) cs.push(65000 + Math.sin(i / 3) * 300);
   cs[cs.length - 1] = 68000;
