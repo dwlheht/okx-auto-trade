@@ -1193,18 +1193,18 @@ async function loadAccountStatus(){
     const a = await api('/api/account');
     const live = a.live||{};
     if(a.verified && a.bound){
+      // 只给成功/失败提示，不再铺开 UID、权限、校验时间等详细说明。
       info.className='note ok';
-      info.innerHTML = `已绑定账户 <b class="mono">${esc(a.claimedUid)}</b>`
-        + ` · 权限 ${esc(a.permissions||'—')}`
-        + `<br>校验时间 ${esc(a.verifiedAt)}`;
-    } else if(live.ok && live.uid){
-      info.className='note';
-      info.innerHTML = `当前这把 API Key 属于账户 <b class="mono">${esc(live.uid)}</b>`
-        + `（${esc(live.mainUid===live.uid?'主账户':'子账户')}）· 权限 ${esc(live.permissions||live.perm||'—')}`
-        + `<br>${a.claimedUid ? '配置里的 UID 未校验通过。' : '填上面的 UID 再点「绑定并校验」。'}`;
+      info.textContent = '✓ 绑定校验成功';
+    } else if(live.ok && live.uid && a.claimedUid){
+      info.className='note bad';
+      info.textContent = '✗ 绑定校验失败：UID 与当前 API Key 不匹配';
     } else if(live.ok === false && live.error){
       info.className='note bad';
-      info.textContent = '读不到账户信息：'+live.error;
+      info.textContent = '✗ 绑定校验失败：读不到账户信息（'+live.error+'）';
+    } else {
+      info.className='note';
+      info.textContent = '未绑定（填上面的 UID 再点「绑定并校验」）';
     }
   }catch(e){ /* 静默 */ }
 }
