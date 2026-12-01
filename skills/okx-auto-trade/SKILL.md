@@ -4,7 +4,7 @@ description: "Use when the user asks to build, configure, run, or debug OKX auto
 license: MIT
 metadata:
   author: local
-  version: "2.8.8"
+  version: "2.8.9"
   agent:
     requires:
       bins: ["okx"]
