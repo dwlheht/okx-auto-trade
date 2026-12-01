@@ -106,7 +106,14 @@ window.__ModuleLoader__.load({
     // ---------------- 浏览器内行情浮层 ----------------
     const FLOAT_REFRESH_MS = 1000;   // 浮层行情轮询间隔：价格走 OKX WebSocket 实时推送（亚秒级写快照），前端 1s 拉取即可让数字 <3s 同步显示
     const ORDER_KEY = 'okx-float-order-v1'; // 拖拽排序的本地持久化（纯前端，不写配置）
+    const BOARDS_KEY = 'okx-float-boards-v1'; // 各盘板块「显示/隐藏」偏好（纯 UI，不碰交易循环/配置）
 
+    function loadBoards() {
+      try {
+        const a = JSON.parse(localStorage.getItem(BOARDS_KEY) || '{}');
+        return { live: a.live !== false, demo: a.demo !== false };
+      } catch (_) { return { live: true, demo: true }; }
+    }
     function loadOrder() {
       try { const a = JSON.parse(localStorage.getItem(ORDER_KEY) || '[]'); return Array.isArray(a) ? a : []; }
       catch (_) { return []; }
@@ -125,7 +132,11 @@ window.__ModuleLoader__.load({
       const [uplSum, setUplSum] = React.useState({ total: 0, has: false }); // 全部持仓的未实现总盈亏（右上角关闭钮左侧显示）
       const drag = React.useRef(null);        // 标题栏拖动
       const [dualPos, setDualPos] = React.useState({ live: [], demo: [] }); // 双盘持仓：live=实盘, demo=模拟盘
-      const [dualRun, setDualRun] = React.useState({ live: true, demo: true }); // 双盘循环是否在跑：决定浮层显不显示该盘
+      // 各盘板块「显示/隐藏」偏好（纯 UI：只决定浮层里显不显示该盘行情，不碰交易循环）。
+      const [showBoard, setShowBoard] = React.useState(loadBoards);
+      // 本次会话内手动点了「隐藏浮层」：只影响显示，不写后端 float.on。
+      // 轮询据此不再把浮层拉回来；刷新页面后标记消失，浮层照常出现。
+      const hiddenByMe = React.useRef(false);
       const orderRef = React.useRef(loadOrder()); // 行显示顺序（instId[]）
       const rowDrag = React.useRef(null);     // 行排序拖动源索引
 
@@ -178,7 +189,6 @@ window.__ModuleLoader__.load({
           if (!r.ok) return;
           const { live: livePos, demo: demoPos } = await r.json();
           setDualPos({ live: livePos.positions || [], demo: demoPos.positions || [] });
-          setDualRun({ live: livePos.loop !== false, demo: demoPos.loop !== false });
         } catch (e) { /* 静默忽略，不打扰主流程 */ }
       }, []);
 
@@ -195,12 +205,13 @@ window.__ModuleLoader__.load({
               fetch(UI_URL + '/api/positions').then((r) => (r.ok ? r.json() : null)),
               fetch(UI_URL + '/api/positions/dual').then((r) => (r.ok ? r.json() : null)),
             ]);
-            const enabled = !!(s && s.float && s.float.running);
+            // hiddenByMe：本次会话手动隐藏后不再被轮询拉回（但不动后端 float.on，
+            // 也不碰任何交易设置）。刷新页面即失效，浮层照常出现。
+            const enabled = !!(s && s.float && s.float.running) && !hiddenByMe.current;
             setOn(enabled);
             if (enabled) {
               applyQuotes(q, pf);
               setDualPos(dp ? { live: dp.live.positions || [], demo: dp.demo.positions || [] } : { live: [], demo: [] });
-              setDualRun(dp ? { live: dp.live.loop !== false, demo: dp.demo.loop !== false } : { live: true, demo: true });
             }
           } catch (e) { /* 面板未启动时不打扰 */ }
           if (alive) timer = setTimeout(tick, FLOAT_REFRESH_MS);
@@ -215,6 +226,7 @@ window.__ModuleLoader__.load({
         const onMsg = (ev) => {
           if (ev.origin !== location.origin || !ev.data || ev.data.type !== 'okx-float-now') return;
           const enabled = !!ev.data.on;
+          hiddenByMe.current = false;   // 设置页的开关是显式意图，覆盖本次的手动隐藏
           setOn(enabled);
           if (enabled) refreshRows(); else setRows([]);
           // 把下一次轮询稍微推迟，避免刚操作完又立刻拉一遍
@@ -434,15 +446,11 @@ window.__ModuleLoader__.load({
                   : h('span', { style: { opacity: .5 } }, '—')),
               isFirst
                 ? h('button', {
-                    style: btnStyle, title: '关闭浮层',
-                    onClick: async () => {
-                      try {
-                        await fetch(UI_URL + '/api/float/stop', {
-                          method: 'POST',
-                          headers: { 'x-okx-ui': '1', 'content-type': 'application/json' },
-                          body: '{}',
-                        });
-                      } catch (_) {}
+                    style: btnStyle, title: zh ? '隐藏浮层（不影响后台自动交易）' : 'Hide overlay (background trading keeps running)',
+                    onClick: () => {
+                      // 只隐藏显示：不碰任何交易循环/配置。后端 float.on 标记保留，
+                      // 下次刷新/重进页面浮层照常出现；后台自动买卖完全不受影响。
+                      hiddenByMe.current = true;
                       setOn(false);
                     },
                   }, '×')
@@ -460,19 +468,57 @@ window.__ModuleLoader__.load({
         );
       };
 
-      // 只渲染「循环正在跑」的盘：取消勾选后该盘自动消失（用户要求）。
       const BOARD_META = {
         live: { label: zh ? '实盘' : 'Live', accent: '#f6465d', bg: 'rgba(246,70,93,.18)' },
         demo: { label: zh ? '模拟盘' : 'Demo', accent: '#4a9eff', bg: 'rgba(74,158,255,.18)' },
       };
-      const shown = ['live', 'demo'].filter((k) => dualRun[k]);
-      if (shown.length === 0) {
-        return h('div', { 'data-okx-float': '1', style: boxStyle },
-          h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
-            zh ? '自动买卖未运行' : 'No loop running'));
-      }
+      // 纯显示开关：只切换该盘板块在浮层里显不显示，完全不碰后台交易循环/配置。
+      // 偏好存 localStorage（下次刷新仍保持），刷新/重启都不影响真实交易。
+      const toggleBoard = (pid) => {
+        setShowBoard((s) => {
+          const next = { ...s, [pid]: !s[pid] };
+          try { localStorage.setItem(BOARDS_KEY, JSON.stringify(next)); } catch (_) {}
+          return next;
+        });
+      };
+      // 控制栏常驻：每个盘一个「显示/隐藏」按钮，只控制板块显隐，不动交易。
+      const ctrlBtn = (pid) => {
+        const meta = BOARD_META[pid];
+        const visible = !!showBoard[pid];
+        return h('button', {
+          key: pid,
+          title: `${meta.label} · ${visible ? (zh ? '点击隐藏该盘行情（不影响交易）' : 'click to hide (trading unaffected)') : (zh ? '点击显示该盘行情' : 'click to show')}`,
+          onClick: () => toggleBoard(pid),
+          style: {
+            display: 'inline-flex', alignItems: 'center', gap: 4,
+            padding: '3px 8px', borderRadius: 5, cursor: 'pointer',
+            font: '11px/1.4 ' + FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
+            background: visible ? meta.bg : 'transparent',
+            border: '1px solid ' + (visible ? meta.accent : '#2b323d'),
+            color: meta.accent,
+          },
+        },
+          h('span', { style: { fontSize: 10 } }, visible ? '◉' : '○'),
+          meta.label,
+          h('span', { style: { opacity: .7 } }, visible ? (zh ? '显示' : 'show') : (zh ? '隐藏' : 'hide')),
+        );
+      };
+      const controlBar = h('div', {
+        style: { ...boardStyle, padding: '6px 8px', marginBottom: 8,
+          display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between' },
+      },
+        h('span', { style: { fontSize: 11, opacity: .75, whiteSpace: 'nowrap' } },
+          zh ? '显示行情' : 'Show boards'),
+        h('span', { style: { display: 'flex', gap: 6 } }, ['live', 'demo'].map(ctrlBtn)),
+      );
+      // 按显示偏好渲染板块（纯 UI），与后台交易是否运行无关。
+      const shown = ['live', 'demo'].filter((k) => showBoard[k]);
       return h('div', { 'data-okx-float': '1', style: boxStyle },
-        shown.map((k, i) => board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0)),
+        controlBar,
+        shown.length === 0
+          ? h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
+              zh ? '两个板块都已隐藏（交易不受影响）' : 'Both boards hidden (trading unaffected)')
+          : shown.map((k, i) => board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0)),
       );
     }
 
