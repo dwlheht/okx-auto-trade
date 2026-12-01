@@ -138,7 +138,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade",
-            "commit": "6f30d715572bcd0d458cb65b6b75320743113841"
+            "commit": "9f370136b0729efa6a04dda33341e5664f2c45ff"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
@@ -150,7 +150,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade",
-            "commit": "6f30d715572bcd0d458cb65b6b75320743113841"
+            "commit": "a750794d4876402f9675d34705cecf21a9723c4a"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
