@@ -1,6 +1,6 @@
 {
   "name": "@local/okx-auto-trade",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "private": true,
   "type": "module",
   "description": "OKX auto-trading & market-watch plugin for DeepSeek Harness, built on the official @okx_ai MCP server / CLI / agent skills.",

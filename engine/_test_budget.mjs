@@ -352,6 +352,50 @@ console.log('[7d] 手动开仓不得被算进程序敞口（2026-11-30 ETH 1.84 
   ok('空单手动开仓同样不计入', Math.abs(sn.net - 2.6) < 1e-9, String(sn.net));
 }
 
+console.log('[7e] 成交窗口挤出老仓开仓 → fail-closed 保留台账（2026-12-01 重复开仓事故回归）');
+{
+  // 真实事故：ETH 0.3 / BTC 0.08 开于 11-30 23:00/23:15，3 小时后 fills 滚动窗口
+  // 把开仓成交挤出。netOwnFromFills 看不到程序开仓 → opened=0、net=0 → 旧 reconcile
+  // 判定「已平」drop 台账 → decide 看不到仓 → 12-01 02:30/02:43 又各开一笔 → 持仓翻倍。
+  const now = Date.parse('2026-12-01T02:20:23.878Z');
+  const oldEntry = {
+    instId: 'ETH-USDT-SWAP', instType: 'SWAP', posSide: 'long', sz: 0.3,
+    margin: 3.6, notional: 49.8, tdMode: 'isolated',
+    ordId: '4146562901514022913', clOrdId: 'okxamx3vf81x000',
+    ts: '2026-11-30T23:00:04.465Z',   // 3 小时前，早已过 180s 宽限期
+  };
+  // 交易所仍持有该方向（叠加了手工仓，总持仓 2.14），但 fills 里看不到这笔程序开仓
+  const posRows = [
+    { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '2.14', notionalUsd: '355', margin: '20' },
+  ];
+  const fillsNoOpen = [
+    { clOrdId: '', side: 'buy', fillSz: '1.84', posSide: 'long', fillTime: String(now - 3600000) }, // 手工仓
+    { clOrdId: '4147126498271756288', side: 'sell', fillSz: '0.1', posSide: 'long', fillTime: String(now - 60000) },
+  ];
+  const n = netOwnFromFills(fillsNoOpen, 'long', Date.parse(oldEntry.ts));
+  ok('开仓成交被挤出 → net=0 且 opened=0（数据不足，不是已平）', n.net === 0 && n.opened === 0,
+    JSON.stringify(n));
+
+  const r = reconcile([oldEntry], posRows, { 'ETH-USDT-SWAP': fillsNoOpen }, [], { now });
+  ok('数据不足且交易所仍有仓 → fail-closed 保留台账（不 drop）',
+    r.kept.length === 1 && r.dropped.length === 0, JSON.stringify({ kept: r.kept.length, dropped: r.dropped.length }));
+  ok('保留时按台账数值计入额度', Math.abs(r.notional - 49.8) < 1e-6, JSON.stringify(r.notional));
+
+  // 对照：确确实实平了（看到程序开仓 + 等量平仓）→ 仍要 drop，不能永远留着
+  const closedFills = [
+    { clOrdId: 'okxamx3vf81x000', side: 'buy', fillSz: '0.3', posSide: 'long', fillTime: String(Date.parse(oldEntry.ts) + 500) },
+    { clOrdId: '4147126498271756288', side: 'sell', fillSz: '0.3', posSide: 'long', fillTime: String(now - 60000) },
+  ];
+  const rc = reconcile([oldEntry], posRows, { 'ETH-USDT-SWAP': closedFills }, [], { now });
+  ok('看到开仓+等量平仓 → 照常 drop（不误留已平仓）', rc.kept.length === 0 && rc.dropped.length === 1,
+    JSON.stringify({ kept: rc.kept.length, dropped: rc.dropped.length }));
+
+  // 交易所该方向已无持仓 → 即使数据不足也 drop（仓没了，留着也没意义）
+  const rn = reconcile([oldEntry], [], { 'ETH-USDT-SWAP': fillsNoOpen }, [], { now });
+  ok('交易所无持仓 → 照常 drop', rn.kept.length === 0 && rn.dropped.length === 1,
+    JSON.stringify({ kept: rn.kept.length, dropped: rn.dropped.length }));
+}
+
 console.log('[8] 台账不会被写进仓库默认位置（本测试用临时目录）');
 {
   ok('临时目录里的台账存在', existsSync(join(TMP, 'p.json')));

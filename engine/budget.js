@@ -247,6 +247,21 @@ export function reconcile(entries, positionRows, fillsByInst, spotRows, opts = {
             kept.push({ ...e });
             continue;
           }
+          // 2026-12-01 重复开仓事故：fills 是滚动窗口，老仓的开仓成交会被挤出。
+          // 此时 netOwnFromFills 因为「看不到程序开仓」算成 net=0，但交易所该方向仍有持仓。
+          // 这就是「数据不足」，不是「确实平了」——必须 fail-closed 保留台账，
+          // 绝不能 drop（AGENTS.md 3.1：宁可当仓还在，不可当没仓继续开）。
+          //
+          // 区分「确实平了」vs「数据不足」的依据：
+          //   - 确实平了：own.opened > 0 且 own.closed >= own.opened（看到了开仓、也看到了等量平仓）；
+          //   - 数据不足：own.opened === 0（压根没看到程序开仓成交）——被窗口挤出/接口缺历史。
+          // 只有前者才允许 drop；后者只要交易所仍有持仓就保留。
+          if (own.opened === 0 && hit.sz > 0) {
+            margin += Number(e.margin) || 0;
+            notional += Number(e.notional) || 0;
+            kept.push({ ...e });
+            continue;
+          }
           dropped.push(e);
           continue;
         }

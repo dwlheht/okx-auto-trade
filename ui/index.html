@@ -1340,17 +1340,12 @@ function paintEngineToggles(){
   set('f_dryRun', cur && cur.dryRun === true);
   set('f_allowHedge', cur && cur.allowHedge === true);
 }
-// 「关注的交易货币」标题里标明当前编辑的是哪一盘：两盘各存一份，
-// 切换生效盘后这份会跟着换，不标注容易误以为「设定被改了」。
+// 「关注的交易货币」标题提示保持静态（见 HTML 里的默认文案）。
+// 按用户要求去掉动态提示；此函数保留为空操作，避免动到调用点与勾选框渲染。
 function paintFocusScope(){
   const el = document.getElementById('focusScopeHint');
   if(!el) return;
-  const items = (PROFILES && PROFILES.items) || [];
-  if(!items.length){ el.textContent = '勾选即关注 · 合约纳入自动买卖 · 现货/期权只读'; return; }
-  const active = PROFILES.active;
-  const name = (id)=> id === 'live' ? '实盘' : '模拟盘';
-  const meta = items.map(it => `${name(it.id)} ${Number(it.scopeCount || 0)} 个`).join(' / ');
-  el.innerHTML = `当前编辑：<b>${esc(name(active))}</b> · ${esc(meta)} · 两盘各存一份，切模式后这份会跟着换`;
+  el.textContent = '勾选即关注 · 合约纳入自动买卖 · 现货/期权只读';
 }
 // 两份配置的对比摘要 + 两个盘各自的运行状态。
 function paintProfileInfo(){

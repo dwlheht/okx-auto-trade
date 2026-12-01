@@ -305,8 +305,15 @@ export const trade = {
   get: guardTrade((c, instType, instId, ordId) =>
     okx(c, [tradeModule(instType), 'get', '--instId', instId, '--ordId', ordId])),
   orders: guardTrade((c, instType) => okx(c, [tradeModule(instType), 'orders'])),
-  fills: guardTrade((c, instType, instId) =>
-    okx(c, [tradeModule(instType), 'fills', '--instId', instId])),
+  fills: guardTrade((c, instType, instId) => {
+    const mod = tradeModule(instType);
+    const a = [mod, 'fills', '--instId', instId];
+    // 2026-12-01 重复开仓事故：官方 fills 默认只返回最近若干条成交，老仓的开仓成交
+    // 会被滚动窗口挤出 → reconcile 用净额判存活时误算成「已平」→ 台账被清 → 重复开仓。
+    // swap/futures 支持 --archive 拉长历史，spot 不支持（现货 fills 无此参数）。
+    if (mod !== 'spot') a.push('--archive');
+    return okx(c, a);
+  }),
 
   // 设置杠杆：官方下单命令 place 不支持 --lever，必须在下单前用本命令单独设置，
   // 否则成交会用账户默认杠杆（如 cross=100 / isolated=15），与策略档位的杠杆不一致。
