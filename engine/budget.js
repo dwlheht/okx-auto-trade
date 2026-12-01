@@ -337,3 +337,29 @@ export function programExposureFromFills(fillsByInst, opts = {}) {
   }
   return out;
 }
+
+// 显示层判存活：程序台账里的一笔仓位，是否应该在「我的仓位」显示。
+// 与 reconcile 同口径 fail-closed：只有「确实看到程序开仓+等量平仓，且交易所已无持仓」
+// 才隐藏；数据不足（成交窗口挤出/认领仓时间口径对不上）时，交易所实仓还在就保留显示。
+// 2026-12-01 事故后认领仓：entry.ts 是认领时间，真实开仓时间在 originalTs，
+// 用错时间会把原始开仓成交过滤掉 → net=0 → 误判已平仓隐藏真实仓位。
+export function programPositionVisible(entry, fills, exchangeHasPos) {
+  const e = entry || {};
+  const hasExchange = exchangeHasPos === true;
+  // 认领仓以交易所实仓为最高权威：还在就显示，不看成交算法。
+  if (e.claimed && hasExchange) return true;
+  if (Array.isArray(fills)) {
+    const openTs = Date.parse(e.originalTs || e.ts) || 0;
+    const own = netOwnFromFills(fills, e.posSide, openTs);
+    // 确实平了：看到程序开仓 + 等量平仓，且交易所也没仓了 → 隐藏。
+    if (own.opened > 0 && own.closed >= own.opened && !hasExchange) return false;
+    // 净额明确 > 0 → 显示。
+    if (own.net > 0) return true;
+    // net=0 但 opened===0（数据不足）且交易所仍有仓 → fail-closed 显示。
+    if (own.opened === 0 && hasExchange) return true;
+  }
+  // 无成交数据：交易所还有仓就显示；否则只有认领仓/数据不足时保留。
+  if (hasExchange) return true;
+  if (!Array.isArray(fills) && e.claimed) return true;
+  return false;
+}

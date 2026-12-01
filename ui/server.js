@@ -39,7 +39,7 @@ import {
 } from '../engine/authfix.js';
 import { VERSION } from '../engine/version.js';
 import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
-import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills } from '../engine/budget.js';
+import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible } from '../engine/budget.js';
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
@@ -633,14 +633,14 @@ function programPositions(config, snap) {
   for (const e of entries) {
     const instId = String(e.instId).toUpperCase();
     const posSide = String(e.posSide || '');
-    // 程序单成交净额：<= 0 说明这笔程序仓已被平掉（无论实盘还有没有用户的人工仓）
+    // 程序单成交净额判存活（fail-closed，与 engine/budget.js reconcile 同口径）。
+    // 认领仓的 ts 是认领时间、真实开仓在 originalTs，成交窗口也可能挤出老成交 ——
+    // 这些「数据不足」场景交易所实仓还在就必须显示，不能误判已平仓隐藏真实仓位。
     const fills = fillsMap[instId];
-    if (Array.isArray(fills)) {
-      const own = netOwnFromFills(fills, posSide, Date.parse(e.ts) || 0);
-      if (!(own.net > 0)) continue;   // 程序仓已不存在 → 不显示
-    }
     const key = `${instId}|${posSide}`;
     const cands = liveRows.filter((r) => `${r.instId}|${r.posSide}` === key);
+    const exchangeHasPos = cands.some((r) => Math.abs(Number(r.pos) || 0) > 0);
+    if (!programPositionVisible(e, fills, exchangeHasPos)) continue;
     let best = null;
     let bestDiff = Infinity;
     for (const r of cands) {
