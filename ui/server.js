@@ -510,12 +510,13 @@ function quoteRow(i, config, idx) {
 }
 function rowsOf(list, config, idx) { return list.map((i) => quoteRow(i, config, idx)); }
 
-// 手动添加标的用的实时候选：从当前环境（由 config.mode 决定实盘/模拟盘）拉取真实存在的
-// 标的列表，避免用户手输已到期/不存在的合约（如 placeholder 里写死的旧到期日）导致
-// assertInstrumentExists 拒绝、误以为"添加不生效"。5 分钟缓存，避免频繁 CLI 调用。
-const _instrumentCache = new Map(); // key = `${mode}:${instType}` → { ts, rows }
+// 手动添加标的用的实时候选：走 OKX 公开行情（market.instruments 公开通道），
+// 列出真实存在、state=live 的合约，避免用户手输已到期/不存在的合约（如 placeholder
+// 里写死的旧到期日）。公开行情与 live/demo 环境无关，四处候选统一；能否在沙盒下单
+// 由加入交易范围时的 assertInstrumentExists（环境版）另行拦截。5 分钟缓存。
+const _instrumentCache = new Map(); // key = instType → { ts, rows }（公开行情，与环境无关）
 function availableInstruments(config, instType) {
-  const key = `${config.mode === 'live' ? 'live' : 'demo'}:${instType}`;
+  const key = instType;
   const now = Date.now();
   const hit = _instrumentCache.get(key);
   if (hit && now - hit.ts < 5 * 60 * 1000) return hit.rows;
@@ -1116,16 +1117,23 @@ function symbolCatalog() {
 //   - instruments 查询失败（网络故障/限频/CLI 异常）→ 放行，不在添加环节阻断（fail-open），
 //     避免临时网络问题误伤正常添加；运行时另有降级处理。
 //   - 查询成功但列表里找不到 instId → 拒绝，明确告诉用户当前环境不支持。
-function assertInstrumentExists(config, instId, instType) {
+function assertInstrumentExists(config, instId, instType, { envOnly = true } = {}) {
   let r;
-  try { r = market.instruments(config, instType); }
+  // envOnly=false（盯盘关注）：只看行情，用公开通道校验"合约在 OKX 真实存在"即可，
+  //   沙盒不支持的合约（如 OKB-USDT-SWAP）也能加关注、照常看公开行情价。
+  // envOnly=true（交易范围，默认）：会下单，必须用环境版 instruments 校验
+  //   "当前环境能否下单该合约"，沙盒不支持的在加入交易范围前拦截，避免下必失败的单。
+  try { r = envOnly ? market.instrumentsEnv(config, instType) : market.instruments(config, instType); }
   catch { return; } // 异常也放行，交由运行时降级
   if (!r || !r.ok) return; // 网络/CLI 故障：不阻断添加
   const rows = Array.isArray(r.data) ? r.data : [];
   const flat = rows.length && rows[0]?.data ? rows[0].data : rows;
   if (!flat.some((x) => x && String(x.instId).toUpperCase() === instId)) {
     const env = config.mode === 'live' ? '实盘' : '模拟盘';
-    throw new Error(`当前${env}没有 ${instId}（${instType}）。请先确认该标的是否在${env}支持，再添加；或切换运行模式后重试。`);
+    if (envOnly) {
+      throw new Error(`当前${env}没有 ${instId}（${instType}）。请先确认该标的是否在${env}支持，再添加；或切换运行模式后重试。`);
+    }
+    throw new Error(`OKX 不存在 ${instId}（${instType}），无法添加关注。`);
   }
 }
 
@@ -1138,7 +1146,8 @@ function setWatchItem(body) {
     throw new Error(`盯盘类型仅允许 ${WATCHABLE_INST_TYPES.join('/')}`);
   }
   const c = structuredClone(readConfig());
-  if (on) assertInstrumentExists(c, instId, instType); // 只在校验开启时查（取消不查）
+  // 盯盘关注只看行情：用公开通道校验合约真实存在，沙盒不支持的合约也能关注看价。
+  if (on) assertInstrumentExists(c, instId, instType, { envOnly: false }); // 只在校验开启时查（取消不查）
 
   let list = watchSymbols(c).filter((s) => s.instId !== instId);
   if (on) {

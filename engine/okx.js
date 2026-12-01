@@ -114,11 +114,18 @@ function runCli(cmd, full, opts) {
 }
 
 // 调一次 okx CLI，返回结构化结果。不抛异常，统一 { ok, data, error, argv }。
-export function okx(config, argv, { timeoutMs } = {}) {
-  const cfgCmd = config.engine?.cliCommand || 'okx';
+//
+// publicData=true：命令是 OKX 公开行情 API（不需要 API Key），只拼 --json，
+//   不拼 --demo/--profile。原因：demo 沙盒（x-simulated-trading:1）会过滤掉
+//   它不提供的合约（如 OKB-USDT-SWAP），导致同一合约「实盘/公开行情有价、
+//   沙盒无行情」，看盘页/悬浮窗/实盘交易/虚拟盘交易四处数据不一致。
+//   统一走公开通道后，四处行情数据源完全一致（都是 OKX 公开行情）。
+//   账户/持仓/下单等私有命令仍走默认通道，保留 live/demo 环境隔离（安全边界）。
+export function okx(config, argv, { timeoutMs, publicData = false } = {}) {
+  const cfgCmd = config?.engine?.cliCommand || 'okx';
   const resolved = resolveCliCommandEx(cfgCmd);
   const cmd = resolved.path;
-  const full = [...argv, ...globalArgs(config)];
+  const full = [...argv, ...(publicData ? ['--json'] : globalArgs(config))];
   const argvStr = [cmd, ...full].join(' ');
   // CLI 本身不存在：直接给 cli_missing 类的错误，不要去 spawn 拿一段乱码 stderr
   if (!resolved.found) {
@@ -181,19 +188,27 @@ export function okx(config, argv, { timeoutMs } = {}) {
 }
 
 // ---- 只读行情（无需 API Key）----------------------------------------------
+// 统一公开行情通道：全部走 publicData（不带 --demo/--profile），
+// 确保看盘页、悬浮窗、实盘交易、虚拟盘交易四处使用同一套 OKX 公开行情数据。
+const PUB = { publicData: true };
 export const market = {
-  ticker: (c, instId) => okx(c, ['market', 'ticker', instId]),
-  tickers: (c, instType) => okx(c, ['market', 'tickers', instType]),
-  orderbook: (c, instId, sz = 5) => okx(c, ['market', 'orderbook', instId, '--sz', String(sz)]),
+  ticker: (c, instId) => okx(c, ['market', 'ticker', instId], PUB),
+  tickers: (c, instType) => okx(c, ['market', 'tickers', instType], PUB),
+  orderbook: (c, instId, sz = 5) => okx(c, ['market', 'orderbook', instId, '--sz', String(sz)], PUB),
   candles: (c, instId, bar, limit = 10) =>
-    okx(c, ['market', 'candles', instId, '--bar', bar, '--limit', String(limit)]),
-  instruments: (c, instType) => okx(c, ['market', 'instruments', '--instType', instType]),
+    okx(c, ['market', 'candles', instId, '--bar', bar, '--limit', String(limit)], PUB),
+  // instruments 默认走公开通道（看盘候选/合约规格用，四处一致）。
+  instruments: (c, instType) => okx(c, ['market', 'instruments', '--instType', instType], PUB),
+  // 下单能力校验专用：保留 live/demo 环境版，判断"当前环境能否下单某合约"。
+  // 沙盒不提供的合约（如 OKB-USDT-SWAP）公开行情能看价，但沙盒不能下单，
+  // 加入交易范围时必须用这个环境版拦截，避免下了必失败的单。
+  instrumentsEnv: (c, instType) => okx(c, ['market', 'instruments', '--instType', instType]),
   indicator: (c, name, instId, bar) =>
-    okx(c, ['market', 'indicator', name, instId, ...(bar ? ['--bar', bar] : [])]),
-  indicatorList: (c) => okx(c, ['market', 'indicator', 'list']),
-  filter: (c, instType, extra = []) => okx(c, ['market', 'filter', '--instType', instType, ...extra]),
-  fundingRate: (c, instId) => okx(c, ['market', 'funding-rate', instId]),
-  openInterest: (c, instType) => okx(c, ['market', 'open-interest', '--instType', instType]),
+    okx(c, ['market', 'indicator', name, instId, ...(bar ? ['--bar', bar] : [])], PUB),
+  indicatorList: (c) => okx(c, ['market', 'indicator', 'list'], PUB),
+  filter: (c, instType, extra = []) => okx(c, ['market', 'filter', '--instType', instType, ...extra], PUB),
+  fundingRate: (c, instId) => okx(c, ['market', 'funding-rate', instId], PUB),
+  openInterest: (c, instType) => okx(c, ['market', 'open-interest', '--instType', instType], PUB),
 };
 
 // ---- 账户 / 交易 ------------------------------------------------------------
