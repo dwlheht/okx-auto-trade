@@ -1,8 +1,15 @@
 // engine/_test_eval.mjs —— 用合成 K 线验证三种策略「确实会开火」（离线，不连网）
 import assert from 'node:assert/strict';
-import { evaluateWithCandles } from './strategy.js';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { evaluateWithCandles, resetSignalState, reconcileSignalState } from './strategy.js';
 import { defaultConfig } from './config.js';
 import { riskPreset } from './strategies.js';
+import { strategyFit, regimeOf } from './regime.js';
+import {
+  shareRole, readSharedDecisions, writeSharedDecisions, forcedDecisionOf,
+} from './adaptive-share.js';
 
 let pass = 0, fail = 0;
 const t = (name, fn) => {
@@ -90,12 +97,12 @@ t('未收盘的那根不参与判断（防盘中假突破）', () => {
     candlesFrom(cs, { lastConfirmed: false }), { spec: SPEC, equity: EQUITY });
   assert.equal(r.signal, undefined, '未收盘 K 线不应触发');
 });
-t('保守档 55 根通道：同样的突破在通道过宽时不开火', () => {
-  const c = mkConfig('donchian-breakout', 'conservative');
+t('稳健档 35 根通道：同样的突破在通道过宽时不开火', () => {
+  const c = mkConfig('donchian-breakout', 'steady');
   const r = evaluateWithCandles(c, { instId: 'TEST-USDT-SWAP', instType: 'SWAP' },
     candlesFrom(breakoutUp()), { spec: SPEC, equity: EQUITY });
-  // 55 根通道下，130 仍高于此前最高（约 100.5），所以依然突破 —— 断言它仍开火
-  assert.ok(r.signal, '保守档也应对明显突破开火');
+  // 35 根通道下，130 仍高于此前最高（约 100.5），所以依然突破 —— 断言它仍开火
+  assert.ok(r.signal, '稳健档也应对明显突破开火');
 });
 
 console.log('\n[S2] EMA 趋势 + 回调');
@@ -278,7 +285,7 @@ t('未收盘的突破 K 线不参与判断', () => {
 
 console.log('\n[S7] 肯特纳通道突破');
 t('波动扩张向上 → buy（三档都能开火）', () => {
-  for (const tier of ['extreme', 'balanced', 'conservative']) {
+  for (const tier of ['aggressive', 'balanced', 'steady']) {
     const c = mkConfig('keltner-breakout', tier);
     const cs = [];
     for (let i = 0; i < 160; i++) cs.push(100 + Math.sin(i / 3) * 0.5);
@@ -363,6 +370,150 @@ t('止盈不可用时不猜（skip）', () => {
     candlesFrom(breakoutUp()), { spec: SPEC, equity: EQUITY });
   assert.equal(r.signal, undefined);
   assert.ok(/takeProfitPct/.test(r.skip));
+});
+
+// ---------------------------------------------------------------------------
+// 信号状态化去重（emit 去重，return signal 每轮保留）
+// ---------------------------------------------------------------------------
+function logCfg(strategyId = 'donchian-breakout') {
+  const dir = mkdtempSync(join(tmpdir(), 'dedup-'));
+  const log = join(dir, 'events.jsonl');
+  writeFileSync(log, '');
+  const c = mkConfig(strategyId);
+  c.engine = { ...(c.engine || {}), logPath: log };
+  return { c, log };
+}
+const readEvents = (log) => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const inst = { instId: 'TEST-USDT-SWAP', instType: 'SWAP', sector: '测试' };
+
+console.log('\n[S-DEDUP] 信号状态化去重');
+t('相同信号连续两轮 → signal 只 emit 一次，但每轮都 return signal', () => {
+  resetSignalState();
+  const { c, log } = logCfg();
+  const cs = candlesFrom(breakoutUp());
+  const r1 = evaluateWithCandles(c, inst, cs, { spec: SPEC, equity: EQUITY });
+  const r2 = evaluateWithCandles(c, inst, cs, { spec: SPEC, equity: EQUITY });
+  assert.ok(r1.signal && r2.signal, '两轮都应 return signal');
+  const evs = readEvents(log).filter((e) => e.type === 'signal');
+  assert.equal(evs.length, 1, '只应 emit 一条 signal');
+});
+t('价格/ATR 等噪声变化不触发重复 emit（同方向同策略）', () => {
+  resetSignalState();
+  const { c, log } = logCfg();
+  evaluateWithCandles(c, inst, candlesFrom(breakoutUp()), { spec: SPEC, equity: EQUITY });
+  // 第二轮价格整体抬高 5%，突破方向不变 → 身份签名不变，不应重复 emit
+  const cs2 = breakoutUp().map((x) => x * 1.05);
+  evaluateWithCandles(c, inst, candlesFrom(cs2), { spec: SPEC, equity: EQUITY });
+  const evs = readEvents(log).filter((e) => e.type === 'signal');
+  assert.equal(evs.length, 1, '噪声变化仍只应 emit 一条 signal');
+});
+t('方向变化（buy→sell）→ 重新 emit，第二条 posSide=short', () => {
+  resetSignalState();
+  const { c, log } = logCfg();
+  evaluateWithCandles(c, inst, candlesFrom(breakoutUp()), { spec: SPEC, equity: EQUITY });
+  const r2 = evaluateWithCandles(c, inst, candlesFrom(breakoutDown()), { spec: SPEC, equity: EQUITY });
+  assert.ok(r2.signal && r2.signal.posSide === 'short');
+  const evs = readEvents(log).filter((e) => e.type === 'signal');
+  assert.equal(evs.length, 2, '方向变化应重新 emit');
+});
+t('信号消失后再出现 → 重新 emit 一次（reconcile 清理状态）', () => {
+  resetSignalState();
+  const { c, log } = logCfg();
+  const r1 = evaluateWithCandles(c, inst, candlesFrom(breakoutUp()), { spec: SPEC, equity: EQUITY });
+  // 本轮无信号 → 对账清理并落 signal_cleared
+  reconcileSignalState(c, []);
+  assert.ok(readEvents(log).some((e) => e.type === 'signal_cleared'));
+  // 再出现 → 重新 emit
+  evaluateWithCandles(c, inst, candlesFrom(breakoutUp()), { spec: SPEC, equity: EQUITY });
+  reconcileSignalState(c, []);
+  const evs = readEvents(log).filter((e) => e.type === 'signal');
+  assert.equal(evs.length, 2, '消失后再出现应重新 emit 共两条');
+  assert.ok(r1.signal);
+});
+
+// ---------------------------------------------------------------------------
+// 行情硬过滤（regimeFilter：仅 fit=poor fail-closed，!ok/neutral fail-open）
+// ---------------------------------------------------------------------------
+function choppy() {
+  const cs = [];
+  for (let i = 0; i < 120; i++) cs.push(100 + (i % 2 ? 1.5 : -1.5)); // 频繁交替，ADX 低
+  return cs;
+}
+console.log('\n[S-REGIME] 行情硬过滤');
+t('strategyFit 映射：multi-factor-trend 在震荡市为 poor', () => {
+  const r = regimeOf(candlesFrom(choppy()).slice().reverse());
+  assert.ok(r.ok, '诊断应可用');
+  assert.equal(strategyFit('multi-factor-trend', r).fit, 'poor');
+});
+t('震荡市 + regimeFilter=true → 趋势策略被拦（skip 含"行情硬过滤"）', () => {
+  const c = mkConfig('multi-factor-trend');
+  c.strategy.regimeFilter = true;
+  const r = evaluateWithCandles(c, inst, candlesFrom(choppy()), { spec: SPEC, equity: EQUITY });
+  assert.equal(r.signal, undefined);
+  assert.ok(/行情硬过滤/.test(r.skip || ''), r.skip);
+});
+t('默认 regimeFilter=false → 同一组震荡 K 线不被硬过滤拦截', () => {
+  const c = mkConfig('multi-factor-trend');
+  const r = evaluateWithCandles(c, inst, candlesFrom(choppy()), { spec: SPEC, equity: EQUITY });
+  // 不因硬过滤而 skip（可能因指标本身无信号，但 skip 不应含"行情硬过滤"）
+  assert.ok(!/行情硬过滤/.test(r.skip || ''), r.skip);
+});
+t('趋势市 + regimeFilter=true → 趋势策略放行（不被拦）', () => {
+  const c = mkConfig('donchian-breakout');
+  c.strategy.regimeFilter = true;
+  const r = evaluateWithCandles(c, inst, candlesFrom(breakoutUp()), { spec: SPEC, equity: EQUITY });
+  assert.ok(r.signal, '趋势市应放行，实际 skip=' + r.skip);
+});
+
+// ---------------------------------------------------------------------------
+// 跨盘共享决策（adaptiveShared）：writer 写盘 → reader 跟随 → fail-safe 回退
+// ---------------------------------------------------------------------------
+console.log('\n[S-SHARE] 跨盘共享决策');
+t('shareRole：live=writer / demo=reader / 其它=off', () => {
+  assert.equal(shareRole({ profile: 'live' }), 'writer');
+  assert.equal(shareRole({ profile: 'demo' }), 'reader');
+  assert.equal(shareRole({}), 'off');
+});
+t('writer 写决策 → reader 读到并强制跟随策略', () => {
+  const { c: liveCfg } = logCfg('multi-factor-trend');
+  liveCfg.profile = 'live';
+  liveCfg.strategy.adaptive = true;
+  liveCfg.strategy.adaptiveShared = true;
+  const sharePath = join(mkdtempSync(join(tmpdir(), 'share-')), 'd.json');
+  liveCfg.strategy.adaptiveSharedPath = sharePath;
+  writeSharedDecisions(liveCfg, {
+    [inst.instId]: { chosenId: 'donchian-breakout', regime: 'trending', adx: 34, at: Date.now() },
+  });
+  const sharedRead = readSharedDecisions(liveCfg);
+  assert.equal(sharedRead.ok, true);
+  const forced = forcedDecisionOf(sharedRead, inst.instId);
+  assert.equal(forced.chosenId, 'donchian-breakout');
+
+  // reader(demo) 传入 sharedRead，应强制切到 donchian-breakout
+  const { c: demoCfg, log: demoLog } = logCfg('multi-factor-trend');
+  demoCfg.profile = 'demo';
+  demoCfg.strategy.adaptive = true;
+  demoCfg.strategy.adaptiveShared = true;
+  const r = evaluateWithCandles(demoCfg, inst, candlesFrom(breakoutUp()), {
+    spec: SPEC, equity: EQUITY, sharedRead,
+  });
+  const dec = readEvents(demoLog).filter((e) => e.type === 'adaptive_decision').pop();
+  assert.equal(dec.chosen, 'donchian-breakout', 'reader 应跟随 live 的选择');
+  assert.equal(dec.role, 'reader');
+  assert.equal(dec.adoptedFrom, 'live');
+});
+t('reader 读不到共享 → fail-safe 回退本地自算，不报错', () => {
+  const { c: demoCfg, log: demoLog } = logCfg('multi-factor-trend');
+  demoCfg.profile = 'demo';
+  demoCfg.strategy.adaptive = true;
+  demoCfg.strategy.adaptiveShared = true;
+  demoCfg.strategy.adaptiveSharedPath = join(mkdtempSync(join(tmpdir(), 'share-miss-')), 'none.json');
+  const r = evaluateWithCandles(demoCfg, inst, candlesFrom(breakoutUp()), {
+    spec: SPEC, equity: EQUITY, sharedRead: readSharedDecisions(demoCfg),
+  });
+  const dec = readEvents(demoLog).filter((e) => e.type === 'adaptive_decision').pop();
+  assert.ok(dec, '仍应产出本地决策事件');
+  assert.notEqual(dec.role, 'writer');
 });
 
 console.log(`\n结果: ${pass} passed, ${fail} failed`);

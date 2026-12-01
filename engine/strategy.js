@@ -43,8 +43,11 @@ import {
   ascending, ema, rsi, atr, macd, adx, donchianPrior, bollinger, keltner, sma,
   lastNonNull, prevNonNull,
 } from './math.js';
-import { selected as selectedStrategy, strategyById, strategyIds, TIER_IDS } from './strategies.js';
-import { regimeOf, STRATEGY_REGIME } from './regime.js';
+import { selected as selectedStrategy, strategyById, strategyIds, TIER_IDS, normalizeTierId } from './strategies.js';
+import { regimeOf, strategyFit, STRATEGY_REGIME } from './regime.js';
+import {
+  shareRole, readSharedDecisions, writeSharedDecisions, forcedDecisionOf,
+} from './adaptive-share.js';
 import { htfBarOf, htfEnabled } from './config.js';
 import { roundToTick } from './indicators.js';
 import { computeSize } from './sizing.js';
@@ -521,7 +524,7 @@ function probeSignal(strategyId, tier, candles) {
 //   兼容旧的两参数调用（离线单测）：无 instId/candles 时退回旧的「按 regime 选池」简单逻辑。
 export function adaptiveStrategy(config, regimeInfo, instId, candles) {
   try {
-    const tier = config.strategy?.tier;
+    const tier = normalizeTierId(config.strategy?.tier);
     if (!TIER_IDS.includes(tier)) return null;
     const currentId = config.strategy?.strategyId;
     if (!strategyById(currentId)?.tiers?.[tier]) return null;
@@ -570,6 +573,25 @@ export function adaptiveStrategy(config, regimeInfo, instId, candles) {
 }
 
 // ---------------------------------------------------------------------------
+// 信号状态化去重：同一「标的+策略+档位+方向」的信号持续存在时只 emit 一次。
+// 背景：tradeLoop 每 3 秒扫描一次，持仓期间同一信号被重复 emit，events.jsonl
+// 膨胀到几十万行。下单安全靠 position.decide() 的台账守卫，不依赖事件；
+// 因此只对事件 emit 去重，evaluateWithCandles 每轮仍 return signal，
+// 被风控/预算/AI 否决的信号下一轮仍会重试（绝不因去重漏掉恢复后的下单）。
+// ---------------------------------------------------------------------------
+const SIGNAL_STATE = new Map(); // key -> 上次 emit 的信号快照（当前活跃信号）
+export function resetSignalState() { SIGNAL_STATE.clear(); }
+
+// 身份签名：只含稳定字段，绝不含 refPrice/atr/sz/notional/margin/adx/partialPct/ts 等每轮噪声，
+// 否则去重失效。加 tdMode/slBasis 以覆盖交易模式/止损基准切换。
+export function signalKey(signal) {
+  return [
+    signal.instId, signal.instType, signal.strategyId, signal.tier,
+    signal.posSide, signal.tdMode, signal.slBasis,
+  ].join('|');
+}
+
+// ---------------------------------------------------------------------------
 // 单标的求信号：拉 K 线 → 算指标 → 判方向 → 组止损止盈 → 算张数
 // ---------------------------------------------------------------------------
 
@@ -590,11 +612,16 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
   const candles = ascending(newestFirst.filter((c) => c.confirmed));
   if (candles.length < 60) return { skip: `已收盘 K 线不足（${candles.length} 根）` };
 
+  // 行情诊断（adaptive 与 regimeFilter 共用同一份结果，不额外取数）。
+  const regimeInfo = regimeOf(candles);
+  // 实际用于 regimeFilter 的行情口径：默认本地算；reader(demo) 跟随 live 时会被覆盖。
+  let effectiveRegime = regimeInfo;
+
   // 自适应模式：按本币种的走势切换策略（K 线已就绪，不增加任何取数）。
   // 诊断不可用时沿用当前策略；只有真正换了策略才记录，便于事件流水追溯。
+  // 跨盘共享（adaptiveShared）：live 写决策、demo 跟随，保证两盘运行时策略一致。
   let adaptiveUsed = null;
   if (config.strategy?.adaptive === true) {
-    const regimeInfo = regimeOf(candles);
     if (regimeInfo.ok) {
       const chosen = adaptiveStrategy(config, regimeInfo, inst.instId, candles);
       if (chosen && chosen.strategy.id !== config.strategy?.strategyId) {
@@ -605,18 +632,81 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
         };
         sel = chosen;
       }
+
+      // 跨盘共享：reader(demo) 强制跟随 live 的选择与行情口径；
+      // writer(live) 收集本轮决策（含 regime），供 demo 跟随，避免临界点两盘分叉。
+      const sharedEnabled = config.strategy?.adaptiveShared === true;
+      const role = sharedEnabled ? shareRole(config) : 'off';
+      if (role === 'reader' && opts.sharedRead) {
+        const forced = forcedDecisionOf(opts.sharedRead, inst.instId);
+        if (forced) {
+          // 用 live 的行情口径覆盖本地，使 regimeFilter 判定也与 live 一致。
+          effectiveRegime = {
+            ok: true,
+            regime: forced.regime,
+            adx: Number(forced.adx),
+            direction: regimeInfo.direction,
+            atrPct: regimeInfo.atrPct,
+          };
+          if (forced.chosenId !== sel.strategy.id) {
+            const adopted = packAdaptive(forced.chosenId, normalizeTierId(config.strategy?.tier));
+            if (adopted) {
+              adaptiveUsed = {
+                id: forced.chosenId,
+                regime: forced.regime,
+                adx: Number(forced.adx),
+                adoptedFrom: 'live',
+              };
+              sel = adopted;
+            }
+          }
+        }
+      }
+      if (role === 'writer' && opts.sharedDecisions instanceof Map) {
+        opts.sharedDecisions.set(inst.instId, {
+          chosenId: sel.strategy.id,
+          regime: regimeInfo.regime,
+          adx: Number(regimeInfo.adx.toFixed(1)),
+          at: Date.now(),
+        });
+      }
+
       // 每次诊断都记一条决策（含未切换），方便事件流里追溯每个币种的判断依据
       emit(config, 'adaptive_decision', {
         instId: inst.instId,
-        regime: regimeInfo.regime,
-        adx: Number(regimeInfo.adx.toFixed(1)),
+        // reader 跟随 live 时展示 live 的行情口径，使两盘事件完全一致、便于核对。
+        regime: effectiveRegime.regime ?? regimeInfo.regime,
+        adx: Number((effectiveRegime.adx ?? regimeInfo.adx).toFixed(1)),
         chosen: sel.strategy.id,
         switched: !!adaptiveUsed,
+        adoptedFrom: adaptiveUsed?.adoptedFrom || null,
+        role,
       });
     }
   }
 
   const { strategy, params: p } = sel;
+
+  // 行情硬过滤（独立于 adaptive 的开关）：策略与当前行情明确不相容时拒单，
+  // 从源头避免"震荡市跑趋势策略"这类低质量信号。落在信号生成层，复用上面已算好的
+  // regimeInfo，零额外取数，trader 层无需改动。
+  // fail-open：诊断不可用（!ok）与 mixed（fit=neutral）均放行——这是策略择时，
+  // 不属于资金安全红线；且中性区各策略自带 adxMin 已在策略层把关。
+  // fail-closed 仅在明确 poor（trending+range 或 ranging+trend）时触发。
+  if (config.strategy?.regimeFilter === true && effectiveRegime.ok) {
+    const fit = strategyFit(strategy.id, effectiveRegime);
+    if (fit.fit === 'poor') {
+      emit(config, 'regime_filtered', {
+        instId: inst.instId,
+        strategyId: strategy.id,
+        regime: effectiveRegime.regime,
+        adx: Number(effectiveRegime.adx.toFixed(1)),
+        reason: fit.reason,
+      });
+      return { skip: `行情硬过滤：${fit.reason}` };
+    }
+  }
+
   const evaluate = EVALUATORS[strategy.id];
   if (!evaluate) return { skip: `未知策略 ${strategy.id}` };
 
@@ -760,8 +850,26 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
     binding: size.binding,
     reason: hit.reason,
   };
-  emit(config, 'signal', signal);
+  // 状态化去重：同一身份签名只 emit 一次；价格/ATR 等噪声变化不重复落盘。
+  // return signal 每轮保留，风控/预算/AI 否决后下一轮仍会重试（绝不因去重漏单）。
+  const key = signalKey(signal);
+  if (!SIGNAL_STATE.has(key)) {
+    SIGNAL_STATE.set(key, true);
+    emit(config, 'signal', signal);
+  }
   return { signal };
+}
+
+// 用本轮实际产出的信号 key 对账：消失的 key 落一条 signal_cleared 并清理状态，
+// 这样「消失后再出现」会重新 emit 一次 signal（代表新的一次信号事件）。
+export function reconcileSignalState(config, activeKeys) {
+  const active = activeKeys instanceof Set ? activeKeys : new Set(activeKeys || []);
+  for (const key of [...SIGNAL_STATE.keys()]) {
+    if (!active.has(key)) {
+      SIGNAL_STATE.delete(key);
+      emit(config, 'signal_cleared', { key });
+    }
+  }
 }
 
 // 返回 signal 或 { skip: reason }。
@@ -824,16 +932,45 @@ export function scanDetailed(config, instruments, opts = {}) {
   const signals = [];
   const skips = [];
   const eq = opts.equity != null ? { ok: true, equity: opts.equity } : equityOf(config);
+
+  // 跨盘共享决策编排（adaptiveShared）：
+  //   writer(live)：新建本轮决策 Map，逐个标的收集，扫完一次性原子写盘。
+  //   reader(demo)：扫之前读一次共享文件，本轮所有标的强制跟随。
+  //   读不到/过期/异常 → sharedRead.ok=false → 各标的回退本地 adaptive 自算（fail-safe）。
+  const sharedEnabled = config.strategy?.adaptiveShared === true;
+  const role = sharedEnabled ? shareRole(config) : 'off';
+  const sharedDecisions = role === 'writer' ? new Map() : null;
+  const sharedRead = role === 'reader' ? readSharedDecisions(config) : null;
+  if (role === 'reader' && !sharedRead.ok) {
+    emit(config, 'adaptive_share_fallback', { reason: sharedRead.reason });
+  }
+
   // 每轮只取一次权益/限频友好；单标的规格也可复用
   for (const inst of instruments) {
     if (!isAllowedInstType(inst.instType)) {
       skips.push({ instId: inst.instId, reason: '范围外' });
       continue;
     }
-    const r = evaluateInstrument(config, inst, { ...opts, equity: eq.ok ? eq.equity : null });
+    const r = evaluateInstrument(config, inst, {
+      ...opts,
+      equity: eq.ok ? eq.equity : null,
+      sharedDecisions,
+      sharedRead,
+    });
     if (r.signal) signals.push(r.signal);
     else if (r.skip) skips.push({ instId: inst.instId, reason: r.skip });
   }
+
+  // writer 扫完落盘：把 Map 转成 { instId: decision } 对象。
+  if (role === 'writer' && sharedDecisions.size > 0) {
+    const decisions = Object.fromEntries(sharedDecisions);
+    const wr = writeSharedDecisions(config, decisions);
+    if (!wr.ok) emit(config, 'adaptive_share_error', { reason: wr.reason });
+  }
+
+  // 信号状态化去重对账：本轮活跃信号之外的 key 落一条 signal_cleared 并清理状态，
+  // 使「消失后再出现」能重新 emit signal（事件仅作审计/展示，不影响下单与台账守卫）。
+  reconcileSignalState(config, signals.map(signalKey));
   return { signals, skips, scanned: instruments.length, equity: eq.ok ? eq.equity : null };
 }
 

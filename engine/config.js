@@ -128,10 +128,13 @@ export function defaultConfig() {
       // donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion
       // | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend
       strategyId: '[待补充:策略选择（八选一）]',
-      // 风险档位（10 选 1，由激进到保守）：
-      // extreme | aggressive | growth | plus | balanced | even | steady | cautious | conservative | ultra
-      tier: '[待补充:风险档位（十选一）]',
-      // K 线周期；策略结构判断统一用它。
+      // 风险档位（3 选 1，由激进到保守）：aggressive | balanced | steady
+      // 老档位 id 自动归并兼容：extreme/growth/plus→aggressive、even→balanced、cautious/conservative/ultra→steady
+      tier: '[待补充:风险档位（三选一）]',
+      // 可选开关（默认均 false，不擅自开启）：
+      //   regimeFilter: true → 信号生成阶段按行情硬过滤，strategyFit=poor 时跳过本轮（落 regime_filtered 事件）；
+      //   adaptive: true     → 趋势市/震荡市自动切换策略池（donchian-breakout / bollinger-reversion）。
+      // 两者都是策略择时，非资金安全红线；数据不足/中性一律放行（fail-open）。
       bar: '1H',
       // 多时间框架共振周期（可选）：与 bar 不同则启用 HTF 趋势过滤。
       // 例如 bar='15m'、htfBar='4H' 时：只有 15m 信号方向与 4H 趋势一致才开仓。
@@ -139,7 +142,7 @@ export function defaultConfig() {
       htfBar: '1H',
       // 选定策略+档位后由界面/CLI 自动填充的风控边界会覆盖下面 risk 段的数值；
       // 这里保留「可手动微调」的痕迹（一旦微调，selected() 仍按用户值执行）。
-      signalSource: '已改为策略库（8 策略 × 10 档位），不再手填阈值',
+      signalSource: '已改为策略库（8 策略 × 3 档位），不再手填阈值',
       openCondition: '由 engine/strategies.js 的所选策略定义（见 interface 的策略说明）',
       closeCondition: 'ATR 止损 / 档位止盈 / 反向通道突破',
       positionSizing: '按实时 totalEq × 档位 positionPct/leverage/riskPerTradePct 自动换算张数（engine/sizing.js）',

@@ -1,6 +1,6 @@
 // engine/_test_strategy.mjs —— 策略库/指标/仓位/风控 离线单测（用完可删）
 import assert from 'node:assert/strict';
-import { TIERS, TIER_IDS, STRATEGIES, riskPreset, matrix, preview, selected } from './strategies.js';
+import { TIERS, TIER_IDS, STRATEGIES, riskPreset, matrix, preview, selected, normalizeTierId, tierById } from './strategies.js';
 import { ascending, sma, ema, rsi, atr, macd, adx, donchianPrior } from './math.js';
 import { computeSize } from './sizing.js';
 import { parseCandles, roundToTick, roundToLot, primaryValue, parseIndicator } from './indicators.js';
@@ -15,14 +15,14 @@ function t(name, fn) {
 }
 
 console.log('\n[1] 策略库结构');
-t('10 个档位，顺序由激进到保守', () => {
-  assert.deepEqual(TIER_IDS, ['extreme', 'aggressive', 'growth', 'plus', 'balanced', 'even', 'steady', 'cautious', 'conservative', 'ultra']);
-  assert.equal(TIERS.length, 10);
+t('3 个档位，顺序由激进到保守', () => {
+  assert.deepEqual(TIER_IDS, ['aggressive', 'balanced', 'steady']);
+  assert.equal(TIERS.length, 3);
 });
-t('8 个策略，每个策略 10 档参数齐全', () => {
+t('8 个策略，每个策略 3 档参数齐全', () => {
   assert.equal(STRATEGIES.length, 8);
   for (const s of STRATEGIES) {
-    assert.equal(Object.keys(s.tiers).length, 10, `${s.id} 档位数`);
+    assert.equal(Object.keys(s.tiers).length, 3, `${s.id} 档位数`);
     for (const tid of TIER_IDS) {
       assert.ok(s.tiers[tid], `${s.id} 缺档位 ${tid}`);
       for (const [k, v] of Object.entries(s.tiers[tid])) {
@@ -39,16 +39,16 @@ t('策略 id 唯一，且都注册了评估器', () => {
     'dual-ma-cross', 'volume-breakout', 'keltner-breakout', 'multi-factor-trend',
   ]);
 });
-t('matrix 给出 8×10=80 行且含风控字段', () => {
+t('matrix 给出 8×3=24 行且含风控字段', () => {
   const m = matrix();
-  assert.equal(m.length, 80);
+  assert.equal(m.length, 24);
   for (const r of m) {
     assert.ok(Number.isFinite(r.positionPct), 'positionPct');
     assert.ok(Number.isFinite(r.leverage), 'leverage');
     assert.ok(Number.isFinite(r.riskPerTradePct), 'riskPerTradePct');
   }
 });
-t('riskPreset 十档全部单调收紧（仓位/杠杆/风险都递减）', () => {
+t('riskPreset 三档全部单调收紧（仓位/杠杆/风险都递减）', () => {
   const ps = TIER_IDS.map((t) => riskPreset(t));
   for (let i = 1; i < ps.length; i++) {
     assert.ok(ps[i].positionPct < ps[i - 1].positionPct, `positionPct 档位 ${i} 未收紧`);
@@ -354,7 +354,7 @@ console.log('\n[9] 多因子投票制参数结构（替代旧四重硬 AND）');
   t('多因子策略存在', () => assert.ok(mft));
   t('每档都有 voteThreshold/voteMinNet', () => {
     for (const [id, tier] of Object.entries(mft.tiers)) {
-      assert.equal(tier.voteThreshold, id === 'cautious' || id === 'conservative' || id === 'ultra' ? 3 : 2, `${id} voteThreshold`);
+      assert.equal(tier.voteThreshold, 2, `${id} voteThreshold`);
       assert.ok(tier.voteMinNet >= 1, `${id} voteMinNet`);
     }
   });
@@ -363,11 +363,28 @@ console.log('\n[9] 多因子投票制参数结构（替代旧四重硬 AND）');
     assert.equal(mft.tiers.balanced.voteMinNet, 1);
     assert.equal(mft.tiers.balanced.adxMin, 26);
   });
-  t('十档 adxMin 严格递增且落在甜点区 22~31（消除弱趋势假信号）', () => {
-    const ids = ['extreme','aggressive','growth','plus','balanced','even','steady','cautious','conservative','ultra'];
-    const vals = ids.map((id) => mft.tiers[id].adxMin);
-    assert.deepEqual(vals, [22,23,24,25,26,27,28,29,30,31]);
+  t('三档 adxMin 严格递增且落在甜点区 23~28（消除弱趋势假信号）', () => {
+    const vals = TIER_IDS.map((id) => mft.tiers[id].adxMin);
+    assert.deepEqual(vals, [23, 26, 28]);
     for (let i = 1; i < vals.length; i++) assert.ok(vals[i] > vals[i-1], `adxMin 档位 ${i} 应递增`);
+  });
+  t('老档位 id 归一化：extreme/growth/plus→aggressive，even→balanced，cautious/conservative/ultra→steady', () => {
+    assert.equal(normalizeTierId('extreme'), 'aggressive');
+    assert.equal(normalizeTierId('growth'), 'aggressive');
+    assert.equal(normalizeTierId('plus'), 'aggressive');
+    assert.equal(normalizeTierId('even'), 'balanced');
+    assert.equal(normalizeTierId('cautious'), 'steady');
+    assert.equal(normalizeTierId('conservative'), 'steady');
+    assert.equal(normalizeTierId('ultra'), 'steady');
+    assert.equal(normalizeTierId('aggressive'), 'aggressive');
+    assert.equal(normalizeTierId('unknown-id'), 'unknown-id'); // 未知原样返回，交由调用方 fail-closed
+    // 归一化后 riskPreset / tierById / selected 都能正确解析老档位
+    assert.equal(riskPreset('cautious').leverage, riskPreset('steady').leverage);
+    assert.equal(tierById('growth').name, '激进');
+    const c = defaultConfig();
+    c.strategy.strategyId = 'macd-momentum';
+    c.strategy.tier = 'conservative';
+    assert.equal(selected(c).tier, 'steady');
   });
   t('四子策略参数齐全（donchian/macd/dualMa/keltner）', () => {
     const p = mft.tiers.balanced;

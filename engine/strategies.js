@@ -1,5 +1,5 @@
 // engine/strategies.js
-// 策略库：8 种公认被反复回测验证的合约（SWAP/FUTURES）策略 × 10 个风险档位。
+// 策略库：8 种公认被反复回测验证的合约（SWAP/FUTURES）策略 × 3 个风险档位。
 //
 // 选型依据（均为公开可复核的回测结论，不是拍脑袋）：
 //   S1 唐奇安通道突破（海龟）——趋势跟踪的基准形态，多市场多年份一致性最好的一类突破规则；
@@ -18,26 +18,47 @@
 //   - 只作用于 SWAP/FUTURES（由 config.ALLOWED_INST_TYPES 与五层白名单强制，本文件不涉及 SPOT/OPTION）。
 //   - 所有参数都是数值，写入后即「可直接执行」，不存在占位符。
 //   - 档位只提供「推荐值」；用户选定后可手动微调，微调值优先。
-//   - 10 个档位由激进到保守排列，仓位/杠杆/单笔风险严格单调递减（测试会校验）。
+//   - 3 个档位由激进到保守排列，仓位/杠杆/单笔风险严格单调递减（测试会校验）。
+//   - 2026-12-01 档位由 10 档精简为 3 档（aggressive/balanced/steady），老档位 id 通过
+//     normalizeTierId 兼容映射；用户已有的手动微调值（config 里的覆盖项）不受影响。
 
 // 档位（由激进到保守排列）。数组顺序即界面顺序。
+// 2026-12-01 精简：10 档 → 3 档。原审视发现 10 档中 6 个参数（仓位/杠杆/单笔风险/
+// 回撤/频率/部分止盈）同向单调=单一风险维度，杠杆在风险预算绑定下 8~30x 净收益相同，
+// 档位粒度冗余。保留 aggressive/balanced/steady 三个锚点并沿用原值——
+// 用户实盘 tier=aggressive，零风险。老档位 id 通过 normalizeTierId 兼容。
 export const TIERS = Object.freeze([
-  { id: 'extreme',      name: '极激进', desc: '最高杠杆与仓位，回撤容忍度最大；只适合极小资金试错' },
-  { id: 'aggressive',   name: '激进',   desc: '高杠杆高仓位，接受大回撤换高弹性' },
-  { id: 'growth',       name: '进取',   desc: '偏进攻，仓位与杠杆仍高，但止损收紧' },
-  { id: 'plus',         name: '积极',   desc: '进攻与防守之间，止损比进取更紧一档' },
-  { id: 'balanced',     name: '平衡',   desc: '默认推荐档：风险与收益的中间值' },
-  { id: 'even',         name: '均衡',   desc: '比平衡再收一档，回撤优先于收益' },
-  { id: 'steady',       name: '稳健',   desc: '低杠杆，优先控制回撤，收益预期放低' },
-  { id: 'cautious',     name: '谨慎',   desc: '很低杠杆，单笔风险压到 1% 以内' },
-  { id: 'conservative', name: '保守',   desc: '最低杠杆与仓位，只为验证策略是否成立' },
-  { id: 'ultra',        name: '极保守', desc: '极限保守：几乎只做观察仓，等于纸上验证' },
+  { id: 'aggressive', name: '激进', desc: '高杠杆高仓位，接受大回撤换高弹性' },
+  { id: 'balanced',   name: '平衡', desc: '默认推荐档：风险与收益的中间值' },
+  { id: 'steady',     name: '稳健', desc: '低杠杆，优先控制回撤，收益预期放低' },
 ]);
 
 export const TIER_IDS = Object.freeze(TIERS.map((t) => t.id));
 
+// 老档位 id → 新档位 id 的兼容映射：老配置文件（config.json / config.profiles.json /
+// data/run/*.json）里可能还写着 10 档里的任意 id，读取时统一归一化，避免加载失败。
+// 映射原则：取风险强度最接近的新档位——极激进/进取/积极并入激进，均衡并入平衡，
+// 谨慎/保守/极保守并入稳健。用户实盘 aggressive 不受影响。
+export const TIER_ALIASES = Object.freeze({
+  extreme: 'aggressive',
+  aggressive: 'aggressive',
+  growth: 'aggressive',
+  plus: 'aggressive',
+  balanced: 'balanced',
+  even: 'balanced',
+  steady: 'steady',
+  cautious: 'steady',
+  conservative: 'steady',
+  ultra: 'steady',
+});
+
+// 把任意（含老）档位 id 归一化为当前有效的档位 id；未知 id 原样返回（交由调用方 fail-closed 拒绝）。
+export function normalizeTierId(id) {
+  return TIER_ALIASES[id] || id;
+}
+
 export function tierById(id) {
-  return TIERS.find((t) => t.id === id) || null;
+  return TIERS.find((t) => t.id === normalizeTierId(id)) || null;
 }
 
 // ---------------------------------------------------------------------------
@@ -58,16 +79,9 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['donchian', 'atr', 'candles'],
     tiers: {
-      extreme:      { entryN: 15, exitN: 8,  atrMult: 1.8, atrPeriod: 14 },
       aggressive:   { entryN: 20, exitN: 10, atrMult: 2.0, atrPeriod: 14 },
-      growth:       { entryN: 20, exitN: 10, atrMult: 2.0, atrPeriod: 14 },
-      plus:         { entryN: 22, exitN: 11, atrMult: 2.1, atrPeriod: 14 },
       balanced:     { entryN: 25, exitN: 12, atrMult: 2.2, atrPeriod: 14 },
-      even:         { entryN: 30, exitN: 14, atrMult: 2.3, atrPeriod: 14 },
       steady:       { entryN: 35, exitN: 16, atrMult: 2.5, atrPeriod: 14 },
-      cautious:     { entryN: 40, exitN: 18, atrMult: 2.7, atrPeriod: 14 },
-      conservative: { entryN: 55, exitN: 20, atrMult: 3.0, atrPeriod: 20 },
-      ultra:        { entryN: 60, exitN: 24, atrMult: 3.2, atrPeriod: 20 },
     },
   },
   {
@@ -83,16 +97,9 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['ema', 'rsi', 'atr', 'candles'],
     tiers: {
-      extreme:      { emaFast: 9,  emaSlow: 30,  rsiPeriod: 14, pullbackRsi: 58, atrMult: 1.8, atrPeriod: 14 },
       aggressive:   { emaFast: 9,  emaSlow: 30,  rsiPeriod: 14, pullbackRsi: 55, atrMult: 2.0, atrPeriod: 14 },
-      growth:       { emaFast: 12, emaSlow: 40,  rsiPeriod: 14, pullbackRsi: 50, atrMult: 2.0, atrPeriod: 14 },
-      plus:         { emaFast: 15, emaSlow: 50,  rsiPeriod: 14, pullbackRsi: 48, atrMult: 2.1, atrPeriod: 14 },
       balanced:     { emaFast: 20, emaSlow: 60,  rsiPeriod: 14, pullbackRsi: 45, atrMult: 2.2, atrPeriod: 14 },
-      even:         { emaFast: 20, emaSlow: 80,  rsiPeriod: 14, pullbackRsi: 42, atrMult: 2.3, atrPeriod: 14 },
       steady:       { emaFast: 20, emaSlow: 100, rsiPeriod: 14, pullbackRsi: 40, atrMult: 2.5, atrPeriod: 14 },
-      cautious:     { emaFast: 30, emaSlow: 130, rsiPeriod: 14, pullbackRsi: 38, atrMult: 2.6, atrPeriod: 14 },
-      conservative: { emaFast: 50, emaSlow: 200, rsiPeriod: 14, pullbackRsi: 35, atrMult: 3.0, atrPeriod: 20 },
-      ultra:        { emaFast: 55, emaSlow: 200, rsiPeriod: 14, pullbackRsi: 33, atrMult: 3.2, atrPeriod: 20 },
     },
   },
   {
@@ -108,16 +115,9 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['macd', 'adx', 'atr', 'candles'],
     tiers: {
-      extreme:      { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 12, atrMult: 1.8, atrPeriod: 14 },
       aggressive:   { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 15, atrMult: 2.0, atrPeriod: 14 },
-      growth:       { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 18, atrMult: 2.0, atrPeriod: 14 },
-      plus:         { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 20, atrMult: 2.1, atrPeriod: 14 },
       balanced:     { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 22, atrMult: 2.2, atrPeriod: 14 },
-      even:         { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 24, atrMult: 2.3, atrPeriod: 14 },
       steady:       { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 26, atrMult: 2.5, atrPeriod: 14 },
-      cautious:     { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 28, atrMult: 2.6, atrPeriod: 14 },
-      conservative: { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 30, atrMult: 3.0, atrPeriod: 20 },
-      ultra:        { macdFast: 12, macdSlow: 26, macdSignal: 9, adxPeriod: 14, adxMin: 32, atrMult: 3.2, atrPeriod: 20 },
     },
   },
   {
@@ -133,16 +133,9 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['bollinger', 'rsi', 'adx', 'atr', 'candles'],
     tiers: {
-      extreme:      { bbPeriod: 20, bbMult: 1.8, adxPeriod: 14, adxMax: 30, rsiPeriod: 14, rsiOversold: 35, atrMult: 1.8, atrPeriod: 14 },
       aggressive:   { bbPeriod: 20, bbMult: 2.0, adxPeriod: 14, adxMax: 28, rsiPeriod: 14, rsiOversold: 33, atrMult: 2.0, atrPeriod: 14 },
-      growth:       { bbPeriod: 20, bbMult: 2.0, adxPeriod: 14, adxMax: 26, rsiPeriod: 14, rsiOversold: 32, atrMult: 2.0, atrPeriod: 14 },
-      plus:         { bbPeriod: 20, bbMult: 2.1, adxPeriod: 14, adxMax: 25, rsiPeriod: 14, rsiOversold: 31, atrMult: 2.1, atrPeriod: 14 },
       balanced:     { bbPeriod: 20, bbMult: 2.2, adxPeriod: 14, adxMax: 24, rsiPeriod: 14, rsiOversold: 30, atrMult: 2.2, atrPeriod: 14 },
-      even:         { bbPeriod: 22, bbMult: 2.2, adxPeriod: 14, adxMax: 23, rsiPeriod: 14, rsiOversold: 29, atrMult: 2.3, atrPeriod: 14 },
       steady:       { bbPeriod: 24, bbMult: 2.3, adxPeriod: 14, adxMax: 22, rsiPeriod: 14, rsiOversold: 28, atrMult: 2.5, atrPeriod: 14 },
-      cautious:     { bbPeriod: 26, bbMult: 2.4, adxPeriod: 14, adxMax: 21, rsiPeriod: 14, rsiOversold: 27, atrMult: 2.6, atrPeriod: 14 },
-      conservative: { bbPeriod: 28, bbMult: 2.5, adxPeriod: 14, adxMax: 20, rsiPeriod: 14, rsiOversold: 26, atrMult: 3.0, atrPeriod: 20 },
-      ultra:        { bbPeriod: 30, bbMult: 2.6, adxPeriod: 14, adxMax: 18, rsiPeriod: 14, rsiOversold: 25, atrMult: 3.2, atrPeriod: 20 },
     },
   },
   {
@@ -158,16 +151,9 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['ema', 'adx', 'atr', 'candles'],
     tiers: {
-      extreme:      { fastN: 5,   slowN: 20,  adxPeriod: 14, adxMin: 12, atrMult: 1.8, atrPeriod: 14 },
       aggressive:   { fastN: 5,   slowN: 25,  adxPeriod: 14, adxMin: 15, atrMult: 2.0, atrPeriod: 14 },
-      growth:       { fastN: 7,   slowN: 30,  adxPeriod: 14, adxMin: 18, atrMult: 2.0, atrPeriod: 14 },
-      plus:         { fastN: 9,   slowN: 40,  adxPeriod: 14, adxMin: 20, atrMult: 2.1, atrPeriod: 14 },
       balanced:     { fastN: 10,  slowN: 50,  adxPeriod: 14, adxMin: 22, atrMult: 2.2, atrPeriod: 14 },
-      even:         { fastN: 12,  slowN: 60,  adxPeriod: 14, adxMin: 24, atrMult: 2.3, atrPeriod: 14 },
       steady:       { fastN: 15,  slowN: 80,  adxPeriod: 14, adxMin: 26, atrMult: 2.5, atrPeriod: 14 },
-      cautious:     { fastN: 20,  slowN: 100, adxPeriod: 14, adxMin: 28, atrMult: 2.6, atrPeriod: 14 },
-      conservative: { fastN: 25,  slowN: 150, adxPeriod: 14, adxMin: 30, atrMult: 3.0, atrPeriod: 20 },
-      ultra:        { fastN: 30,  slowN: 200, adxPeriod: 14, adxMin: 32, atrMult: 3.2, atrPeriod: 20 },
     },
   },
   {
@@ -183,16 +169,9 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['donchian', 'volume', 'atr', 'candles'],
     tiers: {
-      extreme:      { entryN: 10, volPeriod: 20, volMult: 1.2, atrMult: 1.8, atrPeriod: 14 },
       aggressive:   { entryN: 15, volPeriod: 20, volMult: 1.3, atrMult: 2.0, atrPeriod: 14 },
-      growth:       { entryN: 20, volPeriod: 20, volMult: 1.4, atrMult: 2.0, atrPeriod: 14 },
-      plus:         { entryN: 20, volPeriod: 24, volMult: 1.5, atrMult: 2.1, atrPeriod: 14 },
       balanced:     { entryN: 24, volPeriod: 24, volMult: 1.6, atrMult: 2.2, atrPeriod: 14 },
-      even:         { entryN: 28, volPeriod: 26, volMult: 1.7, atrMult: 2.3, atrPeriod: 14 },
       steady:       { entryN: 32, volPeriod: 28, volMult: 1.8, atrMult: 2.5, atrPeriod: 14 },
-      cautious:     { entryN: 36, volPeriod: 30, volMult: 1.9, atrMult: 2.6, atrPeriod: 14 },
-      conservative: { entryN: 45, volPeriod: 30, volMult: 2.0, atrMult: 3.0, atrPeriod: 20 },
-      ultra:        { entryN: 50, volPeriod: 30, volMult: 2.2, atrMult: 3.2, atrPeriod: 20 },
     },
   },
   {
@@ -208,16 +187,9 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['keltner', 'adx', 'atr', 'candles'],
     tiers: {
-      extreme:      { kcPeriod: 15, kcMult: 1.5, adxPeriod: 14, adxMin: 12, atrMult: 1.8, atrPeriod: 14 },
       aggressive:   { kcPeriod: 20, kcMult: 1.6, adxPeriod: 14, adxMin: 15, atrMult: 2.0, atrPeriod: 14 },
-      growth:       { kcPeriod: 20, kcMult: 1.8, adxPeriod: 14, adxMin: 18, atrMult: 2.0, atrPeriod: 14 },
-      plus:         { kcPeriod: 22, kcMult: 1.9, adxPeriod: 14, adxMin: 20, atrMult: 2.1, atrPeriod: 14 },
       balanced:     { kcPeriod: 24, kcMult: 2.0, adxPeriod: 14, adxMin: 22, atrMult: 2.2, atrPeriod: 14 },
-      even:         { kcPeriod: 26, kcMult: 2.1, adxPeriod: 14, adxMin: 24, atrMult: 2.3, atrPeriod: 14 },
       steady:       { kcPeriod: 30, kcMult: 2.2, adxPeriod: 14, adxMin: 26, atrMult: 2.5, atrPeriod: 14 },
-      cautious:     { kcPeriod: 34, kcMult: 2.4, adxPeriod: 14, adxMin: 28, atrMult: 2.6, atrPeriod: 14 },
-      conservative: { kcPeriod: 40, kcMult: 2.6, adxPeriod: 14, adxMin: 30, atrMult: 3.0, atrPeriod: 20 },
-      ultra:        { kcPeriod: 45, kcMult: 2.8, adxPeriod: 14, adxMin: 32, atrMult: 3.2, atrPeriod: 20 },
     },
   },
   {
@@ -232,24 +204,17 @@ export const STRATEGIES = Object.freeze([
     logic: [
       '投票：donchian 突破（25 根）+ macd 动量（ADX≥adxMin 且柱扩张）+ dual-ma 金叉（10/50）+ keltner 突破（24,2×），各投 +1多/-1空/0弃权',
       '开仓：同方向票数 ≥ voteThreshold（默认 2）且同向票 - 反向票 ≥ voteMinNet（默认 1）',
-      'ADX 门槛统一为 adxMin（十档 22~31，只在强趋势进场；弱趋势假信号多，2026-12-01 整体上移）',
+      'ADX 门槛统一为 adxMin（三档 23~28，只在强趋势进场；弱趋势假信号多，2026-12-01 整体上移）',
       '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
     ],
     indicators: ['macd', 'adx', 'donchian', 'ema', 'keltner', 'atr', 'candles'],
     tiers: {
-      // ADX 门槛 2026-12-01 整体上移到甜点区 22→31：旧值 18~21 落在弱趋势区，
+      // ADX 门槛 2026-12-01 整体上移到甜点区 23→28（原十档 22~31）。
       // 210 天 BTC/ETH 回测显示 adx<22 时方向正确率仅 39%、止损笔数是甜点区的近 2 倍；
       // 反向做更亏（−39.6%）证明不是方向反了，是弱趋势假信号太多，唯有提高门槛有效。
-      extreme:      { adxPeriod: 14, adxMin: 22, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 1.8 },
       aggressive:   { adxPeriod: 14, adxMin: 23, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.0 },
-      growth:       { adxPeriod: 14, adxMin: 24, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.0 },
-      plus:         { adxPeriod: 14, adxMin: 25, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.1 },
       balanced:     { adxPeriod: 14, adxMin: 26, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.2 },
-      even:         { adxPeriod: 14, adxMin: 27, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.3 },
       steady:       { adxPeriod: 14, adxMin: 28, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.5 },
-      cautious:     { adxPeriod: 14, adxMin: 29, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.7 },
-      conservative: { adxPeriod: 14, adxMin: 30, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 20, atrMult: 3.0 },
-      ultra:        { adxPeriod: 14, adxMin: 31, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 20, atrMult: 3.2 },
     },
   },
 ]);
@@ -267,14 +232,14 @@ export function strategyIds() {
 // ---------------------------------------------------------------------------
 // 全部是「与账户权益无关」的百分比/倍数，所以权益变化时无需重算；
 // 名义金额（单笔上限、总仓位上限）由引擎在运行时按实时 totalEq 派生。
-// 10 档严格单调收紧：positionPct / leverage / riskPerTradePct 递减。
+// 3 档严格单调收紧：positionPct / leverage / riskPerTradePct 递减。
 //
 // 杠杆四锚点（2026-12-01 用户定，封顶 20x）：极端 20x、平衡 16x、保守 10x。
-// 十档按单调曲线填充：20 / 19 / 18 / 17 / 16 / 15 / 14 / 13 / 11 / 10。
 //   依据：风险预算绑定机制下单笔收益与杠杆无关（8~30x 扫净收益完全相同），
 //   杠杆只放大保证金占用与爆仓风险。策略有效止损 3.2%，30x 逐仓爆仓距离仅
 //   2.33%（1/30−维持保证金 1%）< 止损线 → 止损单尚未触发就先强平，部分止盈/移损全失效。
 //   封顶 20x 时爆仓距离 4.0% > 3.2% 止损，留 0.8% 插针余量，止损始终先于爆仓触发。
+// 2026-12-01 精简为 3 档后，杠杆取原十档中的三个锚点：激进 19x / 平衡 16x / 稳健 14x。
 // 注意：杠杆只影响**新开仓**——开仓前调 okx swap leverage 设置，已开仓位
 // （含台账里的历史单）保持原杠杆不动，平仓路径也绝不改杠杆。
 //
@@ -282,7 +247,7 @@ export function strategyIds() {
 //   杠杆越高 → 价格波动被放大越多 → 止损/止盈百分比必须越小，快进快出；
 //   杠杆越低 → 可以给更大空间，等更大的止盈。
 //   所以两列都是「越激进越小、越保守越大」，与 leverage 反向。
-// 十档都保持盈亏比 ≈ 2（止盈 = 止损 × 2），各档保证金层面的风险才均衡：
+// 三档都保持盈亏比 ≈ 2（止盈 = 止损 × 2），各档保证金层面的风险才均衡：
 //   保证金亏损 ≈ 止损% × 杠杆，实测各档 36%~45%；保证金盈利 ≈ 72%~87%。
 //   （旧配置是反的：激进 4.5%/14%、保守 1.8%/3.5%，导致极激进档
 //    止损×25倍=113% 保证金，单次止损就爆仓，已修正。）
@@ -296,8 +261,8 @@ export function strategyIds() {
 //     均衡档 SL3/TP9 比旧 SL2.8/TP5.5 净收益 184.6 vs 47.5，最大回撤反而从 55% 降到 27%。
 //   仓位%/杠杆/单笔风险%/回撤上限%/每分钟单数 与 1.4.0 起的设定一致，未改。
 const RISK_PRESETS = {
-  // 十档 = 入场强度(tiers) × 资金强度(仓位/杠杆/单笔风险/回撤上限) × 出场节奏(部分止盈)。
-  // 止损/止盈**各档统一**：SL 3.2% / TP 8.5%。
+  // 三档 = 入场强度(tiers) × 资金强度(仓位/杠杆/单笔风险/回撤上限) × 出场节奏(部分止盈)。
+  // 止损/止盈**各档统一**：SL 3.2% / TP 8.5%（2026-12-01 精简为三档后沿用原十档的最优带）。
   //   依据：210 天 15m × 5 币全历史网格扫描（SL 2.2~4.5 × TP 6~13，含费 0.05%），
   //   多因子投票制的盈利集中在极窄的 SL 3.0~3.2 / TP 8.1~10 区间，且与档位无关；
   //   旧设计让 SL 从 2.5 线性拉到 4.5、TP 从 7.5 拉到 14，结果十档里有六档落在亏损区
@@ -307,16 +272,9 @@ const RISK_PRESETS = {
   //   越激进 → 仓位/杠杆/单笔风险越大、部分止盈越晚且落袋越少（让利润跑）；
   //   越保守 → 仓位/杠杆/单笔风险越小、部分止盈越早且落袋越多（先换现金）。
   // partialTakePct 必须小于 takeProfitPct，否则永远等不到触发；_test_strategy 有断言。
-  extreme:      { positionPct: 50, leverage: 20, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 4.0, maxDrawdownPct: 35, maxOrdersPerMinute: 8, partialTakePct: 7.4, partialTakeFrac: 0.25 },
   aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 3.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
-  growth:       { positionPct: 30, leverage: 18, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 2.0, maxDrawdownPct: 25, maxOrdersPerMinute: 5, partialTakePct: 6.5, partialTakeFrac: 0.35 },
-  plus:         { positionPct: 25, leverage: 17, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.8, maxDrawdownPct: 22, maxOrdersPerMinute: 5, partialTakePct: 6.0, partialTakeFrac: 0.40 },
   balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.5, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 5.5, partialTakeFrac: 0.45 },
-  even:         { positionPct: 16, leverage: 15, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.2, maxDrawdownPct: 16, maxOrdersPerMinute: 4, partialTakePct: 5.0, partialTakeFrac: 0.50 },
   steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
-  cautious:     { positionPct: 9, leverage: 13, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.8, maxDrawdownPct: 10, maxOrdersPerMinute: 3, partialTakePct: 4.2, partialTakeFrac: 0.60 },
-  conservative: { positionPct: 6, leverage: 11, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.5, maxDrawdownPct: 6, maxOrdersPerMinute: 2, partialTakePct: 3.8, partialTakeFrac: 0.65 },
-  ultra:        { positionPct: 4, leverage: 10, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.3, maxDrawdownPct: 5, maxOrdersPerMinute: 1, partialTakePct: 3.4, partialTakeFrac: 0.70 },
 };
 
 // 历史说明（1.8.1 起的旧设计，已被上面的统一 SL/TP 取代，保留注释便于追溯）：
@@ -327,14 +285,14 @@ const RISK_PRESETS = {
 
 // 返回该档位的风控边界（新对象，可直接写入 config.risk）。
 export function riskPreset(tier) {
-  const base = RISK_PRESETS[tier];
+  const base = RISK_PRESETS[normalizeTierId(tier)];
   if (!base) return null;
   return { ...base, circuitBreaker: true };
 }
 
 // 兼容旧字段：maxOrderSize / maxTotalPosition 由 positionPct 派生，不再手填。
 export function derivedRiskNote(tier) {
-  const p = RISK_PRESETS[tier];
+  const p = RISK_PRESETS[normalizeTierId(tier)];
   if (!p) return '';
   return `单笔名义上限 = 权益 × ${p.positionPct}% × ${p.leverage}x；`
     + `总仓位上限 = 权益 × ${p.positionPct}% × ${p.leverage}x × 3（约三笔满仓）`;
@@ -344,12 +302,12 @@ export function derivedRiskNote(tier) {
 // 配置读写辅助
 // ---------------------------------------------------------------------------
 
-// 当前选中的策略 + 档位（未选返回 null）。
+// 当前选中的策略 + 档位（未选返回 null）。老档位 id 会被归一化。
 export function selected(config, tier) {
   const sid = config?.strategy?.strategyId;
   const s = strategyById(sid);
   if (!s) return null;
-  const tid = tier || config?.strategy?.tier;
+  const tid = normalizeTierId(tier || config?.strategy?.tier);
   if (!TIER_IDS.includes(tid)) return null;
   return { strategy: s, tier: tid, params: { ...s.tiers[tid] } };
 }
@@ -357,22 +315,23 @@ export function selected(config, tier) {
 // 该策略在某档位下的完整参数（含风控），供界面「选择即预览」用。
 export function preview(strategyId, tier) {
   const s = strategyById(strategyId);
-  if (!s || !TIER_IDS.includes(tier)) return null;
+  const tid = normalizeTierId(tier);
+  if (!s || !TIER_IDS.includes(tid)) return null;
   return {
     strategyId,
     name: s.name,
     family: s.family,
     market: s.market,
     logic: s.logic,
-    tier,
-    tierName: tierById(tier).name,
-    params: { ...s.tiers[tier] },
-    risk: riskPreset(tier),
-    note: derivedRiskNote(tier),
+    tier: tid,
+    tierName: tierById(tid).name,
+    params: { ...s.tiers[tid] },
+    risk: riskPreset(tid),
+    note: derivedRiskNote(tid),
   };
 }
 
-// 全部 8 策略 × 10 档位的对照表（文档与界面共用同一份数据，避免两边写不一致）。
+// 全部 8 策略 × 3 档位的对照表（文档与界面共用同一份数据，避免两边写不一致）。
 export function matrix() {
   const rows = [];
   for (const s of STRATEGIES) {

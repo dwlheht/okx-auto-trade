@@ -44,9 +44,9 @@
   },
   "strategy": {
     "strategyId": "[待补充:策略选择（八选一）— donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend]",
-    "tier": "[待补充:风险档位（十选一）— extreme | aggressive | growth | plus | balanced | even | steady | cautious | conservative | ultra]",
+    "tier": "[待补充:风险档位（三选一）— aggressive | balanced | steady]",
     "bar": "1H",
-    "signalSource": "已改为策略库（8 策略 × 10 档位），不再手填阈值",
+    "signalSource": "已改为策略库（8 策略 × 3 档位），不再手填阈值",
     "openCondition": "由 engine/strategies.js 的所选策略定义（策略与档位清单见 node engine/cli.js matrix）",
     "closeCondition": "ATR 止损 / 档位止盈 / 反向通道突破",
     "positionSizing": "按实时 totalEq × 档位 positionPct/leverage/riskPerTradePct 自动换算张数（engine/sizing.js）",

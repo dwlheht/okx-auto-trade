@@ -28,7 +28,7 @@ import { parseCandles, roundToTick } from '../engine/indicators.js';
 import { contractSpec } from '../engine/strategy.js';
 import {
   TIERS, TIER_IDS, STRATEGIES, riskPreset, preview as strategyPreview,
-  matrix as strategyMatrix, derivedRiskNote, tierById, strategyById,
+  matrix as strategyMatrix, derivedRiskNote, tierById, strategyById, normalizeTierId,
 } from '../engine/strategies.js';
 import { REQUIRED_RISK_KEYS } from '../engine/risk.js';
 import {
@@ -1203,7 +1203,7 @@ function strategyCatalog() {
     matrix: strategyMatrix(),
     current: {
       strategyId: strategyById(config.strategy?.strategyId) ? config.strategy.strategyId : null,
-      tier: TIER_IDS.includes(config.strategy?.tier) ? config.strategy.tier : null,
+      tier: TIER_IDS.includes(normalizeTierId(config.strategy?.tier)) ? normalizeTierId(config.strategy.tier) : null,
       bar: config.strategy?.bar || '1H',
     },
     riskKeys: [...REQUIRED_RISK_KEYS],
@@ -1215,7 +1215,7 @@ function strategyCatalog() {
 // 关键：这只改 strategy/risk 两段，不动范围、不动开关、不动 mode —— 选完仍然不会下单。
 function applyPreset(body) {
   const strategyId = String(body?.strategyId || '');
-  const tier = String(body?.tier || '');
+  const tier = normalizeTierId(String(body?.tier || ''));
   if (!strategyById(strategyId)) throw new Error(`未知策略：${strategyId}（可选 ${STRATEGIES.map((s) => s.id).join(' / ')}）`);
   if (!TIER_IDS.includes(tier)) throw new Error(`未知档位：${tier}（可选 ${TIER_IDS.join(' / ')}）`);
 
@@ -1448,7 +1448,7 @@ function checklist() {
 
   // 策略与风控现在由「策略库 + 档位」驱动：判断依据是有没有选中、参数是否数值。
   const sid = c.strategy?.strategyId;
-  const tier = c.strategy?.tier;
+  const tier = normalizeTierId(c.strategy?.tier);
   const strategyOk = !!strategyById(sid) && TIER_IDS.includes(tier);
   const riskOk = REQUIRED_RISK_KEYS.every((k) => typeof r[k] === 'number' || typeof r[k] === 'boolean');
   const pendingRisk = REQUIRED_RISK_KEYS.filter((k) => typeof r[k] !== 'number' && typeof r[k] !== 'boolean');
@@ -1460,7 +1460,7 @@ function checklist() {
     { label: '模式设为实盘 live', ok: c.mode === 'live' },
     { label: `交易范围仅期货+合约（${allowedInstTypes(c).join('/')}），无越界标的`, ok: ex.length === 0 },
     { label: `交易目标 ≥ 1（scope.sectors ∪ 盯盘里的 SWAP/FUTURES）`, ok: pf.tradeTargets.length > 0 },
-    { label: strategyOk ? `已选策略：${strategyById(sid).name} · ${tierById(tier).name}` : '已选策略 + 档位（八选一 × 十选一）', ok: strategyOk },
+    { label: strategyOk ? `已选策略：${strategyById(sid).name} · ${tierById(tier).name}` : '已选策略 + 档位（八选一 × 三选一）', ok: strategyOk },
     { label: riskOk ? `风控 ${REQUIRED_RISK_KEYS.length} 项均为数值（已由档位自动填充）` : `风控仍有 ${pendingRisk.length} 项未填：${pendingRisk.join(', ')}`, ok: riskOk },
     { label: acct.bound ? `账户已绑定 UID ${acct.uid}（已由官方 CLI 校验）` : '账户已绑定 UID（填 UID 后点「绑定并校验」）', ok: acct.bound },
     { label: '范围/策略/风控/账户的 [待补充] 全部清除', ok: tradePending.length === 0 },

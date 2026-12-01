@@ -4,7 +4,7 @@ description: "Use when the user asks to build, configure, run, or debug OKX auto
 license: MIT
 metadata:
   author: local
-  version: "2.4.0"
+  version: "2.6.0"
   agent:
     requires:
       bins: ["okx"]
@@ -36,7 +36,7 @@ metadata:
 6. CLI 子命令用**空格**（`okx market ticker`、`okx swap place`、`okx futures place`），不要改成连字符。
 7. **盯盘货币**在配置页「自定义盯盘货币」勾选格里增删（一格一个货币，点一下即落盘 `POST /api/watch/toggle`；**候选只保留 BTC/ETH 永续两个**，手动添加时类型可选 `SWAP/FUTURES/SPOT/OPTION`）。**盯盘里的 SWAP/FUTURES 会一并纳入自动买卖扫描**（`tradeTargetsOf()` = `scope.sectors ∪ 盯盘合约`）；SPOT/OPTION 只读、不产生委托。盯盘展示清单 = `watch.symbols ∪ 已确认交易标的`。「保存配置」不会重写 `watch.symbols`。看板「管理我的关注」卡片默认折叠；**配置页的交易范围卡反过来常显、不折叠**，勾选格是紧凑网格、手动添加行收窄，别把它拉成整行长条。
 8. **行情首页**（`GET /api/market` / 设置界面「盯盘看板」）有「合约 / 现货」切换 + 每页「主流 / 我的关注」+ 涨跌%（默认 **今日涨跌** `(last-sodUtc8)/sodUtc8`，`sodUtc8` = 北京时间今日 00:00 开盘，**与 OKX App 行情列表一致**；设置页可切 **24h** 口径 `(last-open24h)/open24h`，配置项 `watch.changeBasis`，非法值回落 `today`；纯函数在 `engine/config.js` 的 `changeBasisOf`/`changePct`，界面与悬浮窗共用）。合约页「主流」固定展示 **10 个不同主流币种**的 USDT 永续：BTC / ETH / SOL / XRP / BNB / DOGE / ADA / LINK / AVAX / TRX（共 10 行，**不含交割期货**）；这份清单由 `ui/server.js` 的 `MAINSTREAM_CONTRACT` 定义，**只用于行情展示，绝不写入 `scope.sectors`、不产生信号与委托**。**现货页只是只读看行情，绝不表示可以交易现货**；把 SPOT 写进 `scope.sectors` 依旧被 400 拒绝，交易范围仍锁定 SWAP/FUTURES。表格下方跟一张 **K 线坐标图**（`GET /api/chart?instId=&bar=`，`market candles` 120 根，周期只允许 `15m/1H/4H/1D`）：默认画当前页第一行，点任意一行切过去；图表也只读，不产生信号。要判断趋势就跟这张图对齐着看，别凭想象。
-9. **策略只能从策略库选**：`engine/strategies.js` 提供 8 策略 × 10 档位。八策略：`donchian-breakout`（唐奇安突破）/ `ema-trend-pullback`（EMA 趋势回调）/ `macd-momentum`（MACD 动量 + ADX）/ `bollinger-reversion`（布林带均值回归，`ADX >= adxMax` 不做逆势）/ `dual-ma-cross`（双均线金叉死叉 + ADX 门槛）/ `volume-breakout`（量能突破，量能是硬条件）/ `keltner-breakout`（肯特纳通道突破 + ADX）/ `multi-factor-trend`（多因子趋势组合：唐奇安突破 / MACD 动量 / 双均线 / 肯特纳四源投票，ADX≥adxMin（十档 22~31，只在强趋势进场）且同向票数与净胜票达标才开仓）。十档位：`extreme/aggressive/growth/plus/balanced/even/steady/cautious/conservative/ultra`（激进→保守，严格单调收紧）。不要手改 `strategy.rules` 阈值，也不要在未选策略/档位时臆测默认值——未选时 `tradeOnce` 落 `no_strategy` 事件、零信号零下单。
+9. **策略只能从策略库选**：`engine/strategies.js` 提供 8 策略 × 3 档位（2026-12-01 由 10 档精简，老档位 id 自动归并兼容）。八策略：`donchian-breakout`（唐奇安突破）/ `ema-trend-pullback`（EMA 趋势回调）/ `macd-momentum`（MACD 动量 + ADX）/ `bollinger-reversion`（布林带均值回归，`ADX >= adxMax` 不做逆势）/ `dual-ma-cross`（双均线金叉死叉 + ADX 门槛）/ `volume-breakout`（量能突破，量能是硬条件）/ `keltner-breakout`（肯特纳通道突破 + ADX）/ `multi-factor-trend`（多因子趋势组合：唐奇安突破 / MACD 动量 / 双均线 / 肯特纳四源投票，ADX≥adxMin（三档 23~28，只在强趋势进场）且同向票数与净胜票达标才开仓）。三档位：`aggressive/balanced/steady`（激进→保守，严格单调收紧；老 id `extreme/growth/plus`→`aggressive`、`even`→`balanced`、`cautious/conservative/ultra`→`steady`）。不要手改 `strategy.rules` 阈值，也不要在未选策略/档位时臆测默认值——未选时 `tradeOnce` 落 `no_strategy` 事件、零信号零下单。
 10. **风控由档位给出**：选定档位后八项风控（`positionPct/leverage/stopLossPct/takeProfitPct/riskPerTradePct/maxDrawdownPct/maxOrdersPerMinute/circuitBreaker`）自动填入，允许手动微调；`circuitBreaker` 必须为 `true` 才允许真实下单。`maxOrderSize/maxTotalPosition` 留空即由 `positionPct × leverage` 按真实 `totalEq` 派生。
 11. 点选策略/档位 ≠ 启用：仍需「实盘」页清单全绿 + 填好程序可支配总金额，启动交易循环还要二次确认。
 12. **账户只填 UID，不填 profile 名**：`account.uid` 填 OKX 账户 UID（6-32 位纯数字），用界面「绑定并校验」或 `bind --uid <UID>` 让插件调官方 `okx account config` 读回这把 key 的真实 `uid` 逐字比对。一致才写 `account.uid + verifiedAt` 并回填 `mainUid/perm/label` 与真实权限摘要；不一致拒绝且配置不改。只填未校验 ⇒ `preflight` 阻断、`canTrade=false`。**不要替用户猜 UID，也不要把 UID 当凭据存到别处**。

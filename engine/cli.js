@@ -7,7 +7,7 @@
 //   node engine/cli.js watch      常驻盯盘
 //   node engine/cli.js trade      常驻自动买卖
 //   node engine/cli.js doctor     检查官方 CLI 是否安装、只读行情能否取到
-//   node engine/cli.js matrix     打印 8 策略 × 10 档位参数对照表
+//   node engine/cli.js matrix     打印 8 策略 × 3 档位参数对照表
 //   node engine/cli.js preset --strategy <id> --tier <id>
 //                                 应用一组策略+档位，并把该档风控写入配置文件（仍不下单）
 //   node engine/cli.js account    只读：看这把 API Key 属于哪个账户、配置 UID 是否一致
@@ -20,7 +20,7 @@ import { resolve } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { loadConfig, preflight, collectPending, refreshMsOf, REFRESH_MIN_MS } from './config.js';
 import {
-  selected, tierById, matrix, strategyById, riskPreset,
+  selected, tierById, matrix, strategyById, riskPreset, normalizeTierId,
   STRATEGIES, TIERS, strategyIds,
 } from './strategies.js';
 import { watchOnce, watchLoop } from './watch.js';
@@ -59,7 +59,7 @@ function printStatus(pf, opts = {}) {
   say(`模式(mode): ${config.mode}`);
   say(`交易范围: 仅 ${pf.allowedInstTypes.join('/')}（期货+合约）`);
 
-  // 策略库 + 档位（8 选 1 × 10 选 1）
+  // 策略库 + 档位（8 选 1 × 3 选 1）
   const sel = selected(config);
   if (sel) {
     say(`策略: ${sel.strategy.name} [${sel.strategy.id}] · 档位: ${tierById(sel.tier)?.name || sel.tier} (${sel.tier})`);
@@ -305,11 +305,11 @@ switch (cmd) {
   }
 
   case 'matrix': {
-    // 8 策略 × 10 档位完整参数对照表（与界面 /api/strategy 同一份数据）
+    // 8 策略 × 3 档位完整参数对照表（与界面 /api/strategy 同一份数据）
     const rows = matrix();
     const riskKeys = ['positionPct', 'leverage', 'stopLossPct', 'takeProfitPct',
       'riskPerTradePct', 'maxDrawdownPct', 'maxOrdersPerMinute'];
-    console.log('=== 8 策略 × 10 档位 · 参数对照表 ===');
+    console.log('=== 8 策略 × 3 档位 · 参数对照表 ===');
     console.log('（后半段为「风控边界」：选定档位后自动填入，仍可手动微调）');
     for (const s of STRATEGIES) {
       console.log(`\n【${s.name}】${s.family}  ·  ${s.id}`);
@@ -331,7 +331,7 @@ switch (cmd) {
     // 命令行应用「策略 + 档位」，并把该档风控写入配置文件（仍可手动微调）。
     // 只改 strategy/risk 两段：不动范围、不动 mode、不动开关 —— 应用后仍不会下单。
     const sid = args.strategy;
-    const tier = args.tier;
+    const tier = normalizeTierId(args.tier);
     if (!sid || !tier) {
       console.log('用法: node engine/cli.js preset --strategy <id> --tier <id>');
       console.log(`  策略可选: ${strategyIds().join(' / ')}`);
