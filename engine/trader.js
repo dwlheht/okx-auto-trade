@@ -27,7 +27,7 @@ import {
 } from './order-guard.js';
 import {
   safetyConfigOf, readSafetyState, writeSafetyState, readTripMarker, setTripMarker,
-  evaluateBudget, evaluateConsistency, evaluateStrategyFit, decideTick,
+  evaluateBudget, evaluateConsistency, classifyExposureCoverage, evaluateStrategyFit, decideTick,
 } from './safety.js';
 
 // 把 CLI orders 返回（可能是 [..] / {data:[..]} / [{data:[..]}]）拍平成行数组。
@@ -369,21 +369,32 @@ export function tradeOnce(config, { limiter } = {}) {
       const perSzMargin = match && Number(match.sz) > 0 ? Number(match.margin) / Number(match.sz) : 0;
       independentMargin += p.netSz * perSzMargin;
     }
-    // 关键：独立敞口为 0/算不出时，可能是 fills 历史被挤出（历史事故场景），
-    // 并不代表台账失真 —— 此时只记 warning，不升级 critical（否则会把正常认领的仓误熔断）。
-    // 只有「独立敞口明确 >0 且与台账显著不符」才判 critical（两份数据都可用却矛盾 = 真异常）。
+    // 关键：fills 是滚动窗口，老仓的开仓成交会被挤出 → 独立敞口可能只覆盖部分台账仓。
+    // 此时「台账 10.24 / 独立 3.74」的偏差是数据不全的假象，不是两份完整数据矛盾。
+    // 只有覆盖率 trustworthy（全覆盖 or 幽灵敞口）且偏差显著才判 critical 熔断；
+    // 部分覆盖/算不出 → 只记 warning，绝不熔断正常认领仓（2026-12-01 误熔断教训）。
     const hasIndependent = exposure.positions.length > 0 && independentMargin > 0;
+    const ledgerKeys = rec.kept
+      .filter((e) => Number(e.sz) > 0)
+      .map((e) => `${String(e.instId).toUpperCase()}|${String(e.posSide || '').toLowerCase()}`);
+    const exposureKeys = exposure.positions
+      .filter((p) => Number(p.netSz) > 0)
+      .map((p) => `${String(p.instId).toUpperCase()}|${String(p.posSide || '').toLowerCase()}`);
+    const coverage = classifyExposureCoverage({ ledgerKeys, exposureKeys });
     const cons = evaluateConsistency({
       ledgerMargin: rec.margin, independentMargin, tolerancePct: sf.exposureTolerancePct,
     });
     summary.consistency = cons;
-    if (!cons.pass && hasIndependent) {
+    summary.exposureCoverage = coverage;
+    if (!cons.pass && hasIndependent && coverage.trustworthy) {
       criticals.push({ type: 'exposure_mismatch', reason: cons.reason });
-      emit(config, 'exposure_mismatch', { reason: cons.reason, ledgerMargin: rec.margin, independentMargin, diffPct: cons.diffPct });
+      emit(config, 'exposure_mismatch', { reason: cons.reason, ledgerMargin: rec.margin, independentMargin, diffPct: cons.diffPct, coverage: coverage.kind });
     } else if (!cons.pass) {
       emit(config, 'exposure_check_unavailable', {
-        note: '独立成交敞口算不出（fills 历史可能不全）→ 不升级 critical，仅记录；台账对账仍按原逻辑',
-        ledgerMargin: rec.margin, independentMargin,
+        note: coverage.kind === 'partial'
+          ? '独立成交敞口只覆盖部分台账仓（老成交被 fills 窗口挤出）→ 偏差是数据不全假象，不升级 critical'
+          : '独立成交敞口算不出（fills 历史可能不全）→ 不升级 critical，仅记录；台账对账仍按原逻辑',
+        ledgerMargin: rec.margin, independentMargin, coverage: coverage.kind,
       });
     }
   }

@@ -125,6 +125,7 @@
 | 2.2.3 | 2026-11-30 | 勾选状态持久化：`data/loops.json` 记录 desired（用户意图），重启后自动恢复上次勾选的实盘/模拟盘循环 |
 | 2.2.4 | 2026-11-30 | 「关注的交易货币」标题实时标注当前编辑盘与两盘标的数，避免切模式时误以为设定被改 |
 | 2.2.7 | 2026-11-30 | README 双版本：新增 `scripts/readme-variants.mjs` 与 `scripts/pack.sh` —— 完整版 README 留档到下载目录，缺省版（去掉「策略库与风险档位」原理介绍、保留安全边界）作为包内 README.md；新增 `engine/_test_readme.mjs` 锁住裁剪锚点 |
+| 2.8.4 | 2026-12-01 | bug 修复：一致性校验误熔断 —— fills 滚动窗口挤出老仓开仓成交，独立敞口只看到新单(3.74)漏算两笔老仓(10.24)，偏差63.5%被判 critical 熔断。抽出 classifyExposureCoverage() 纯函数（full/ghost 可信、partial 只覆盖部分降级 warning 不熔断），trader.js 一致性校验接入覆盖率判定；加 _test_exposure_coverage.mjs 5 项回归。全量测试绿 |
 | 2.8.3 | 2026-12-01 | bug 修复：手动添加期货标的不生效——placeholder 写死已到期合约 BTC-USD-261127，用户照抄被 assertInstrumentExists 拒绝；改为当前环境实时候选下拉（datalist）+ 新增 /api/available-instruments（5分钟缓存、过滤非 live），修正 placeholder 与提示文案。加 _test_available_instruments.mjs 5 项回归。全量测试绿 |
 | 2.8.2 | 2026-12-01 | bug 修复：「我的仓位」不显示实盘认领仓 —— 显示层 programPositions 用 entry.ts（认领时间）算成交净额，原始开仓被时间过滤 → net=0 → 误判已平仓隐藏；交易所实仓明明还持有。抽出 programPositionVisible() 纯函数（fail-closed：有实仓就显示，只有确实看到开仓+等量平仓且交易所无仓才隐藏），ui/server.js 与测试共用；加 _test_position_visible.mjs 6 项回归。全量测试绿 |
 | 2.8.1 | 2026-12-01 | bug 修复：2.8.0 安全内核 `tradeOnce` 的 TDZ 崩溃 —— `const sf = safetyConfigOf(config)` 初始化在 407 行，但 350 行的一致性校验就用到 `sf`，导致 `ReferenceError: Cannot access 'sf' before initialization`；讽刺的是熔断机制如实触发（3 次循环异常→熔断停循环），证明内核生效但根因在初始化顺序。把 sf/safetyTrip/safetyState/criticals 整块前移到 `tradeOnce` 开头；又发现熔断检查块访问 `summary` 早于其定义（第二个 TDZ），一并移到 summary 之后。清除误熔断标记。全量测试绿 |

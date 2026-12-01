@@ -180,6 +180,26 @@ export function evaluateConsistency({ ledgerMargin, independentMargin, tolerance
   return { pass: true, reason: null, diffPct };
 }
 
+// 独立成交敞口的「可信度」判定（2026-12-01 误熔断修复）：
+// fills 是滚动窗口，老仓的开仓成交会被挤出 → 独立敞口只能看到部分台账仓。
+// 此时「台账 10.24 / 独立 3.74」的偏差是数据不全的假象，不是两份完整数据矛盾。
+// 只有两种情况的偏差才可判 critical：
+//   (a) full  —— 独立敞口覆盖了全部台账仓（每笔台账 key 都在 exposure 里有非零净额）；
+//   (b) ghost —— 独立敞口出现台账里根本没有的持仓（幽灵敞口，比台账多）。
+// 部分覆盖（只看到新单、老成交被挤出）→ partial，降级 warning，不熔断。
+// ledgerKeys / exposureKeys 形如 "INSTID|posSide"（均大写 instId、小写 posSide）。
+export function classifyExposureCoverage({ ledgerKeys, exposureKeys }) {
+  const L = Array.isArray(ledgerKeys) ? new Set(ledgerKeys.map(String)) : new Set();
+  const E = Array.isArray(exposureKeys) ? new Set(exposureKeys.map(String)) : new Set();
+  const ghost = [...E].some((k) => !L.has(k));           // 独立看到台账没有的仓 → 幽灵敞口
+  const missing = [...L].filter((k) => !E.has(k));       // 台账有但独立看不到的仓
+  const coverage = L.size === 0 ? 0 : (L.size - missing.length) / L.size;
+  let kind = 'partial';
+  if (ghost) kind = 'ghost';
+  else if (L.size > 0 && missing.length === 0) kind = 'full';
+  return { kind, coverage, ghost, missing, trustworthy: kind === 'full' || kind === 'ghost' };
+}
+
 // 节点③策略适配：fit=poor → 拒单；数据不可用/中性 → 放行（策略择时非资金红线，fail-open）。
 export function evaluateStrategyFit({ fit, reason }) {
   if (fit === 'poor') return { pass: false, reason: reason || '策略与当前行情明确不匹配（fit=poor）' };
