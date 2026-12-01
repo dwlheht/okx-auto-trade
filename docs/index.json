@@ -97,6 +97,18 @@
       },
       "versions": [
         {
+          "version": "2.4.0",
+          "publishTimestamp": 1796087224,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade",
+            "commit": "9f19b951b3f2bfd370726dd821975e49895a4d5e"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.2.8",
           "publishTimestamp": 1796023318,
           "source": {
