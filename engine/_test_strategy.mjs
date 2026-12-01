@@ -75,6 +75,10 @@ t('riskPreset 出场三件套单调：部分止盈越保守越早、落袋越多
     assert.ok(p.partialTakeFrac > 0 && p.partialTakeFrac < 1, 'partialTakeFrac 必须落在 (0,1)');
     // 保证金层面的止损不能爆仓：SL% × 杠杆 < 100%。
     assert.ok(p.stopLossPct * p.leverage < 100, `${JSON.stringify(p)} 单次止损不会吃掉全部保证金`);
+    // 2026-12-01 封顶 20x：逐仓爆仓距离 = 100/杠杆 - 维持保证金率(1%) 必须大于止损线，
+    // 否则止损单尚未触发就先被强平。20x 时爆仓距离 4.0% > SL 3.2%，留 0.8% 插针余量。
+    assert.ok((100 / p.leverage - 1) > p.stopLossPct,
+      `${JSON.stringify(p)} 爆仓距离必须大于止损线，止损要先于强平触发`);
   }
 });
 t('selected 未选/选了无效档位都返回 null（不猜默认）', () => {
@@ -357,7 +361,13 @@ console.log('\n[9] 多因子投票制参数结构（替代旧四重硬 AND）');
   t('balanced = 2 票同向、净胜 1', () => {
     assert.equal(mft.tiers.balanced.voteThreshold, 2);
     assert.equal(mft.tiers.balanced.voteMinNet, 1);
-    assert.equal(mft.tiers.balanced.adxMin, 22);
+    assert.equal(mft.tiers.balanced.adxMin, 26);
+  });
+  t('十档 adxMin 严格递增且落在甜点区 22~31（消除弱趋势假信号）', () => {
+    const ids = ['extreme','aggressive','growth','plus','balanced','even','steady','cautious','conservative','ultra'];
+    const vals = ids.map((id) => mft.tiers[id].adxMin);
+    assert.deepEqual(vals, [22,23,24,25,26,27,28,29,30,31]);
+    for (let i = 1; i < vals.length; i++) assert.ok(vals[i] > vals[i-1], `adxMin 档位 ${i} 应递增`);
   });
   t('四子策略参数齐全（donchian/macd/dualMa/keltner）', () => {
     const p = mft.tiers.balanced;

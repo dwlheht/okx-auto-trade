@@ -1,19 +1,54 @@
 // ui/ws_price.js
-// OKX 公开 WebSocket 实时行情进程：订阅关注币的 tickers 频道，毫秒级推送，
-// 写入价格快照文件供面板主进程读取。相比 CLI 轮询（冷启动 1.4~3s、抖动大），
-// WS 推送稳定实时（每秒约 15 次），真正做到浮层数字 3 秒内（实际亚秒级）刷新。
-// 无需登录（公开频道），只需币对列表。断线自动重连。
+// OKX 实时行情进程（双通道，主备自动切换）：
+//   主通道：直连公开 WebSocket（wss://ws.okx.com），tickers 频道毫秒级推送，无需登录。
+//   备通道：官方 CLI 的 Pilot 代理节点拉 market.tickers（直连被劫持/不通时自动降级）。
+// 两通道写入同一份快照文件（结构完全一致：{ts, idx}，idx[instId]=OKX ticker row），
+// 面板主进程只读快照，无需感知主备切换，也无需 spawnSync。
+//
+// 切换规则：
+//   · 启动先试 WS；连接失败 / 连续出错 / 连上但 15s 无数据 → 降级到 Pilot。
+//   · Pilot 模式下每 60s 后台重试 WS；一旦 WS 能收到数据 → 自动切回直连并停掉 Pilot 轮询。
+//   · 全程只写快照，不碰交易/下单逻辑。
 //
 // 用法: node ui/ws_price.js <configPath> <snapshotFile>
-import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { preflight } from '../engine/config.js';
+import { market } from '../engine/okx.js';
 
 const [configPath, outFile] = process.argv.slice(2);
 const WS_URL = 'wss://ws.okx.com:443/ws/v5/public';   // 8443 即将退役，用 443
 const PING_INTERVAL = 25000;   // OKX 建议 25s 心跳，防连接被断
 const RESUBSCRIBE_MS = 20000;  // 每 20s 重读关注列表，动态补订阅新加的币
 
-// 每次都重读配置文件（不缓存）——用户在界面上加关注币后，无需重启本进程即可订阅。
+// —— 主备切换参数（可用环境变量覆盖以便测试，生产走默认值）——
+const envNum = (name, def) => {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : def;
+};
+const WS_FAIL_THRESHOLD = envNum('OKX_WS_FAIL_THRESHOLD', 2);      // WS 连续失败 N 次后降级
+const WS_DATA_TIMEOUT = envNum('OKX_WS_DATA_TIMEOUT', 15000);      // 连上但这么久没收到 ticker，视为假连接，降级
+const WATCH_TICK = envNum('OKX_WS_WATCH_TICK', 5000);              // 无数据检测的轮询间隔
+const WS_RECONNECT_DELAY = envNum('OKX_WS_RECONNECT_DELAY', 3000); // 降级前 WS 重连间隔
+const PILOT_INTERVAL = envNum('OKX_PILOT_INTERVAL', 5000);         // Pilot 降级通道的轮询间隔（SWAP 全市场约 0.6s/次）
+const WS_RETRY_IN_PILOT = envNum('OKX_WS_RETRY_IN_PILOT', 60000);  // Pilot 模式下每隔多久尝试恢复 WS
+
+let mode = 'ws';                  // 'ws'（主）| 'pilot'（备）
+let wsFailCount = 0;
+let lastDataAt = 0;
+let intentionalClose = false;     // 主动关闭 WS 时抑制 onclose 触发的失败计数
+let connecting = false;
+
+let subscribed = new Set();       // 当前已订阅的币，用于找出新增
+let idx = {};                     // instId -> ticker row（内存累积）
+let lastWrite = 0;
+const WRITE_THROTTLE = 300;       // 最多每 300ms 写一次盘，避免磁盘 IO 过高
+let ws = null;
+let pingTimer = null;
+let watchTimer = null;
+let pilotTimer = null;
+let wsRetryTimer = null;
+
+// 每次都重读配置文件（不缓存）——用户在界面上加关注币后，无需重启本进程即可生效。
 function readConfig() {
   try { return JSON.parse(readFileSync(configPath, 'utf8')); }
   catch (e) { console.error('[ws-price] 读配置失败:', e.message); return null; }
@@ -35,8 +70,20 @@ function instIdsOf() {
   return [...ids].filter((x) => /^[A-Z0-9-]+$/.test(x)).slice(0, 80);
 }
 
-let subscribed = new Set();   // 当前已订阅的币，用于找出新增
+// 关注币涉及的 instType：用于 Pilot 降级时只拉需要的类型，避免无谓的 CLI 调用。
+// instId 规则：-SWAP 结尾是永续；-\d{6} 结尾是交割；其余按现货处理。
+function instTypesNeeded() {
+  const types = new Set(['SWAP']);  // 兜底币全是 SWAP，至少拉 SWAP
+  for (const id of instIdsOf()) {
+    if (/-SWAP$/.test(id)) types.add('SWAP');
+    else if (/-\d{6}$/.test(id)) types.add('FUTURES');
+    else types.add('SPOT');
+  }
+  return [...types];
+}
+
 function subscribe(newIds) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   const args = newIds.map((instId) => ({ channel: 'tickers', instId }));
   if (!args.length) return;
   ws.send(JSON.stringify({ op: 'subscribe', args }));
@@ -57,12 +104,6 @@ function resubscribe() {
   }
 }
 
-let idx = {};              // instId -> ticker row（内存累积）
-let lastWrite = 0;
-const WRITE_THROTTLE = 300;  // 最多每 300ms 写一次盘，避免磁盘 IO 过高
-let ws = null;
-let pingTimer = null;
-
 function writeSnapshot(force) {
   const now = Date.now();
   if (!force && now - lastWrite < WRITE_THROTTLE) return;
@@ -77,31 +118,54 @@ function writeSnapshot(force) {
   }
 }
 
-function connect() {
-  console.log(`[ws-price] 连接 ${WS_URL}...`);
-  try {
-    ws = new WebSocket(WS_URL);
-  } catch (e) {
-    console.error('[ws-price] WebSocket 创建失败:', e.message);
-    return setTimeout(connect, 3000);
-  }
+// ---------------- 主通道：WebSocket ---------------------------------------
+function clearWsTimers() {
+  clearInterval(pingTimer); pingTimer = null;
+  clearInterval(watchTimer); watchTimer = null;
+}
 
-  ws.onopen = () => {
-    console.log('[ws-price] 已连接，发送订阅');
+function openWs() {
+  if (connecting || (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))) return;
+  connecting = true;
+  intentionalClose = false;
+  console.log(`[ws-price] 连接 ${WS_URL}...`);
+  let sock;
+  try {
+    sock = new WebSocket(WS_URL);
+  } catch (e) {
+    connecting = false;
+    console.error('[ws-price] WebSocket 创建失败:', e.message);
+    return handleWsFailure();
+  }
+  ws = sock;
+
+  sock.onopen = () => {
+    connecting = false;
+    wsFailCount = 0;
+    lastDataAt = Date.now();
+    console.log('[ws-price] WS 已连接，发送订阅');
     subscribed = new Set();   // 新连接重置订阅集合
     subscribe(instIdsOf());
     // 心跳 + 定期重扫关注列表（动态补订阅新加的币）
     clearInterval(pingTimer);
     pingTimer = setInterval(() => {
-      if (ws && ws.readyState !== WebSocket.OPEN) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send('ping');
       resubscribe();
     }, PING_INTERVAL);
-    // 首次 20s 后就扫一次，让刚加的币尽快生效
     setTimeout(resubscribe, RESUBSCRIBE_MS);
+    // 无数据检测：连上却收不到 ticker（假连接/被劫持）时及时降级
+    clearInterval(watchTimer);
+    watchTimer = setInterval(() => {
+      if (mode !== 'ws' || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - lastDataAt > WS_DATA_TIMEOUT) {
+        console.warn(`[ws-price] WS ${WS_DATA_TIMEOUT / 1000}s 无数据，判定不可用`);
+        demoteToPilot();
+      }
+    }, WATCH_TICK);
   };
 
-  ws.onmessage = (e) => {
+  sock.onmessage = (e) => {
     let j;
     try { j = JSON.parse(e.data); } catch { return; }
     if (j.event === 'error' || (j.code && j.code !== '0')) {
@@ -112,21 +176,112 @@ function connect() {
       for (const row of j.data) {
         if (row && row.instId) idx[row.instId] = row;
       }
-      writeSnapshot(false);
+      lastDataAt = Date.now();
+      if (mode === 'pilot') {
+        promoteToWs();   // 备通道运行期间 WS 恢复了，切回直连
+      } else {
+        writeSnapshot(false);
+      }
     }
   };
 
-  ws.onerror = (e) => {
+  sock.onerror = (e) => {
     console.error('[ws-price] WS 错误:', e.message || e.type);
   };
 
-  ws.onclose = (e) => {
-    console.log(`[ws-price] 连接关闭 (${e.code}), 3 秒后重连`);
-    clearInterval(pingTimer);
-    ws = null;
-    setTimeout(connect, 3000);
+  sock.onclose = (e) => {
+    connecting = false;
+    clearWsTimers();
+    if (ws === sock) ws = null;
+    if (intentionalClose) return;   // 主动降级关闭，交给状态机处理
+    console.log(`[ws-price] WS 连接关闭 (${e.code})`);
+    handleWsFailure();
   };
 }
 
-console.log('[ws-price] 启动（OKX WebSocket 实时行情）');
-connect();
+function handleWsFailure() {
+  wsFailCount++;
+  if (mode === 'pilot') return;   // 备通道已在工作，恢复重试由 wsRetryTimer 负责
+  if (wsFailCount >= WS_FAIL_THRESHOLD) {
+    demoteToPilot();
+  } else {
+    console.log(`[ws-price] WS 失败 ${wsFailCount}/${WS_FAIL_THRESHOLD}，${WS_RECONNECT_DELAY / 1000}s 后重连`);
+    setTimeout(openWs, WS_RECONNECT_DELAY);
+  }
+}
+
+// 主动关闭 WS（抑制 onclose 的失败计数与自动重连）
+function closeWsQuietly() {
+  intentionalClose = true;
+  clearWsTimers();
+  if (ws) {
+    try { ws.close(); } catch { /* ignore */ }
+    ws = null;
+  }
+  connecting = false;
+}
+
+// ---------------- 备用通道：CLI Pilot --------------------------------------
+function pilotFetch() {
+  const config = readConfig();
+  if (!config) return;
+  const want = new Set(instIdsOf());
+  let got = 0;
+  let touched = 0;
+  for (const type of instTypesNeeded()) {
+    try {
+      const r = market.tickers(config, type);
+      const arr = r.ok ? (Array.isArray(r.data) ? r.data : (r.data?.data || [])) : [];
+      for (const row of arr) {
+        if (!row || !row.instId) continue;
+        // 只写关注的币，与主通道订阅范围一致（快照体积可控）
+        if (want.has(String(row.instId).toUpperCase())) { idx[row.instId] = row; touched++; }
+      }
+      got++;
+    } catch (e) {
+      console.error(`[ws-price] Pilot 拉 ${type} 失败:`, e.message);
+    }
+  }
+  if (touched) writeSnapshot(true);
+  if (got) lastDataAt = Date.now();
+}
+
+function startPilotLoop() {
+  if (pilotTimer) return;
+  pilotFetch();
+  pilotTimer = setInterval(pilotFetch, PILOT_INTERVAL);
+  // 后台定期尝试恢复 WS
+  clearInterval(wsRetryTimer);
+  wsRetryTimer = setInterval(() => {
+    if (mode !== 'pilot') return;
+    console.log('[ws-price] Pilot 模式下尝试恢复 WS...');
+    openWs();
+  }, WS_RETRY_IN_PILOT);
+}
+
+function stopPilotLoop() {
+  clearInterval(pilotTimer); pilotTimer = null;
+  clearInterval(wsRetryTimer); wsRetryTimer = null;
+}
+
+// ---------------- 状态切换 -------------------------------------------------
+function demoteToPilot(reason) {
+  if (mode === 'pilot') return;
+  console.warn(`[ws-price] 降级到 Pilot 备用通道${reason ? `（${reason}）` : ''}`);
+  mode = 'pilot';
+  closeWsQuietly();
+  startPilotLoop();
+}
+
+function promoteToWs() {
+  if (mode === 'ws') return;
+  console.log('[ws-price] WS 恢复，切回直连通道，停止 Pilot 轮询');
+  mode = 'ws';
+  stopPilotLoop();
+  wsFailCount = 0;
+  lastDataAt = Date.now();
+  writeSnapshot(true);
+}
+
+console.log('[ws-price] 启动（直连 WS 优先，失败降级 Pilot 备用通道）');
+openWs();

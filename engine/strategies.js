@@ -232,21 +232,24 @@ export const STRATEGIES = Object.freeze([
     logic: [
       '投票：donchian 突破（25 根）+ macd 动量（ADX≥adxMin 且柱扩张）+ dual-ma 金叉（10/50）+ keltner 突破（24,2×），各投 +1多/-1空/0弃权',
       '开仓：同方向票数 ≥ voteThreshold（默认 2）且同向票 - 反向票 ≥ voteMinNet（默认 1）',
-      'ADX 门槛统一为 adxMin（默认 22，与 macd/dualMa/keltner 子策略一致）',
+      'ADX 门槛统一为 adxMin（十档 22~31，只在强趋势进场；弱趋势假信号多，2026-12-01 整体上移）',
       '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
     ],
     indicators: ['macd', 'adx', 'donchian', 'ema', 'keltner', 'atr', 'candles'],
     tiers: {
-      extreme:      { adxPeriod: 14, adxMin: 18, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 1.8 },
-      aggressive:   { adxPeriod: 14, adxMin: 19, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.0 },
-      growth:       { adxPeriod: 14, adxMin: 20, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.0 },
-      plus:         { adxPeriod: 14, adxMin: 21, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.1 },
-      balanced:     { adxPeriod: 14, adxMin: 22, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.2 },
-      even:         { adxPeriod: 14, adxMin: 23, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.3 },
-      steady:       { adxPeriod: 14, adxMin: 24, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.5 },
-      cautious:     { adxPeriod: 14, adxMin: 25, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.7 },
-      conservative: { adxPeriod: 14, adxMin: 26, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 20, atrMult: 3.0 },
-      ultra:        { adxPeriod: 14, adxMin: 28, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 20, atrMult: 3.2 },
+      // ADX 门槛 2026-12-01 整体上移到甜点区 22→31：旧值 18~21 落在弱趋势区，
+      // 210 天 BTC/ETH 回测显示 adx<22 时方向正确率仅 39%、止损笔数是甜点区的近 2 倍；
+      // 反向做更亏（−39.6%）证明不是方向反了，是弱趋势假信号太多，唯有提高门槛有效。
+      extreme:      { adxPeriod: 14, adxMin: 22, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 1.8 },
+      aggressive:   { adxPeriod: 14, adxMin: 23, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.0 },
+      growth:       { adxPeriod: 14, adxMin: 24, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.0 },
+      plus:         { adxPeriod: 14, adxMin: 25, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.1 },
+      balanced:     { adxPeriod: 14, adxMin: 26, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.2 },
+      even:         { adxPeriod: 14, adxMin: 27, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.3 },
+      steady:       { adxPeriod: 14, adxMin: 28, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.5 },
+      cautious:     { adxPeriod: 14, adxMin: 29, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.7 },
+      conservative: { adxPeriod: 14, adxMin: 30, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 20, atrMult: 3.0 },
+      ultra:        { adxPeriod: 14, adxMin: 31, voteThreshold: 3, voteMinNet: 2, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 20, atrMult: 3.2 },
     },
   },
 ]);
@@ -266,8 +269,12 @@ export function strategyIds() {
 // 名义金额（单笔上限、总仓位上限）由引擎在运行时按实时 totalEq 派生。
 // 10 档严格单调收紧：positionPct / leverage / riskPerTradePct 递减。
 //
-// 杠杆四锚点（用户定）：极端 25x、激进 20x、平衡 15x、保守 10x。
-// 中间档按单调曲线填充：25 / 20 / 18 / 16 / 15 / 14 / 13 / 11 / 10 / 8。
+// 杠杆四锚点（2026-12-01 用户定，封顶 20x）：极端 20x、平衡 16x、保守 10x。
+// 十档按单调曲线填充：20 / 19 / 18 / 17 / 16 / 15 / 14 / 13 / 11 / 10。
+//   依据：风险预算绑定机制下单笔收益与杠杆无关（8~30x 扫净收益完全相同），
+//   杠杆只放大保证金占用与爆仓风险。策略有效止损 3.2%，30x 逐仓爆仓距离仅
+//   2.33%（1/30−维持保证金 1%）< 止损线 → 止损单尚未触发就先强平，部分止盈/移损全失效。
+//   封顶 20x 时爆仓距离 4.0% > 3.2% 止损，留 0.8% 插针余量，止损始终先于爆仓触发。
 // 注意：杠杆只影响**新开仓**——开仓前调 okx swap leverage 设置，已开仓位
 // （含台账里的历史单）保持原杠杆不动，平仓路径也绝不改杠杆。
 //
@@ -300,16 +307,16 @@ const RISK_PRESETS = {
   //   越激进 → 仓位/杠杆/单笔风险越大、部分止盈越晚且落袋越少（让利润跑）；
   //   越保守 → 仓位/杠杆/单笔风险越小、部分止盈越早且落袋越多（先换现金）。
   // partialTakePct 必须小于 takeProfitPct，否则永远等不到触发；_test_strategy 有断言。
-  extreme:      { positionPct: 50, leverage: 25, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 4.0, maxDrawdownPct: 35, maxOrdersPerMinute: 8, partialTakePct: 7.4, partialTakeFrac: 0.25 },
-  aggressive:   { positionPct: 40, leverage: 20, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 3.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
+  extreme:      { positionPct: 50, leverage: 20, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 4.0, maxDrawdownPct: 35, maxOrdersPerMinute: 8, partialTakePct: 7.4, partialTakeFrac: 0.25 },
+  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 3.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
   growth:       { positionPct: 30, leverage: 18, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 2.0, maxDrawdownPct: 25, maxOrdersPerMinute: 5, partialTakePct: 6.5, partialTakeFrac: 0.35 },
-  plus:         { positionPct: 25, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.8, maxDrawdownPct: 22, maxOrdersPerMinute: 5, partialTakePct: 6.0, partialTakeFrac: 0.40 },
-  balanced:     { positionPct: 20, leverage: 15, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.5, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 5.5, partialTakeFrac: 0.45 },
-  even:         { positionPct: 16, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.2, maxDrawdownPct: 16, maxOrdersPerMinute: 4, partialTakePct: 5.0, partialTakeFrac: 0.50 },
-  steady:       { positionPct: 12, leverage: 13, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
-  cautious:     { positionPct: 9, leverage: 11, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.8, maxDrawdownPct: 10, maxOrdersPerMinute: 3, partialTakePct: 4.2, partialTakeFrac: 0.60 },
-  conservative: { positionPct: 6, leverage: 10, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.5, maxDrawdownPct: 6, maxOrdersPerMinute: 2, partialTakePct: 3.8, partialTakeFrac: 0.65 },
-  ultra:        { positionPct: 4, leverage: 8, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.3, maxDrawdownPct: 5, maxOrdersPerMinute: 1, partialTakePct: 3.4, partialTakeFrac: 0.70 },
+  plus:         { positionPct: 25, leverage: 17, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.8, maxDrawdownPct: 22, maxOrdersPerMinute: 5, partialTakePct: 6.0, partialTakeFrac: 0.40 },
+  balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.5, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 5.5, partialTakeFrac: 0.45 },
+  even:         { positionPct: 16, leverage: 15, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.2, maxDrawdownPct: 16, maxOrdersPerMinute: 4, partialTakePct: 5.0, partialTakeFrac: 0.50 },
+  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 1.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
+  cautious:     { positionPct: 9, leverage: 13, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.8, maxDrawdownPct: 10, maxOrdersPerMinute: 3, partialTakePct: 4.2, partialTakeFrac: 0.60 },
+  conservative: { positionPct: 6, leverage: 11, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.5, maxDrawdownPct: 6, maxOrdersPerMinute: 2, partialTakePct: 3.8, partialTakeFrac: 0.65 },
+  ultra:        { positionPct: 4, leverage: 10, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 0.3, maxDrawdownPct: 5, maxOrdersPerMinute: 1, partialTakePct: 3.4, partialTakeFrac: 0.70 },
 };
 
 // 历史说明（1.8.1 起的旧设计，已被上面的统一 SL/TP 取代，保留注释便于追溯）：
