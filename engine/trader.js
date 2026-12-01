@@ -8,7 +8,7 @@
 //   3) 下单前统一把止损止盈挂上（slTriggerPx / tpTriggerPx），不是裸市价单
 //   4) 只用「程序自己的仓位」算已用敞口 —— 用户手工开的仓既不计额度、也不阻拦程序
 //   5) 新增 engine.budgetUsd 硬上限：程序累计占用保证金不能超过这笔钱
-import { preflight, isAllowedInstType, deriveRiskCaps } from './config.js';
+import { preflight, isAllowedInstType, deriveRiskCaps, reloadLoopConfig } from './config.js';
 import { scanDetailed, equityOf } from './strategy.js';
 import { riskCheck } from './risk.js';
 import { trade, account } from './okx.js';
@@ -762,42 +762,67 @@ export function tradeOnce(config, { limiter } = {}) {
 }
 
 // 常驻循环（自动买卖）。intervalMs 由 watch.intervalMs 控制。
-export async function tradeLoop(config, { signal } = {}) {
-  const lim = makeRateLimiter(Number(config.risk?.maxOrdersPerMinute) || 5);
-  const interval = Math.max(1000, Number(config.watch?.intervalMs || 15000));
-  const sf = safetyConfigOf(config);
+// 热更新：每轮开头从 configFile（运行副本）重读配置，改输入框后下一轮即生效，无需重启进程。
+// 安全约束：台账/日志路径在启动时锁定，重读时被强制覆盖回原值 —— 防止路径漂移导致
+//   熔断状态/台账丢失（这是比「参数即时生效」更高优先级的硬约束）。
+export async function tradeLoop(config, { signal, configFile } = {}) {
+  // 启动时锁定台账/日志路径。热更新只允许改「参数」，不允许改「状态文件在哪」。
+  const lockedLedger = config?.engine?.programLedger;
+  const lockedLog = config?.engine?.logPath;
+  let cfg = config;
+  let limMax = Number(cfg.risk?.maxOrdersPerMinute) || 5;
+  let lim = makeRateLimiter(limMax);
   let timer = null;
   let halted = false;
+
+  // 每轮重读运行副本。失败（文件半写/短暂不可读）时静默沿用上一份配置 fail-safe，
+  // 不 emit 错误日志 —— 原子写已把半写窗口压到最小，避免抖动刷屏淹没真正的错误。
+  const reload = () => {
+    if (!configFile) return;
+    const fresh = reloadLoopConfig(configFile, { programLedger: lockedLedger, logPath: lockedLog });
+    if (!fresh) return; // 半写/短暂不可读 → 沿用旧 cfg，fail-safe
+    cfg = fresh;
+    const wantMax = Number(cfg.risk?.maxOrdersPerMinute) || 5;
+    if (wantMax !== limMax) { lim = makeRateLimiter(wantMax); limMax = wantMax; }
+  };
+
   const halt = (reason) => {
     halted = true;
-    if (timer) { clearInterval(timer); timer = null; }
-    emit(config, 'trade_loop_halted', { reason });
+    if (timer) { clearTimeout(timer); timer = null; }
+    emit(cfg, 'trade_loop_halted', { reason });
     process.exitCode = 42; // 非 0：面板/运维据此识别是安全熔断退出
   };
   const run = () => {
     if (signal?.aborted || halted) return;
+    reload();                       // 热更新：先重读配置
+    const sf = safetyConfigOf(cfg); // 安全配置也按最新值重算
     try {
-      const s = tradeOnce(config, { limiter: lim });
+      const s = tradeOnce(cfg, { limiter: lim });
       // 成功路径：tradeOnce 内部已完整维护 safetyState（拒单/错误/critical/熔断判定）。
       // 这里绝不重复 decideTick —— 否则 rejected:0 会误清刚累计的拒单数。
       if (s?.safetyTripped) halt(s.safetyTripReason || s.safety?.reason || '安全熔断');
     } catch (e) {
-      emit(config, 'trade_loop_error', { error: String(e.stack || e) });
+      emit(cfg, 'trade_loop_error', { error: String(e.stack || e) });
       // tradeOnce 抛异常 → 内部 decideTick 没跑到，这里补记「循环异常」累计。
       // 必须重新读文件（tradeOnce 各轮会改写它），不能用过时闭包值。
       if (sf.enabled) {
-        const cur = readSafetyState(config);
+        const cur = readSafetyState(cfg);
         const d = decideTick(cur, { placed: 0, rejected: 0, errors: 1 }, sf);
-        writeSafetyState(config, d.state);
+        writeSafetyState(cfg, d.state);
         if (d.action === 'trip') {
-          setTripMarker(config, true, { reason: `循环异常累计熔断：${d.reason}`, kind: 'critical' });
-          alert(config, 'critical', `自动买卖循环连续异常，已熔断停止：${d.reason}`);
+          setTripMarker(cfg, true, { reason: `循环异常累计熔断：${d.reason}`, kind: 'critical' });
+          alert(cfg, 'critical', `自动买卖循环连续异常，已熔断停止：${d.reason}`);
           halt(d.reason);
         }
       }
+    } finally {
+      // 动态间隔：每轮结束后按当前 intervalMs 重新调度，让「间隔 ms」改动也即时生效。
+      if (!halted && !signal?.aborted) {
+        const iv = Math.max(1000, Number(cfg.watch?.intervalMs) || 15000);
+        timer = setTimeout(run, iv);
+      }
     }
   };
-  run();
-  if (!halted && !signal?.aborted) timer = setInterval(run, interval);
-  return () => { if (timer) clearInterval(timer); };
+  run(); // 立即跑第一轮（原 setInterval 是等一个周期才首跑，这里保持即时性）
+  return () => { if (timer) clearTimeout(timer); };
 }

@@ -1109,8 +1109,8 @@ async function loadRegime(){
   renderStrategyPick();
 }
 
-function selectStrategy(id){ SEL_STRAT = (SEL_STRAT===id? null : id); markDirty(); renderStrategyPick(); }
-function selectTier(id){ SEL_TIER = (SEL_TIER===id? null : id); markDirty(); renderStrategyPick(); }
+function selectStrategy(id){ SEL_STRAT = (SEL_STRAT===id? null : id); markDirty(); renderStrategyPick(); scheduleAutoSave(); }
+function selectTier(id){ SEL_TIER = (SEL_TIER===id? null : id); markDirty(); renderStrategyPick(); scheduleAutoSave(); }
 
 function renderStrategyPick(){
   if(!STRAT_CAT) return;
@@ -1560,19 +1560,25 @@ function setEngineMode(k){
 }
 
 // ---------- config save ----------
-function buildConfigFromForm(){
+function buildConfigFromForm(opts={}){
   // 两种编辑方式：改了「原始配置」就整份采用它；否则用分区表单覆盖对应字段。
+  // opts.base：自动保存时传服务端最新 config（本地 CUR 可能陈旧，会覆盖刚勾选的范围/关注）。
+  // opts.skipUid：自动保存不动 UID（UID 由「绑定」按钮专管，避免输入中被写入并清验证）。
+  const BASE = opts.base || CUR;
   const rawText = document.getElementById('f_raw').value;
   let base;
   try{ base = JSON.parse(rawText||'{}'); }
   catch(e){ throw new Error('原始配置 JSON 解析失败: '+e.message); }
-  const rawEdited = rawText.trim() !== JSON.stringify(CUR,null,2).trim();
+  // 自动保存永远按分区表单覆盖，不看 raw 框（raw 框可能是上一次 fillForm 的旧快照，
+  // 用它整份提交会把刚勾选的范围/关注覆盖回旧值）。手动点保存仍尊重 raw 框编辑。
+  const rawEdited = !opts.ignoreRaw && rawText.trim() !== JSON.stringify(BASE,null,2).trim();
   if(rawEdited) return base;
 
-  const c = structuredClone(CUR||base);
+  const c = structuredClone(BASE||base);
   const g=(id)=>document.getElementById(id).value;
   // 账户 UID：只在用户改了输入框时才写入（绑定状态由「绑定并校验」负责落盘）
-  {
+  // 自动保存时跳过：UID 由「绑定」按钮专管，避免输入半截时被顺带写入并清掉验证状态。
+  if(!opts.skipUid){
     const uid = g('f_uid').trim();
     c.account = { ...(c.account||{}) };
     if(uid && uid !== String(c.account.uid||'').trim()){ c.account.uid = uid; c.account.verifiedAt = ''; }
@@ -1688,6 +1694,52 @@ async function saveConfig(){
     await loadState();
     if(r.sync && (r.sync.synced||[]).length) await loadPositions();
   }catch(e){ showMsg('cfgMsg','保存失败: '+e.message,false); }
+}
+
+// ---------- 改完输入框即生效（无需点保存）----------
+// 用户改风控数字/策略/档位/AI 字段后，防抖自动提交到 /api/config；
+// 服务端保存后重建双盘运行副本，交易循环每轮重读运行副本 → 下一轮扫描（约 15s）即用新值。
+// 已自带即时保存的字段（预算/dryRun/多空/涨跌基准/关注范围/UID 绑定）不在这里重复绑定。
+let AUTO_SAVE_T = null;
+function scheduleAutoSave(){
+  markDirty();
+  clearTimeout(AUTO_SAVE_T);
+  AUTO_SAVE_T = setTimeout(()=>{ autoSaveConfig(); }, 700);
+}
+async function autoSaveConfig(){
+  try{
+    // 取服务端最新配置作为 base：本地 CUR 可能落后于刚勾选的范围/关注列表，直接提交会覆盖回去。
+    let fresh = CUR;
+    try{ const s = await get('/api/state'); if(s && s.config) fresh = s.config; }catch{}
+    const c = buildConfigFromForm({ base:fresh, skipUid:true, ignoreRaw:true });
+    const r = await post('/api/config',{config:c});
+    if(!r.ok) throw new Error(r.error || '保存失败');
+    // 本地同步：不调用 loadState（那会重填表单、冲掉用户正在编辑的其它字段）。
+    CUR = c;
+    const raw = document.getElementById('f_raw');
+    if(raw && document.activeElement !== raw) raw.value = JSON.stringify(c,null,2);
+    FORM_DIRTY = false;
+    const stamp = new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    showMsg('cfgMsg', `✓ ${stamp} 已自动应用：${r.riskChanged ? '止损止盈已同步到现有仓位；' : ''}下一轮扫描起生效`, true);
+    if(r.sync && (r.sync.synced||[]).length) loadPositions();
+    loadChecklist && loadChecklist();
+  }catch(e){
+    showMsg('cfgMsg','⚠ 自动应用失败: '+e.message+'（请点「保存配置」重试）',false);
+  }
+}
+function bindAutoSave(){
+  const ids = [
+    ...RISK_KEYS.map(k=>'f_rk_'+k),
+    'f_interval','f_refresh','f_bar',
+    'f_ai_enabled','f_ai_endpoint','f_ai_model','f_ai_apiKey',
+    'f_ai_failMode','f_ai_cooldownMs','f_ai_timeoutMs',
+  ];
+  for(const id of ids){
+    const el = document.getElementById(id);
+    if(!el) continue;
+    // change：数字框失焦/回车、下拉选择、复选框切换时触发，表示「改完了」。
+    el.addEventListener('change', scheduleAutoSave);
+  }
 }
 
 // ---------- 行情首页（合约 / 现货 切换 + 主流/关注 + 涨跌%） ----------
@@ -2070,7 +2122,7 @@ async function loadEvents(){
 loadPrefs();   // 背景色偏好：先画上，避免闪一下默认主题
 async function refresh(){ FORM_DIRTY=false; await Promise.all([loadState(),loadMarket(),loadEvents(),loadPositions()]); }
 // 首次加载完成后再挂定时器；间隔由 /api/state 下发的 watch.refreshMs 决定（applyRefreshMs）。
-loadStrategyCatalog().then(()=>Promise.all([loadState(),loadRegime()])).then(()=>{loadMarket();loadEvents();loadSymbolCatalog();loadAccountStatus();loadPositions();});
+loadStrategyCatalog().then(()=>Promise.all([loadState(),loadRegime()])).then(()=>{loadMarket();loadEvents();loadSymbolCatalog();loadAccountStatus();loadPositions();bindAutoSave();});
 // 窗口变宽变窄时重画（SVG 按容器宽度算的）
 let RT=null;
 window.addEventListener('resize',()=>{ clearTimeout(RT); RT=setTimeout(()=>{ if(CHART.data && CHART.data.candles) drawChart(CHART.data.candles); },200); });

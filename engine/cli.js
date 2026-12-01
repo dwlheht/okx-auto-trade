@@ -285,7 +285,7 @@ switch (cmd) {
   case 'watch': {
     printStatus(pf, { quiet: args.quiet === true });
     const ac = new AbortController();
-    const h = watchLoop(config, { signal: ac.signal });
+    const h = watchLoop(config, { signal: ac.signal, configFile });
     const bye = () => { h.stop(); ac.abort(); if (!args.quiet) console.log('\n盯盘已停止。'); process.exit(0); };
     process.on('SIGINT', bye);
     process.on('SIGTERM', bye);
@@ -296,7 +296,7 @@ switch (cmd) {
   case 'trade': {
     printStatus(pf, { quiet: args.quiet === true });
     const ac = new AbortController();
-    const stop = await tradeLoop(config, { signal: ac.signal });
+    const stop = await tradeLoop(config, { signal: ac.signal, configFile });
     const bye = () => { stop(); ac.abort(); if (!args.quiet) console.log('\n自动买卖已停止。'); process.exit(0); };
     process.on('SIGINT', bye);
     process.on('SIGTERM', bye);

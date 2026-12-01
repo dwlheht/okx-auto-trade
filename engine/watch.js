@@ -5,7 +5,7 @@
 // 交易范围的硬约束（仅 SWAP/FUTURES）只作用于自动买卖，盯盘允许看现货/期权参考价。
 // 注：官方 CLI 是请求/响应式，本引擎用「定时轮询 + 断线/缺口标记」实现准实时盯盘；
 // 若要原生 WebSocket 推送，见 README [待补充:运行环境] 的扩展点。
-import { preflight } from './config.js';
+import { preflight, reloadLoopConfig } from './config.js';
 import { market, account } from './okx.js';
 import { extractNumber, compare } from './util.js';
 import { emit, alert } from './events.js';
@@ -80,19 +80,32 @@ export function watchOnce(config, state) {
   return summary;
 }
 
-// 常驻盯盘循环。
-export function watchLoop(config, { signal } = {}) {
+// 常驻盯盘循环。热更新：每轮重读运行副本，改输入框后下一轮即生效。
+// 锁定 logPath 防漂移（告警/事件必须继续落到同一个文件，不能因配置改动换文件）。
+export function watchLoop(config, { signal, configFile } = {}) {
   const state = new Map();
-  const interval = Math.max(1000, Number(config.watch?.intervalMs) || 15000);
+  const lockedLog = config?.engine?.logPath;
+  let cfg = config;
+  let timer = null;
+  const reload = () => {
+    if (!configFile) return;
+    const fresh = reloadLoopConfig(configFile, { logPath: lockedLog });
+    if (fresh) cfg = fresh; // null = 半写/短暂不可读 → 沿用旧配置 fail-safe
+  };
   const run = () => {
     if (signal?.aborted) return;
+    reload();
     try {
-      watchOnce(config, state);
+      watchOnce(cfg, state);
     } catch (e) {
-      emit(config, 'watch_loop_error', { error: String(e.stack || e) });
+      emit(cfg, 'watch_loop_error', { error: String(e.stack || e) });
+    } finally {
+      if (!signal?.aborted) {
+        const iv = Math.max(1000, Number(cfg.watch?.intervalMs) || 15000);
+        timer = setTimeout(run, iv);
+      }
     }
   };
   run();
-  const timer = setInterval(run, interval);
-  return { stop: () => clearInterval(timer), state };
+  return { stop: () => { if (timer) clearTimeout(timer); }, state };
 }

@@ -8,7 +8,7 @@
 //   - 运行模式（模拟盘/实盘）由设置页的「运行模式」按钮写入 mode + dryRun；
 //     自动买卖还受 engine.budgetUsd（程序可支配总金额）这道独立硬上限约束
 import http from 'node:http';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, openSync, closeSync, readSync, fstatSync, statSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, openSync, closeSync, readSync, fstatSync, statSync, readdirSync, renameSync } from 'node:fs';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -313,17 +313,16 @@ function setProfileBudget(profileId, value) {
     configSynced = true;
   }
 
-  // 该盘循环正在跑 → 重建运行副本；但进程已加载旧值，需重启才生效
+  // 热更新：无论该盘循环是否在运行，都重建运行副本。交易循环每轮重读它，下一轮即生效。
   const kind = 'trade:' + id;
-  let runConfigUpdated = false;
-  if (loopAlive(kind)) {
-    const run = buildRunConfig(id);
-    runConfigUpdated = run.ok;
-  }
+  const run = buildRunConfig(id);
+  const runConfigUpdated = run.ok;
   return {
     ok: true, profile: id, label: PROFILE_LABELS[id], budgetUsd: n,
     configSynced, runConfigUpdated,
-    needRestart: loopAlive(kind),
+    // 兼容旧前端字段：now 表示热更新，不再需要重启循环。
+    needRestart: false,
+    running: loopAlive(kind),
     profiles: profilesView(),
   };
 }
@@ -1629,6 +1628,10 @@ function saveConfig(obj, opts = {}) {
   // 同步写回当前 profile：实盘/模拟盘各自存一份，谁在用谁被更新，另一份不受影响。
   // opts.skipProfileSync 只在「正在切 profile」时用（避免把旧 profile 覆盖回去）。
   if (!opts.skipProfileSync) syncActiveProfile(obj);
+  // 热更新：重建双盘运行副本。所有走 saveConfig 的写路径（/api/config、关注/范围勾选、
+  // 预设应用、账户绑定、鉴权修复）都统一在这里重建，交易循环每轮重读运行副本即生效。
+  // skipProfileSync 表示「正在切 profile」，那种场景由 switchProfile 自己管理副本，不在这里重建。
+  if (!opts.skipProfileSync) refreshRunConfigs();
 }
 
 // 配置界面内嵌在 harness 程序内（iframe 载入本机 UI 服务），不再弹独立窗口。
@@ -1656,11 +1659,27 @@ function buildRunConfig(profileId) {
   try {
     mkdirSync(RUN_CONFIG_DIR, { recursive: true });
     const p = runConfigPath(profileId);
-    writeFileSync(p, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+    // 原子写：先写临时文件再 rename，避免交易循环恰好在半写状态读到截断的 JSON。
+    // 热更新后每个交易循环每轮都会重读这份文件，原子写是硬要求。
+    const tmp = p + `.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+    renameSync(tmp, p);
     return { ok: true, path: p, config: cfg };
   } catch (e) {
     return { ok: false, error: redact(e.message) };
   }
+}
+
+// 保存配置后重建实盘/模拟盘两份运行副本 —— 交易循环每轮重读运行副本，
+// 这样「改输入框即生效」才能落到两个盘，而不是只在当前生效盘、甚至要重启才生效。
+// 返回每份的重建结果，任一份失败都不阻断保存（config.json 已落盘，失败仅影响该盘热更新）。
+function refreshRunConfigs() {
+  const out = {};
+  for (const id of PROFILE_IDS) {
+    const r = buildRunConfig(id);
+    out[id] = { ok: r.ok, error: r.ok ? null : r.error };
+  }
+  return out;
 }
 
 function startLoop(kind, body) {
@@ -2025,6 +2044,7 @@ const server = http.createServer(async (req, res) => {
             try { sync = syncRiskToPositions(after); }
             catch (e) { sync = { ok: false, error: String(e.message || e) }; }
           }
+          // 注：saveConfig 内部已统一重建双盘运行副本（热更新，下一轮即生效，无需重启）。
           return send(res, 200, { ok: true, pf: pfView(preflight(after)), riskChanged, sync });
         } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }

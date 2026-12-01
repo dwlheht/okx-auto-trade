@@ -276,6 +276,25 @@ export function stripBom(s) {
   return String(s).replace(/^\uFEFF/, '');
 }
 
+// 供常驻循环（tradeLoop/watchLoop）热更新使用：重读运行副本，并把「锁定的状态文件路径」
+// 覆盖回去 —— 参数（间隔/风控/策略等）可以即时生效，但台账/日志文件的落点绝不能随配置漂移，
+// 否则熔断状态、程序台账、事件日志会在一次「保存配置」后换文件，导致历史丢失、重复开仓。
+// 返回 null 表示读取/解析失败，调用方 fail-safe 沿用上一份配置。
+export function reloadLoopConfig(configFile, locks = {}) {
+  try {
+    const fresh = loadConfig(configFile);
+    const { programLedger, logPath } = locks;
+    if (programLedger != null || logPath != null) {
+      fresh.engine = { ...(fresh.engine || {}) };
+      if (programLedger != null) fresh.engine.programLedger = programLedger;
+      if (logPath != null) fresh.engine.logPath = logPath;
+    }
+    return fresh;
+  } catch {
+    return null;
+  }
+}
+
 export function loadConfig(file) {
   const p = resolve(file);
   let user = {};
