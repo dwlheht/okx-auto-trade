@@ -43,6 +43,11 @@ export function findSecretKeys(obj, path = '$', out = []) {
   for (const [k, v] of Object.entries(obj)) {
     const p = `${path}.${k}`;
     if (SECRET_KEY_RE.test(k)) {
+      // ai.apiKey 是外部 AI 否决门服务的 key（engine/config.js:253 设计上「仅存
+      // 本地 config.json（0600），不随包分发」），不是 OKX 交易凭据，允许有值。
+      // 无论出现在 config.json($.ai.apiKey) 还是 profile($.live.ai.apiKey) 都豁免；
+      // 其余任何位置匹配到凭据键名仍按泄露处理。
+      if (p === '$.ai.apiKey' || /^(\$\.)?(live|demo)\.ai\.apiKey$/.test(p)) continue;
       // 只看「有值的」：空字符串不算凭据（ai.apiKey 默认就是空串）。
       if (v != null && String(v).trim() !== '') out.push(p);
       continue;

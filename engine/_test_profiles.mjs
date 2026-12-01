@@ -102,6 +102,12 @@ console.log('[6] 凭据不许进 profiles');
   ok('普通字段不算', findSecretKeys({ strategyId: 'x', budget: 1 }).length === 0);
   ok('空字符串不算凭据（ai.apiKey 默认空）', findSecretKeys({ ai: { apiKey: '' } }).length === 0);
   ok('纯空白不算凭据', findSecretKeys({ ai: { apiKey: '   ' } }).length === 0);
+  ok('ai.apiKey 有值也允许（AI 服务 key，非 OKX 凭据）', findSecretKeys({ ai: { apiKey: 'sk-xxx' } }).length === 0);
+  ok('非 ai 路径的 apiKey 有值仍被拦', findSecretKeys({ other: { apiKey: 'sk-xxx' } }).length === 1);
+  ok('顶层 apiKey 有值仍被拦', findSecretKeys({ apiKey: 'sk-xxx' }).length === 1);
+  ok('live profile 内 ai.apiKey 允许写', (() => {
+    try { writeProfiles(PF, { live: { ai: { apiKey: 'sk-xxx' } } }); return true; } catch { return false; }
+  })());
   let threw = false;
   try { writeProfiles(PF, { live: { apiKey: 'leak' } }); } catch { threw = true; }
   ok('写含凭据的文件被拒', threw);

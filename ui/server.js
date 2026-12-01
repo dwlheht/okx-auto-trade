@@ -1587,13 +1587,18 @@ function bindAccount(body) {
 function findSecretKeys(o, path = '', out = []) {
   if (!o || typeof o !== 'object') return out;
   for (const [k, v] of Object.entries(o)) {
-    if (['api_key', 'secret_key', 'passphrase', 'apiKey', 'secretKey', 'apiSecret'].includes(k)) {
+    const fullPath = path + k;
+    // ai.apiKey 是外部 AI 否决门服务的 key（engine/config.js:253 设计上「仅存本地
+    // config.json（0600），不随包分发」），不是 OKX 交易凭据，允许有值。
+    // 其余任何位置的 apiKey 仍按凭据拦截。
+    const isAiKey = ['ai.apiKey', '$.ai.apiKey', 'live.ai.apiKey', 'demo.ai.apiKey',
+      '$.live.ai.apiKey', '$.demo.ai.apiKey'].includes(fullPath);
+    if (['api_key', 'secret_key', 'passphrase', 'secretKey', 'apiSecret'].includes(k)
+        || (k === 'apiKey' && !isAiKey)) {
       // 只看「有值的」：空字符串不算凭据。
-      // ai.apiKey 允许存在空值（AI 否决门默认关闭、key 留空），
-      // 若把空值也当凭据拦下，默认配置里带着 ai.apiKey:'' 就永远保存不进去。
-      if (v != null && String(v).trim() !== '') out.push(path + k);
+      if (v != null && String(v).trim() !== '') out.push(fullPath);
     }
-    if (v && typeof v === 'object') findSecretKeys(v, path + k + '.', out);
+    if (v && typeof v === 'object') findSecretKeys(v, fullPath + '.', out);
   }
   return out;
 }
