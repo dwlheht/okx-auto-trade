@@ -225,6 +225,19 @@ export function defaultConfig() {
         checkRecentFills: true,
         checkAvailableBalance: true,
       },
+      // 运行期安全内核（2026-12-01 系统性防御，默认全开）：
+      //   异常不是单点记录就完事 —— 按轮聚合，达阈值自动熔断停循环 + 落标记，
+      //   重启面板也不会静默恢复，必须人工检查解除。
+      //   rejectWarn/rejectTrip  连续拒单轮数阈值（无成功下单才累计）；
+      //   errorTrip              下单/循环错误累计阈值；
+      //   exposureTolerancePct   台账占用 vs 独立成交敞口允许偏差比例（两者都可用才判）。
+      safety: {
+        enabled: true,
+        rejectWarn: 3,
+        rejectTrip: 6,
+        errorTrip: 3,
+        exposureTolerancePct: 20,
+      },
       logPath: './data/events.jsonl',
       cliCommand: 'okx',   // 官方 CLI 可执行名；Windows 可改为 okx.cmd
       timeoutMs: 20000,

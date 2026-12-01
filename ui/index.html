@@ -757,6 +757,7 @@ async function loadState(){
       `<span class="pill ${(s.loops.tradeLive||s.loops.tradeDemo)?'bad':''}">自动买卖 <b>${
         (s.loops.tradeLive&&s.loops.tradeDemo)?'实盘+模拟盘'
         :(s.loops.tradeLive?'实盘':(s.loops.tradeDemo?'模拟盘':'停止'))}</b></span>`,
+      safetyPill(s.safety),
       aiPill(s.ai),
     ];
     document.getElementById('pills').innerHTML = pills.join('');
@@ -773,6 +774,30 @@ async function loadState(){
   }catch(e){
     document.getElementById('pills').innerHTML = `<span class="pill bad">服务未连接: ${esc(e.message)}</span>`;
   }
+}
+
+// 安全内核熔断胶囊：任一盘熔断 → 显眼红色 + 原因提示 + 人工解除入口。
+// 熔断后交易循环会被停止且面板重启不会自动恢复，必须人工排查后解除。
+function safetyPill(safety){
+  if(!safety) return '';
+  const tripped = [];
+  for(const pid of ['live','demo']){
+    const v = safety[pid];
+    if(v && v.tripped === true) tripped.push(pid);
+  }
+  if(tripped.length === 0) return '';
+  const label = tripped.map(p => p==='live'?'实盘':'模拟盘').join('+');
+  const reason = (safety[tripped[0]].marker && safety[tripped[0]].marker.reason) || '';
+  return `<span class="pill bad" title="${esc(reason)}" style="cursor:pointer" onclick="resumeSafety('${tripped[0]}')">`
+    + `安全熔断 <b>${label}</b> · 点此解除</span>`;
+}
+async function resumeSafety(mode){
+  if(!confirm(`确认已排查异常并要解除 ${mode==='live'?'实盘':'模拟盘'} 的安全熔断吗？\n解除后可重新启动自动买卖循环。`)) return;
+  try{
+    const r = await post('/api/safety/resume', { mode, confirm:true });
+    if(r.ok){ refresh(); }
+    else alert('解除失败: ' + (r.error || '未知原因'));
+  }catch(e){ alert('解除失败: ' + e.message); }
 }
 
 // 外部 AI 否决门状态胶囊：关闭=灰；开启且配全=绿；开启但没配全 endpoint/apiKey=黄。

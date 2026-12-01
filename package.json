@@ -1,6 +1,6 @@
 {
   "name": "@local/okx-auto-trade",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "description": "OKX auto-trading & market-watch plugin for DeepSeek Harness, built on the official @okx_ai MCP server / CLI / agent skills.",
@@ -14,7 +14,7 @@
   },
   "scripts": {
     "ui": "node ui/server.js",
-    "test": "node engine/_test_strategy.mjs && node engine/_test_eval.mjs && node engine/_test_targets.mjs && node engine/_test_argv.mjs && node engine/_test_position.mjs && node engine/_test_budget.mjs && node engine/_test_regime.mjs && node engine/_test_refresh.mjs && node engine/_test_changebasis.mjs && node engine/_test_version.mjs && node engine/_test_authfix.mjs && node engine/_test_ai.mjs && node engine/_test_profiles.mjs && node engine/_test_partial.mjs && node engine/_test_loops.mjs && node engine/_test_readme.mjs && node engine/_test_order_guard.mjs",
+    "test": "node engine/_test_strategy.mjs && node engine/_test_eval.mjs && node engine/_test_targets.mjs && node engine/_test_argv.mjs && node engine/_test_position.mjs && node engine/_test_budget.mjs && node engine/_test_regime.mjs && node engine/_test_refresh.mjs && node engine/_test_changebasis.mjs && node engine/_test_version.mjs && node engine/_test_authfix.mjs && node engine/_test_ai.mjs && node engine/_test_profiles.mjs && node engine/_test_partial.mjs && node engine/_test_loops.mjs && node engine/_test_readme.mjs && node engine/_test_order_guard.mjs && node engine/_test_safety.mjs",
     "watch": "node engine/cli.js watch --config config.json",
     "trade": "node engine/cli.js trade --config config.json",
     "status": "node engine/cli.js status --config config.json",

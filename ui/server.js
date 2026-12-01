@@ -43,6 +43,7 @@ import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, progra
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
+import { isTripped as safetyIsTripped, readTripMarker, setTripMarker } from '../engine/safety.js';
 import { regimeOf, regimeSummary } from '../engine/regime.js';
 import {
   PROFILE_IDS, PROFILE_LABELS, readProfiles, writeProfiles,
@@ -157,6 +158,23 @@ function reconcileLoopsOnBoot() {
   // 的槽位自动重新拉起，否则勾选框每次重启都会自己消失（用户反复报的就是这个）。
   const resume = Object.keys(saved).filter((slot) => saved[slot]?.desired === true && slot !== 'watch' && !loopAlive(slot));
   for (const slot of resume) {
+    // 安全内核熔断标记：若该盘此前因异常自动熔断，重启面板不得静默恢复下单。
+    // 必须由人工检查后调用 /api/safety/resume 解除标记，desired 才会重新生效。
+    const pid = profileOfLoop(slot);
+    if (pid) {
+      try {
+        const run = buildRunConfig(pid);
+        const cfg = run.ok ? run.config : readConfig();
+        if (safetyIsTripped(cfg)) {
+          console.log(`[okx-ui] 交易盘 ${pid} 存在未解除的安全熔断标记，拒绝自动恢复。请人工检查后解除。`);
+          continue;
+        }
+      } catch (e) {
+        // 读不到配置/标记时 fail-closed：宁可不恢复，也不在异常状态自动下单。
+        console.log(`[okx-ui] 安全检查失败，拒绝自动恢复 ${slot}: ${redact(e.message)}`);
+        continue;
+      }
+    }
     const r = startLoop(slot, { confirm: true, autoResume: true });
     if (r?.ok) console.log(`[okx-ui] 已按上次勾选自动恢复 ${slot} 循环（pid=${r.pid}）`);
     else console.log(`[okx-ui] 未能自动恢复 ${slot}：${r?.error || '未知原因'}`);
@@ -1386,10 +1404,24 @@ function tailEvents(limit) {
 function state() {
   const config = readConfig();
   const ai = aiOf(config);
+  // 安全内核熔断状态（两盘各一份）：前端据此显示红色告警胶囊，
+  // 并阻止在熔断未解除时启动交易盘（后端也已 fail-closed，前端只做提示）。
+  const safetyView = {};
+  for (const pid of ['live', 'demo']) {
+    try {
+      const run = buildRunConfig(pid);
+      const cfg = run.ok ? run.config : config;
+      const tripped = safetyIsTripped(cfg);
+      safetyView[pid] = { tripped, marker: tripped ? readTripMarker(cfg) : null };
+    } catch (e) {
+      safetyView[pid] = { tripped: null, error: e.message };
+    }
+  }
   return {
     version: VERSION,
     configFile: CONFIG_FILE,
     profilesFile: PROFILES_FILE,
+    safety: safetyView,
     // 实盘/模拟盘两份配置摘要：当前生效的是哪一份、另一份长什么样。
     profiles: profilesView(),
     config,
@@ -2019,8 +2051,53 @@ const server = http.createServer(async (req, res) => {
         } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }
       if (p === '/api/loop/start') {
+        // 安全熔断未解除 → 拒绝启动交易盘（fail-closed，防止绕过熔断标记手动下单）。
+        if (String(body.kind || '').startsWith('trade')) {
+          const pid = profileOfLoop(body.kind);
+          if (pid) {
+            try {
+              const run = buildRunConfig(pid);
+              const cfg = run.ok ? run.config : readConfig();
+              if (safetyIsTripped(cfg)) {
+                return send(res, 400, {
+                  ok: false,
+                  error: `交易盘 ${pid} 存在未解除的安全熔断标记，禁止启动。请先人工检查原因，再调用解除熔断。`,
+                  safetyTripped: true,
+                });
+              }
+            } catch (e) {
+              return send(res, 400, { ok: false, error: `安全检查失败，拒绝启动: ${e.message}`, safetyCheckError: true });
+            }
+          }
+        }
         const r = startLoop(body.kind, body);
         return send(res, r.ok ? 200 : 400, r);
+      }
+      if (p === '/api/safety/status') {
+        const out = {};
+        for (const pid of ['live', 'demo']) {
+          try {
+            const run = buildRunConfig(pid);
+            const cfg = run.ok ? run.config : readConfig();
+            out[pid] = safetyIsTripped(cfg) ? { tripped: true, marker: readTripMarker(cfg) } : { tripped: false, marker: null };
+          } catch (e) {
+            out[pid] = { tripped: null, error: e.message };
+          }
+        }
+        return send(res, 200, { ok: true, safety: out });
+      }
+      if (p === '/api/safety/resume') {
+        // 人工确认后解除熔断标记；解除后需重新启动交易循环（不自动拉起）。
+        const pid = String(body?.mode || '').toLowerCase();
+        if (pid !== 'live' && pid !== 'demo') return send(res, 400, { ok: false, error: 'mode 必须是 live 或 demo' });
+        if (body?.confirm !== true) return send(res, 400, { ok: false, error: '解除熔断需要显式确认（confirm:true）' });
+        try {
+          const run = buildRunConfig(pid);
+          const cfg = run.ok ? run.config : readConfig();
+          const r = setTripMarker(cfg, false);
+          emit(cfg, 'safety_resumed', { mode: pid, by: 'manual' });
+          return send(res, r.ok ? 200 : 400, { ok: r.ok, mode: pid, error: r.error });
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }
       if (p === '/api/loop/stop') {
         const r = stopLoop(body.kind);

@@ -25,6 +25,10 @@ import {
   orderGuardOf, readCooldowns, writeCooldowns, checkCooldown, markCooldown,
   checkRecentActivity, checkAvailableBalance, usdtAvailableFromBalance,
 } from './order-guard.js';
+import {
+  safetyConfigOf, readSafetyState, writeSafetyState, readTripMarker, setTripMarker,
+  evaluateBudget, evaluateConsistency, evaluateStrategyFit, decideTick,
+} from './safety.js';
 
 // 把 CLI orders 返回（可能是 [..] / {data:[..]} / [{data:[..]}]）拍平成行数组。
 function flattenOrders(data) {
@@ -339,6 +343,38 @@ export function tradeOnce(config, { limiter } = {}) {
     emit(config, 'budget_missing', { reason: bud.reason });
   }
 
+  // 安全内核·节点①：跨层一致性校验 —— 台账占用 vs 独立成交敞口（两份独立数据源交叉验证）。
+  // 台账可能因 bug 失真（历史事故：空单方向算反被误清、fills 窗口挤出），
+  // 偏差超容忍比例 → 本轮拒单 + 记为 critical（连续/严重即熔断）。
+  // 独立敞口用 programExposureFromFills（clOrdId 前缀 okxa），与台账同源不同路。
+  if (sf.enabled) {
+    const exposure = programExposureFromFills(fillsMap, { spotInstIds: new Set() });
+    // 独立敞口只返回张数，用台账里同标的的每保证金占比折算成美元保证金口径再比。
+    let independentMargin = 0;
+    for (const p of exposure.positions) {
+      const match = rec.kept.find((e) => String(e.instId).toUpperCase() === String(p.instId).toUpperCase() && e.posSide === p.posSide);
+      const perSzMargin = match && Number(match.sz) > 0 ? Number(match.margin) / Number(match.sz) : 0;
+      independentMargin += p.netSz * perSzMargin;
+    }
+    // 关键：独立敞口为 0/算不出时，可能是 fills 历史被挤出（历史事故场景），
+    // 并不代表台账失真 —— 此时只记 warning，不升级 critical（否则会把正常认领的仓误熔断）。
+    // 只有「独立敞口明确 >0 且与台账显著不符」才判 critical（两份数据都可用却矛盾 = 真异常）。
+    const hasIndependent = exposure.positions.length > 0 && independentMargin > 0;
+    const cons = evaluateConsistency({
+      ledgerMargin: rec.margin, independentMargin, tolerancePct: sf.exposureTolerancePct,
+    });
+    summary.consistency = cons;
+    if (!cons.pass && hasIndependent) {
+      criticals.push({ type: 'exposure_mismatch', reason: cons.reason });
+      emit(config, 'exposure_mismatch', { reason: cons.reason, ledgerMargin: rec.margin, independentMargin, diffPct: cons.diffPct });
+    } else if (!cons.pass) {
+      emit(config, 'exposure_check_unavailable', {
+        note: '独立成交敞口算不出（fills 历史可能不全）→ 不升级 critical，仅记录；台账对账仍按原逻辑',
+        ledgerMargin: rec.margin, independentMargin,
+      });
+    }
+  }
+
   if (!eq.ok) summary.authDiag = noteAuthFailure(config, eq, { where: 'trader:equity' });
   else if (!posRes.ok) summary.authDiag = noteAuthFailure(config, posRes, { where: 'trader:positions' });
   else if (ledger.error) summary.authDiag = { kind: 'ledger', note: ledger.error };
@@ -366,6 +402,20 @@ export function tradeOnce(config, { limiter } = {}) {
   const og = orderGuardOf(config);
   const cooldownState = readCooldowns(config);
   let cooldownDirty = false;
+
+  // 运行期安全内核（2026-12-01 系统性防御）：读熔断标记 + 历史安全状态。
+  const sf = safetyConfigOf(config);
+  const safetyTrip = sf.enabled ? readTripMarker(config) : null;
+  let safetyState = sf.enabled ? readSafetyState(config) : null;
+  const criticals = []; // 本轮累计的严重异常（资金/台账红线）
+
+  // 已熔断 → 本轮零下单（fail-closed）。熔断标记需人工解除，不因重启/时间自动恢复。
+  if (safetyTrip) {
+    summary.safetyTripped = true;
+    summary.safetyTripReason = safetyTrip.reason;
+    emit(config, 'safety_trip_active', { reason: safetyTrip.reason, kind: safetyTrip.kind, ts: safetyTrip.ts });
+    return summary;
+  }
 
   // 本轮内滚动累加，避免同一轮多标的并发加仓突破预算/总上限
   let ownMargin = rec.margin;
@@ -448,12 +498,14 @@ export function tradeOnce(config, { limiter } = {}) {
     // 1) 预算闸（独立于风控，用的钱只算程序自己的）
     if (!bud.ok) {
       summary.rejected++;
+      summary.budgetBlocked = (summary.budgetBlocked || 0) + 1;
       emit(config, 'budget_rejected', { instId: s.instId, reason: bud.reason });
       continue;
     }
     const bc = budgetCheck({ budgetUsd: bud.budget, usedMargin: ownMargin, needMargin: s.margin });
     if (!bc.pass) {
       summary.rejected++;
+      summary.budgetBlocked = (summary.budgetBlocked || 0) + 1;
       emit(config, 'budget_rejected', { instId: s.instId, reason: bc.reason });
       continue;
     }
@@ -665,6 +717,36 @@ export function tradeOnce(config, { limiter } = {}) {
   }
 
   summary.programOwnMarginAfter = ownMargin;
+
+  // 运行期安全内核·节点②：按轮聚合异常，达阈值自动熔断（失败则停止循环 + 落标记）。
+  // 拒单（各类 blocked/rejected）本质是「系统正常工作、拒绝信号」，全是预期行为
+  //（持仓冷却、预算用满、AI 否决、风控不过都会每轮持续拒），计入会导致正常持仓/配置
+  // 运行几轮就误熔断 —— 这是新方案自身不能引入的严重问题。故 rejected 传 0，
+  // 熔断只依据「下单/循环错误累计」和「critical 事件」这两个真正的故障信号。
+  if (sf.enabled && safetyState) {
+    const decision = decideTick(safetyState, {
+      placed: summary.placed,
+      rejected: 0,
+      errors: summary.errors,
+      criticals,
+    }, sf);
+    safetyState = decision.state;
+    summary.safety = { severity: decision.severity, action: decision.action, reason: decision.reason };
+    writeSafetyState(config, safetyState);
+    if (decision.action === 'warn') {
+      emit(config, 'safety_warn', { reason: decision.reason, consecutiveRejects: safetyState.consecutiveRejects, consecutiveErrors: safetyState.consecutiveErrors });
+    } else if (decision.action === 'trip') {
+      // 熔断：落标记 + 告警 + 停止本盘自动循环（下一次面板重启不会自动恢复，需人工解除）。
+      const t = setTripMarker(config, true, { reason: decision.reason, kind: decision.severity, ts: new Date().toISOString() });
+      summary.safetyTripped = true;
+      emit(config, 'safety_trip', { reason: decision.reason, markerWritten: t.ok, error: t.error });
+      alert(config, 'critical', `安全熔断：${decision.reason}。自动循环将停止，需人工检查后解除`, { reason: decision.reason });
+      // 不在此处直接停进程：tradeOnce 也用于单次 CLI 调用，没有常驻循环句柄。
+      // 由 tradeLoop 的 run() 读 summary.safetyTripped 后自行 clearInterval 退出；
+      // 面板侧靠 trip 标记文件阻止重启自动恢复（需人工解除）。
+    }
+  }
+
   emit(config, 'trade_tick_done', summary);
   return summary;
 }
@@ -672,16 +754,40 @@ export function tradeOnce(config, { limiter } = {}) {
 // 常驻循环（自动买卖）。intervalMs 由 watch.intervalMs 控制。
 export async function tradeLoop(config, { signal } = {}) {
   const lim = makeRateLimiter(Number(config.risk?.maxOrdersPerMinute) || 5);
-  const interval = Math.max(1000, Number(config.watch?.intervalMs) || 15000);
+  const interval = Math.max(1000, Number(config.watch?.intervalMs || 15000));
+  const sf = safetyConfigOf(config);
+  let timer = null;
+  let halted = false;
+  const halt = (reason) => {
+    halted = true;
+    if (timer) { clearInterval(timer); timer = null; }
+    emit(config, 'trade_loop_halted', { reason });
+    process.exitCode = 42; // 非 0：面板/运维据此识别是安全熔断退出
+  };
   const run = () => {
-    if (signal?.aborted) return;
+    if (signal?.aborted || halted) return;
     try {
-      tradeOnce(config, { limiter: lim });
+      const s = tradeOnce(config, { limiter: lim });
+      // 成功路径：tradeOnce 内部已完整维护 safetyState（拒单/错误/critical/熔断判定）。
+      // 这里绝不重复 decideTick —— 否则 rejected:0 会误清刚累计的拒单数。
+      if (s?.safetyTripped) halt(s.safetyTripReason || s.safety?.reason || '安全熔断');
     } catch (e) {
       emit(config, 'trade_loop_error', { error: String(e.stack || e) });
+      // tradeOnce 抛异常 → 内部 decideTick 没跑到，这里补记「循环异常」累计。
+      // 必须重新读文件（tradeOnce 各轮会改写它），不能用过时闭包值。
+      if (sf.enabled) {
+        const cur = readSafetyState(config);
+        const d = decideTick(cur, { placed: 0, rejected: 0, errors: 1 }, sf);
+        writeSafetyState(config, d.state);
+        if (d.action === 'trip') {
+          setTripMarker(config, true, { reason: `循环异常累计熔断：${d.reason}`, kind: 'critical' });
+          alert(config, 'critical', `自动买卖循环连续异常，已熔断停止：${d.reason}`);
+          halt(d.reason);
+        }
+      }
     }
   };
   run();
-  const timer = setInterval(run, interval);
-  return () => clearInterval(timer);
+  if (!halted && !signal?.aborted) timer = setInterval(run, interval);
+  return () => { if (timer) clearInterval(timer); };
 }
