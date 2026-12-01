@@ -121,11 +121,18 @@ function runCli(cmd, full, opts) {
 //   沙盒无行情」，看盘页/悬浮窗/实盘交易/虚拟盘交易四处数据不一致。
 //   统一走公开通道后，四处行情数据源完全一致（都是 OKX 公开行情）。
 //   账户/持仓/下单等私有命令仍走默认通道，保留 live/demo 环境隔离（安全边界）。
+// 拼装完整 argv。publicData=true 时公开行情只带 --json（不带 --demo/--profile），
+// 与 live/demo 环境无关；私有命令仍带 globalArgs 保证环境隔离。
+// 抽成纯函数便于离线测试两种通道的参数语义。
+export function buildArgv(config, argv, publicData = false) {
+  return [...argv, ...(publicData ? ['--json'] : globalArgs(config))];
+}
+
 export function okx(config, argv, { timeoutMs, publicData = false } = {}) {
   const cfgCmd = config?.engine?.cliCommand || 'okx';
   const resolved = resolveCliCommandEx(cfgCmd);
   const cmd = resolved.path;
-  const full = [...argv, ...(publicData ? ['--json'] : globalArgs(config))];
+  const full = buildArgv(config, argv, publicData);
   const argvStr = [cmd, ...full].join(' ');
   // CLI 本身不存在：直接给 cli_missing 类的错误，不要去 spawn 拿一段乱码 stderr
   if (!resolved.found) {
