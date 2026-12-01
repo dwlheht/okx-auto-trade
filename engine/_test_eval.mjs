@@ -380,7 +380,9 @@ function logCfg(strategyId = 'donchian-breakout') {
   const log = join(dir, 'events.jsonl');
   writeFileSync(log, '');
   const c = mkConfig(strategyId);
-  c.engine = { ...(c.engine || {}), logPath: log };
+  // 生产默认只落三类事件；这里测的是 signal / adaptive_decision 的 emit 语义，
+  // 显式开全量开关，让断言能读到这些内部事件。
+  c.engine = { ...(c.engine || {}), logPath: log, logAllEvents: true };
   return { c, log };
 }
 const readEvents = (log) => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));

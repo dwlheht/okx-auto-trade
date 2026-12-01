@@ -154,7 +154,7 @@ td .favbtn{padding:2px 8px;font-size:12px}
 .basic-row .bf{flex:0 0 auto;min-width:0}
 .basic-row .bf label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .basic-row .w-mode{width:118px}
-.basic-row .w-uid{width:172px}
+.basic-row .w-uid{width:120px}
 .basic-row .w-int{width:104px}
 .basic-row .w-int2{width:104px}
 .basic-row .w-bar{width:72px}
@@ -338,16 +338,16 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <h2>基本</h2>
     <div class="basic-row">
       <div class="bf w-uid"><label>账户 UID</label>
-        <input id="f_uid" placeholder="账户 UID（数字）" inputmode="numeric"></div>
+        <input id="f_uid" placeholder="账户 UID" inputmode="numeric"></div>
       <div class="bf w-btn"><label>&nbsp;</label>
-        <button class="btn" onclick="bindAccount()" style="white-space:nowrap">绑定并校验</button></div>
+        <button class="btn" onclick="bindAccount()" style="white-space:nowrap">绑定</button></div>
       <div class="bf w-int"><label>间隔 ms <span class="mini">≥1000</span></label>
         <input id="f_interval" type="number" min="1000" step="500" value="1000"></div>
       <div class="bf w-int2"><label>刷新 ms <span class="mini">≥2000</span></label>
         <input id="f_refresh" type="number" min="2000" step="500" value="3000"></div>
       <div class="bf w-bar"><label>K 线周期</label><input id="f_bar" placeholder="1H"></div>
     </div>
-    <div class="note" style="margin-top:8px"><span class="msg" id="uidMsg"></span><span id="uidInfo">填 UID → 点「绑定并校验」，读回 key 的真实 uid 比对。</span></div>
+    <div class="note" style="margin-top:8px"><span class="msg" id="uidMsg"></span><span id="uidInfo">填 UID → 点「绑定」，读回 key 的真实 uid 比对。</span></div>
   </div>
 
   <div class="card">
@@ -1204,7 +1204,7 @@ async function loadAccountStatus(){
       info.textContent = '✗ 绑定校验失败：读不到账户信息（'+live.error+'）';
     } else {
       info.className='note';
-      info.textContent = '未绑定（填上面的 UID 再点「绑定并校验」）';
+      info.textContent = '未绑定（填上面的 UID 再点「绑定」）';
     }
   }catch(e){ /* 静默 */ }
 }
