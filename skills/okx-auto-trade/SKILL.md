@@ -4,7 +4,7 @@ description: "Use when the user asks to build, configure, run, or debug OKX auto
 license: MIT
 metadata:
   author: local
-  version: "2.9.1"
+  version: "2.9.2"
   agent:
     requires:
       bins: ["okx"]
@@ -88,7 +88,7 @@ node engine/cli.js --config config.json trade
 - `watch.alertRules`: `{ id, field, op, value, cooldownMs, level }`；当前实现 `field=last`，其余字段待 `[待补充:盯盘指标]` 确认后扩展。
 - 事件落 `engine.logPath`（默认 `data/events.jsonl`），类型含 `quote / signal / no_strategy / scope_rejected / position_skip / risk_rejected / budget_rejected / order_intent / order_placed / order_tracked / close_intent / position_closed / close_error / alert / account_snapshot / auth_error`。`auth_error` 同一分类 60 秒内只落一次（`noteAuthFailure` 降噪）。
 
-## 八种策略的信号逻辑（照此判断，不要自行发挥）
+## 十一种策略的信号逻辑（照此判断，不要自行发挥）
 
 - `donchian-breakout` 唐奇安通道突破（海龟）：收盘价 > 之前 `entryN` 根最高价（**不含当前这根**）→ 多；< 之前 `entryN` 根最低价 → 空。出场靠止损/止盈（见下）。适用于单边趋势、趋势启动段。
 - `ema-trend-pullback` EMA 趋势 + 回调入场：`EMA(emaFast) > EMA(emaSlow)` 且 收盘价 > `EMA(emaSlow)`，再要求 `RSI ≤ pullbackRsi` → 多；空头完全对称。适用于方向明确的趋势中段，不追冲高。

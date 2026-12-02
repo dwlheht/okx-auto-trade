@@ -59,7 +59,7 @@ function printStatus(pf, opts = {}) {
   say(`模式(mode): ${config.mode}`);
   say(`交易范围: 仅 ${pf.allowedInstTypes.join('/')}（期货+合约）`);
 
-  // 策略库 + 档位（8 选 1 × 3 选 1）
+  // 策略库 + 档位（11 选 1 × 3 选 1）
   const sel = selected(config);
   if (sel) {
     say(`策略: ${sel.strategy.name} [${sel.strategy.id}] · 档位: ${tierById(sel.tier)?.name || sel.tier} (${sel.tier})`);

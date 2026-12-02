@@ -43,7 +43,7 @@
     }
   },
   "strategy": {
-    "strategyId": "[待补充:策略选择（八选一）— donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend]",
+    "strategyId": "[待补充:策略选择（十一选一）— donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend | volatility-squeeze | volume-energy | rsi-extreme]",
     "tier": "[待补充:风险档位（三选一）— aggressive | balanced | steady]",
     "bar": "1H",
     "signalSource": "已改为策略库（11 策略 × 3 档位），不再手填阈值",

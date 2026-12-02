@@ -1529,7 +1529,7 @@ function checklist() {
     { label: '模式设为实盘 live', ok: c.mode === 'live' },
     { label: `交易范围仅期货+合约（${allowedInstTypes(c).join('/')}），无越界标的`, ok: ex.length === 0 },
     { label: `交易目标 ≥ 1（scope.sectors ∪ 盯盘里的 SWAP/FUTURES）`, ok: pf.tradeTargets.length > 0 },
-    { label: strategyOk ? `已选策略：${strategyById(sid).name} · ${tierById(tier).name}` : '已选策略 + 档位（八选一 × 三选一）', ok: strategyOk },
+    { label: strategyOk ? `已选策略：${strategyById(sid).name} · ${tierById(tier).name}` : '已选策略 + 档位（11 选 1 × 3 选 1）', ok: strategyOk },
     { label: riskOk ? `风控 ${REQUIRED_RISK_KEYS.length} 项均为数值（已由档位自动填充）` : `风控仍有 ${pendingRisk.length} 项未填：${pendingRisk.join(', ')}`, ok: riskOk },
     { label: acct.bound ? `账户已绑定 UID ${acct.uid}（已由官方 CLI 校验）` : '账户已绑定 UID（填 UID 后点「绑定并校验」）', ok: acct.bound },
     { label: '范围/策略/风控/账户的 [待补充] 全部清除', ok: tradePending.length === 0 },
