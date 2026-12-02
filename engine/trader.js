@@ -15,7 +15,7 @@ import { trade, account } from './okx.js';
 import { emit, alert } from './events.js';
 import { makeRateLimiter } from './util.js';
 import { noteAuthFailure } from './authfix.js';
-import { budgetOf, budgetCheck, readLedger, writeLedger, reconcile, makeClOrdId, programExposureFromFills } from './budget.js';
+import { budgetOf, budgetCheck, readLedger, writeLedger, reconcile, makeClOrdId, programExposureFromFills, programExposureMargin } from './budget.js';
 import { decide, closePlan, normalizePosSide } from './position.js';
 import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
@@ -503,7 +503,29 @@ export function tradeOnce(config, { limiter } = {}) {
   let cooldownDirty = false;
 
   // 本轮内滚动累加，避免同一轮多标的并发加仓突破预算/总上限
-  let ownMargin = rec.margin;
+  // 2026-12-02 资金事故根因②修复：预算闸的「已用保证金」不能只信台账。
+  // 台账可能因手动部分平仓整条删而失真（野仓逃出预算闸 → 重复开仓超预算）。
+  // 用成交独立算出的程序净敞口 × 真实持仓每保证金额，作为占用的硬下限。
+  let exposureFloor = 0;
+  if (fillsMap) {
+    const floorOptionIds = new Set([
+      ...targets.filter((t) => String(t.instType).toUpperCase() === 'OPTION')
+        .map((t) => String(t.instId).toUpperCase()),
+      ...rec.kept.filter((e) => String(e.instType).toUpperCase() === 'OPTION')
+        .map((e) => String(e.instId).toUpperCase()),
+    ]);
+    const expAll = programExposureFromFills(fillsMap, { spotInstIds: spotIds, optionInstIds: floorOptionIds });
+    const expMargin = programExposureMargin(expAll, posRows);
+    exposureFloor = expMargin.marginUsd;
+    if (exposureFloor > 0) {
+      emit(config, 'exposure_floor', {
+        note: '成交独立口径的程序净敞口保证金（用作预算闸下限，野仓也会被计入）',
+        marginUsd: exposureFloor,
+        positions: expMargin.positions.map((p) => `${p.instId}|${p.posSide}|${p.netSz.toFixed(4)}=${p.marginUsd.toFixed(2)}`),
+      });
+    }
+  }
+  let ownMargin = Math.max(rec.margin, exposureFloor);
   let ownNotional = rec.notional;
   let ledgerDirty = rec.dropped.length > 0;
   let seq = 0;

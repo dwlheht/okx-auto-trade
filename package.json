@@ -1,6 +1,6 @@
 {
   "name": "@local/okx-auto-trade",
-  "version": "2.12.6",
+  "version": "2.12.7",
   "private": true,
   "type": "module",
   "description": "OKX auto-trading & market-watch plugin for DeepSeek Harness, built on the official OKX CLI. Four instrument types (perpetual / futures / spot / options), 11 strategies x 3 risk tiers.",

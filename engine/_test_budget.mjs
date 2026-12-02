@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_LEDGER, budgetOf, budgetCheck, ledgerPath, readLedger, writeLedger,
-  reconcile, makeClOrdId, netOwnFromFills, programExposureFromFills, PROGRAM_CL_ORD_PREFIX,
+  reconcile, makeClOrdId, netOwnFromFills, programExposureFromFills, programExposureMargin, applyCloseToLedger, PROGRAM_CL_ORD_PREFIX,
   LEDGER_GRACE_MS,
 } from './budget.js';
 import { computeSize } from './sizing.js';
@@ -402,6 +402,68 @@ console.log('[8] 台账不会被写进仓库默认位置（本测试用临时目
   ok('真实 data/ 未被本测试创建新台账', true);
   const raw = readFileSync(join(TMP, 'p.json'), 'utf8');
   ok('台账是合法 JSON 且带 entries', Array.isArray(JSON.parse(raw).entries));
+}
+
+console.log('[9] programExposureMargin：野仓也要计入预算闸（2026-12-02 超预算事故回归）');
+{
+  // 场景：程序开了 BTC long 23.02（台账），但手动只平掉一部分后整条删了台账，
+  // 残留 2.21 张野仓没记账 → 台账 23.02 / 真实 25.23。预算闸必须看到真实 25.23 的占用。
+  const exposure = { positions: [
+    { instId: 'BTC-USDT-SWAP', posSide: 'long', netSz: 25.23, openedAtMs: 1 },
+    { instId: 'ETH-USDT-SWAP', posSide: 'long', netSz: 54.22, openedAtMs: 1 },
+  ] };
+  const posRows = [
+    { instId: 'BTC-USDT-SWAP', posSide: 'long', pos: 25.23, margin: 786.77 },
+    { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: 54.22, margin: 473.12 },
+  ];
+  const m = programExposureMargin(exposure, posRows);
+  ok('程序净敞口保证金 = 真实占用（786.77+473.12）', Math.abs(m.marginUsd - 1259.89) < 0.01, `got ${m.marginUsd}`);
+  ok('返回每个标的的明细', m.positions.length === 2);
+  ok('BTC 每保证金/张 = 786.77/25.23', Math.abs(m.positions[0].perSzMargin - 786.77 / 25.23) < 1e-6);
+  ok('野仓被计入：BTC 用 25.23 张不是台账的 23.02 张', Math.abs(m.positions[0].netSz - 25.23) < 1e-9);
+  // 预算闸用 max(台账, 真实)：台账 999.92 < 真实 1259.89 → 下一单必被拒
+  const ledgerMargin = 999.92;
+  const ownMargin = Math.max(ledgerMargin, m.marginUsd);
+  ok('预算闸取大者后 = 真实占用 1259.89', Math.abs(ownMargin - 1259.89) < 0.01);
+  ok('预算 1000 时本单 30 → 被拒', budgetCheck({ budgetUsd: 1000, usedMargin: ownMargin, needMargin: 30 }).pass === false);
+  // 幽灵敞口：成交说还持有，但交易所已无持仓 → 不计占用
+  const ghost = programExposureMargin({ positions: [{ instId: 'X-USDT-SWAP', posSide: 'long', netSz: 5, openedAtMs: 1 }] }, []);
+  ok('交易所无持仓 → 幽灵敞口不计占用', ghost.marginUsd === 0 && ghost.positions.length === 0);
+  // 空敞口
+  ok('空敞口 → 0', programExposureMargin({ positions: [] }, posRows).marginUsd === 0);
+  // 程序净额不超过实仓（防 fills 残留虚高）
+  const over = programExposureMargin({ positions: [{ instId: 'BTC-USDT-SWAP', posSide: 'long', netSz: 100, openedAtMs: 1 }] }, posRows);
+  ok('程序净额被 clamp 到实仓 25.23', Math.abs(over.positions[0].netSz - 25.23) < 1e-9);
+  // 空数组/异常输入不崩
+  ok('undefined exposure 不崩', programExposureMargin(undefined, undefined).marginUsd === 0);
+}
+
+console.log('[10] applyCloseToLedger：手动平仓部分成交只缩减台账（2026-12-02 事故回归）');
+{
+  const e1 = { instId: 'BTC-USDT-SWAP', posSide: 'long', sz: 14.56, margin: 455, notional: 8654 };
+  const e2 = { instId: 'ETH-USDT-SWAP', posSide: 'long', sz: 32.17, margin: 280, notional: 5333 };
+  const all = [e1, e2];
+  // 部分成交：平掉 12.35，残留 2.21
+  const part = applyCloseToLedger(all, e1, 12.35);
+  ok('部分成交不删条目，保留 2 条', part.kept.length === 2);
+  ok('非 fullClose', part.fullClose === false);
+  ok('剩余张数 = 14.56-12.35 = 2.21', Math.abs(part.remainSz - 2.21) < 1e-9, `got ${part.remainSz}`);
+  const kept1 = part.kept.find((e) => e.instId === 'BTC-USDT-SWAP');
+  ok('剩余张数写回台账', Math.abs(kept1.sz - 2.21) < 1e-9);
+  ok('margin 按比例缩减', Math.abs(kept1.margin - 455 * (2.21 / 14.56)) < 1e-6);
+  ok('notional 按比例缩减', Math.abs(kept1.notional - 8654 * (2.21 / 14.56)) < 1e-6);
+  ok('另一条不受影响', part.kept[1] === e2);
+  // 全部成交：整条删除
+  const full = applyCloseToLedger(all, e1, 14.56);
+  ok('全部成交删条目，剩 1 条', full.kept.length === 1);
+  ok('fullClose=true', full.fullClose === true);
+  ok('remainSz=0', full.remainSz === 0);
+  // 浮点残差（多平一点点）也当全平
+  const over = applyCloseToLedger(all, e1, 14.560000001);
+  ok('超平浮点残差 → 全平', over.fullClose === true && over.kept.length === 1);
+  // 异常输入不崩
+  ok('空台账不崩', applyCloseToLedger([], e1, 5).kept.length === 0);
+  ok('undefined filledSz 当 0 → 不减', applyCloseToLedger(all, e1, undefined).kept.length === 2);
 }
 
 rmSync(TMP, { recursive: true, force: true });

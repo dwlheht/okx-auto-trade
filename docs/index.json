@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.7",
+          "publishTimestamp": 1796228354,
+          "changelog": "资金安全修复：手动部分平仓不再整条删台账（按真实成交张数缩减）；预算闸改用「台账与成交独立敞口取大者」，野仓强制计入，杜绝超预算开仓。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "HEAD"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.6",
           "publishTimestamp": 1796218915,
           "changelog": "悬浮窗总盈亏对齐：删除实盘 × 按钮与模拟盘占位，两盘头部结构对称、总盈亏完全对齐。",

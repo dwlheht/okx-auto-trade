@@ -343,6 +343,62 @@ export function programExposureFromFills(fillsByInst, opts = {}) {
   return out;
 }
 
+// 2026-12-02 资金事故根因①修复：手动平仓只部分成交时，台账按比例缩减而不是整条删。
+// 旧代码「下单成功就整条删」，残留仓位变野仓逃出预算闸 → 重复开仓超预算。
+// 返回 { kept, remainSz, fullClose }：kept 是更新后的台账数组。
+// entry 为要平的那条；filledSz 为真实成交张数（accFillSz）；allEntries 为完整台账。
+export function applyCloseToLedger(allEntries, entry, filledSz) {
+  const entries = Array.isArray(allEntries) ? allEntries : [];
+  const bookSz = Math.abs(Number(entry?.sz) || 0);
+  const filled = Math.abs(Number(filledSz) || 0);
+  const remainSz = Math.max(0, bookSz - filled);
+  const EPS = 1e-8;
+  if (remainSz <= EPS) {
+    return { kept: entries.filter((e) => e !== entry), remainSz: 0, fullClose: true };
+  }
+  const share = bookSz > 0 ? remainSz / bookSz : 0;
+  return {
+    kept: entries.map((e) => e === entry ? {
+      ...e,
+      sz: remainSz,
+      margin: (Number(e.margin) || 0) * share,
+      notional: (Number(e.notional) || 0) * share,
+    } : e),
+    remainSz,
+    fullClose: false,
+  };
+}
+
+// 2026-12-02 资金事故根因②修复：预算闸的占用下限。
+// 台账可能因「手动平仓只部分成交却整条删台账」等 bug 失真（野仓逃出预算闸 →
+// 重复开仓超预算 1262/1000）。这里从成交独立算出程序净敞口张数，
+// 再用交易所真实持仓的「每保证金/张」折算成美元，得到程序真实占用的保证金。
+// 预算闸必须用 max(台账占用, 本函数) 作为已用额度，野仓才能被计入。
+// positionRows: 交易所真实持仓行 [{instId,posSide,pos,margin}]；
+// exposure: programExposureFromFills 的结果（只认 clOrdId=okxa 的程序开仓净额）。
+// opts.spotInstIds / optionInstIds：无 posSide 的品种归到 long。
+// 返回 { marginUsd, positions:[{instId,posSide,netSz,perSzMargin,marginUsd}] }。
+export function programExposureMargin(exposure, positionRows, opts = {}) {
+  const rows = Array.isArray(positionRows) ? positionRows : [];
+  const positions = [];
+  let marginUsd = 0;
+  for (const p of (exposure?.positions || [])) {
+    const key = `${String(p.instId).toUpperCase()}|${String(p.posSide || '').toLowerCase()}`;
+    const live = rows.find((r) =>
+      `${String(r?.instId || '').toUpperCase()}|${String(r?.posSide || '').toLowerCase()}` === key);
+    const liveSz = Math.abs(Number(live?.pos) || 0);
+    if (!(liveSz > 0)) continue; // 交易所该方向无持仓 → 幽灵敞口，不计占用
+    const liveMargin = Math.abs(Number(live?.margin) || 0);
+    // 每保证金/张：优先用真实持仓的 margin/pos（权威）；没有才回退 0。
+    const perSzMargin = liveMargin > 0 ? liveMargin / liveSz : 0;
+    const own = Math.min(Math.abs(Number(p.netSz) || 0), liveSz); // 程序净额不会超过实仓
+    const ownMargin = own * perSzMargin;
+    marginUsd += ownMargin;
+    positions.push({ instId: p.instId, posSide: p.posSide, netSz: own, perSzMargin, marginUsd: ownMargin });
+  }
+  return { marginUsd, positions };
+}
+
 // 显示层判存活：程序台账里的一笔仓位，是否应该在「我的仓位」显示。
 // 与 reconcile 同口径 fail-closed：只有「确实看到程序开仓+等量平仓，且交易所已无持仓」
 // 才隐藏；数据不足（成交窗口挤出/认领仓时间口径对不上）时，交易所实仓还在就保留显示。

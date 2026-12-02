@@ -39,7 +39,7 @@ import {
 } from '../engine/authfix.js';
 import { VERSION } from '../engine/version.js';
 import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
-import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible } from '../engine/budget.js';
+import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger } from '../engine/budget.js';
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
@@ -865,25 +865,48 @@ function closeMyPosition(config, body) {
     return { ok: false, error: `平仓下单失败：${res.error}` };
   }
   const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+  // 2026-12-02 资金事故根因①：市价平仓可能只部分成交，旧代码只要下单成功就把台账
+  // 那条「整条删除」，残留仓位变成没记账的野仓，预算闸看不见 → 重复开仓超预算。
+  // 修法：回查订单真实成交张数（accFillSz），只按比例缩减台账条目；
+  // 全部成交才删条目，部分成交保留剩余张数并等比缩减 margin/notional。
+  let filledSz = 0;
+  if (ord?.ordId) {
+    const det = trade.get(config, plan.order.instType, instId, ord.ordId);
+    let dd = Array.isArray(det.data) ? det.data[0] : det.data;
+    if (Array.isArray(dd?.data)) dd = dd.data[0];
+    const f = Number(dd?.accFillSz);
+    if (Number.isFinite(f) && f > 0) filledSz = f;
+  }
+  // 回查拿不到就按委托张数兜底（下单接口通常已返回 filled/avgPx）；绝不因回查失败而整条删。
+  if (!(filledSz > 0)) filledSz = Math.abs(Number(plan.order.sz) || 0);
   const openPx = Number(entry.openPx) || null;
   const closePx = Number(ord?.avgPx || ord?.px || entry.markPx) || null;
   const dir = posSide === 'long' ? 1 : posSide === 'short' ? -1 : 0;
   const pnlPct = openPx && closePx && dir && openPx > 0
     ? Number((dir * ((closePx - openPx) / openPx) * 100).toFixed(4)) : null;
   emit(config, 'position_closed', {
-    instId, posSide, sz: plan.order.sz,
+    instId, posSide, sz: filledSz, requestedSz: plan.order.sz,
     ordId: ord?.ordId || null, clOrdId,
     reason: '设置页手动平仓',
     strategyId: entry.strategyId ?? null, tier: entry.tier ?? null,
     openPx, closePx, pnlPct, pnlBasis: '估算(入场参考价vs市价,不含手续费)',
   });
-  // 从台账摘掉该条，释放额度
-  const kept = (led.entries || []).filter((e) => e !== entry);
+  // 2026-12-02 资金事故根因①修复：只按真实成交张数缩减台账。
+  // 部分成交 → 保留剩余张数（按比例缩 margin/notional），额度只释放对应的那部分；
+  // 全部成交 → 才整条删除。绝不再“下单成功就整条删”，否则残留野仓逃出预算闸。
+  const closed = applyCloseToLedger(led.entries || [], entry, filledSz);
+  const kept = closed.kept;
+  if (!closed.fullClose) {
+    emit(config, 'position_partial_closed', {
+      instId, posSide, filledSz, remainSz: closed.remainSz,
+      note: '手动平仓只部分成交：台账按比例缩减，剩余仓位仍占额度（防止野仓逃出预算闸）',
+    });
+  }
   const w = writeLedger(config, kept);
   if (!w.ok) {
-    alert(config, 'critical', `平仓成功但从台账摘除失败（请手动核对）：${instId} ${posSide} — ${w.error}`);
+    alert(config, 'critical', `平仓成功后更新台账失败（请手动核对）：${instId} ${posSide} — ${w.error}`);
   }
-  return { ok: true, instId, posSide, sz: plan.order.sz, ordId: ord?.ordId || null, ledgerUpdated: w.ok };
+  return { ok: true, instId, posSide, sz: filledSz, remainSz, ordId: ord?.ordId || null, ledgerUpdated: w.ok };
 }
 
 // 手动买卖：在看板行情行点「买入 / 卖出」直接下的市价单。
