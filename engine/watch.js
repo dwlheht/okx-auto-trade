@@ -3,7 +3,7 @@
 // 盯盘清单 = 用户自定义 watch.symbols（可增删）∪ 已确认交易标的。
 // 盯盘本身只读（不产生信号/委托）；但其中 SWAP/FUTURES 会被 trader 一并纳入扫描（用户已确认）。
 // 交易范围的硬约束（SWAP/FUTURES/SPOT，且需在 scope.allowedInstTypes 内）只作用于自动买卖；
-// 盯盘允许看现货/期权参考价（OPTION 永不进自动策略）。
+// 盯盘允许看四类参考价；是否纳入自动买卖由 scope.allowedInstTypes 决定（期权仅买方）。
 // 注：官方 CLI 是请求/响应式，本引擎用「定时轮询 + 断线/缺口标记」实现准实时盯盘；
 // 若要原生 WebSocket 推送，见 README [待补充:运行环境] 的扩展点。
 import { preflight, reloadLoopConfig } from './config.js';

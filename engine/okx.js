@@ -225,26 +225,32 @@ export const account = {
   maxSize: (c, instId, tdMode) =>
     okx(c, ['account', 'max-size', '--instId', instId, '--tdMode', tdMode]),
   config: (c) => okx(c, ['account', 'config']),
+  // 期权持仓不在 account.positions 里，必须走 option positions（按标的 uly，如 ETH-USD）。
+  // 不传 uly 时 CLI 可能要求参数，调用方应尽量给全。
+  optionPositions: (c, uly) =>
+    okx(c, ['option', 'positions', ...(uly ? ['--uly', String(uly)] : [])]),
 };
 
-// 下单层白名单检查：即便上游被绕过，这里也绝不放行期权委托。
-// 现货 SPOT 已按用户 2026-11-29 要求纳入（仅做多，现金账户）。
-// 注意：这是**自动交易**白名单；手动买卖走 manualTradeModule（额外允许期权买方）。
+// 下单层白名单检查：只放行 ALLOWED_INST_TYPES（SWAP/FUTURES/SPOT/OPTION）。
+// 现货 SPOT 自 2026-11-29 纳入（仅做多、现金账户）；期权 OPTION 自 2026-12-02 纳入（仅买方）。
+// 手动买卖走 manualTradeModule（同一份白名单），自动与手动共用 placeOrderArgs 的期权分支。
 export function assertTradeableInstType(instType) {
   if (!isAllowedInstType(instType)) {
     throw new Error(`交易范围限制：仅允许 ${ALLOWED_INST_TYPES.join('/')}，拒绝类型 ${JSON.stringify(instType)}`);
   }
 }
 
-// 根据 instType 路由到 swap / futures / spot 下单命令（官方 CLI 子命令用空格）。
+// 根据 instType 路由到 swap / futures / spot / option 下单命令（官方 CLI 子命令用空格）。
 // 硬约束：非白名单类型抛错，绝不回落到别的子命令，
 // 也避免 trade.* 的查询命令拼出 `null place ...` 这种畸形 argv。
+// OPTION 自 2.12.0 起纳入（用户 2026-12-02 授权，仅买方）：自动与手动共用同一条路由。
 function tradeModule(instType) {
   assertTradeableInstType(instType);
   switch (String(instType).toUpperCase()) {
     case 'SWAP': return 'swap';
     case 'FUTURES': return 'futures';
     case 'SPOT': return 'spot';
+    case 'OPTION': return 'option';
     default: throw new Error(`无法路由的交易类型: ${instType}`);
   }
 }
@@ -277,8 +283,34 @@ export function pushOpt(a, key, value) {
 // 组单：把策略给出的字段映射成官方 CLI 参数。未确认字段不填。
 export function placeOrderArgs(instType, o) {
   const mod = tradeModule(instType);
+  const t = String(instType).toUpperCase();
+  const isSpot = t === 'SPOT';
+  const isOption = t === 'OPTION';
+  // 期权（用户 2026-12-02 授权纳入自动买卖，只做买方）：
+  //   · 开仓必须 side=buy（卖方风险无限，绝不开放）；平仓 reduceOnly 时走 sell。
+  //   · **不支持市价单**（demo 实测 50016 instId and ordType don't match）→ 强制限价，必须带 px。
+  //   · 无 --posSide、无 --lever；tdMode 只认 isolated/cross（cash 报 51000）。
+  //   · 不传交易所侧 tp/sl（期权 OCO 语义不同，且流动性差常挂不上），由程序侧按权利金价格平仓。
+  if (isOption) {
+    const side = String(o.side || '').toLowerCase();
+    if (!o.reduceOnly && side !== 'buy') {
+      throw new Error('自动买卖期权仅支持买方（buy）：卖方风险无限，不开放');
+    }
+    const px = o.px != null ? o.px : o.refPrice;
+    if (px == null || !(Number(px) > 0)) {
+      throw new Error('期权下单必须带限价 px（期权不支持市价单）');
+    }
+    const a = ['option', 'place', '--instId', o.instId];
+    pushOpt(a, 'tdMode', String(o.tdMode || '').toLowerCase() === 'cross' ? 'cross' : 'isolated');
+    pushOpt(a, 'side', side);
+    pushOpt(a, 'ordType', 'limit');
+    pushOpt(a, 'px', px);
+    if (o.sz != null) pushOpt(a, 'sz', o.sz);
+    if (o.clOrdId) pushOpt(a, 'clOrdId', o.clOrdId);
+    if (o.reduceOnly) a.push('--reduceOnly');
+    return a;
+  }
   const a = [mod, 'place', '--instId', o.instId, '--side', o.side, '--ordType', o.ordType || 'market'];
-  const isSpot = String(instType).toUpperCase() === 'SPOT';
   // 现货：统一账户下**市价买入必须按 USDT 金额下单**（--tgtCcy quote_ccy）。
   // 2026-12-02 demo 实测：用币数量（base_ccy）下单，即使金额远超最小额也报
   // 51020「Your order should meet or exceed the minimum order amount」；
@@ -308,7 +340,8 @@ export function placeOrderArgs(instType, o) {
   return a;
 }
 
-// 手动买卖组单：与 placeOrderArgs 的区别是额外支持 OPTION。
+// 手动买卖组单：期权分支与 placeOrderArgs 一致（仅买方、限价、无 posSide/杠杆），
+// 额外允许调用方不传 clOrdId（人工单不写程序台账）。
 // 期权：无 --posSide、无 --lever、tdMode 必须是 isolated/cross（不能 cash），
 // 且**只允许买方**（side=buy）——卖方风险无限，绝不开放。
 // 现货：无 posSide、tdMode=cash、无 reduceOnly（同 placeOrderArgs）。
@@ -317,10 +350,17 @@ export function manualPlaceArgs(instType, o) {
   const t = String(instType).toUpperCase();
   const isSpot = t === 'SPOT';
   const isOption = t === 'OPTION';
-  if (isOption && String(o.side).toLowerCase() !== 'buy') {
-    throw new Error('期权手动买卖仅支持买方（buy）：卖方风险无限，不开放');
+  if (isOption) {
+    if (String(o.side).toLowerCase() !== 'buy') {
+      throw new Error('期权手动买卖仅支持买方（buy）：卖方风险无限，不开放');
+    }
+    // 期权不支持市价单（实测 50016）→ 强制限价且必须带价，与 placeOrderArgs 保持一致。
+    if (o.px == null || !(Number(o.px) > 0)) {
+      throw new Error('期权手动买卖必须带限价 px（期权不支持市价单）');
+    }
   }
-  const a = [mod, 'place', '--instId', o.instId, '--side', o.side, '--ordType', o.ordType || 'market'];
+  const a = [mod, 'place', '--instId', o.instId, '--side', o.side,
+    '--ordType', isOption ? 'limit' : (o.ordType || 'market')];
   // 现货买入必须按 USDT 金额（--tgtCcy quote_ccy）下单，理由见 placeOrderArgs。
   const spotQuote = isSpot && o.tgtCcy === 'quote_ccy' && o.szQuote != null;
   if (spotQuote) pushOpt(a, 'sz', o.szQuote);

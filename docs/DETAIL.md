@@ -9,7 +9,7 @@
 
 官方提供的是「按需调用的工具」，没有常驻循环。本插件补三块它缺的：
 
-- **盯盘**：按配置间隔轮询 ticker / K 线 / 账户持仓，按告警规则分级告警，事件落 `data/events.jsonl` 可回放。**轮询间隔默认 10000 ms**（`config.json` 的 `watch.intervalMs`，避免高频同步 CLI 打满 CPU）。**关注货币是勾选式的**：看板页「★ 我的关注」列表 + 内嵌「添加关注」表单是唯一入口（配置页原「自定义盯盘货币」板块已合并删除），点选即落盘到 `watch.symbols`；勾进来的 SWAP/FUTURES 会一并纳入自动买卖扫描，SPOT/OPTION 只读、不会下单。
+- **盯盘**：按配置间隔轮询 ticker / K 线 / 账户持仓，按告警规则分级告警，事件落 `data/events.jsonl` 可回放。**轮询间隔默认 10000 ms**（`config.json` 的 `watch.intervalMs`，避免高频同步 CLI 打满 CPU）。**关注货币是勾选式的**：看板页「★ 我的关注」列表 + 内嵌「添加关注」表单是唯一入口（配置页原「自定义盯盘货币」板块已合并删除），点选即落盘到 `watch.symbols`；勾进来的标的只要类型在 `scope.allowedInstTypes` 内就一并纳入自动买卖扫描（SPOT 只做多、OPTION 仅买方限价）。
 - **自动买卖**：遍历已确认「板块 ↔ 标的」生成信号 → 风控前置 → 官方 CLI 下单 → 查单/对账。**交易范围已锁定为期货+合约**：仅 `SWAP`（永续）与 `FUTURES`（交割），在 `config.js` / `risk.js` / `okx.js` / `trader.js` / `ui/server.js` 五处硬约束下排除 SPOT/OPTION 等。**范围是勾选式的**：配置页一格一标的，点一下就落盘（默认勾 `BTC-USDT-SWAP`/`ETH-USDT-SWAP`，其余手动勾或手填 instId 添加）；全部取消即零订阅零下单。
 - **设置界面（内嵌）**：DSH 的插件设置分区里，OKX 入口直接内嵌本机 UI 服务（`http://127.0.0.1:8765`）——配置、盯盘与 K 线图直接显示在 harness 里，不弹独立窗口、不启动独立进程、无需 Python/WebView2 窗口。`ui/server.js`（`npm run ui` → `http://127.0.0.1:8765`）是零第三方依赖的本地 Web UI 服务，网页方式仍保留，便于调试。配置页「外观」卡可切 **跟随系统 / 亮色 / 暗色**，点一下立即生效并持久化到 `ui_prefs.json`（与 `config.json` 完全分离，不参与引擎/风控/preflight），「跟随系统」随 Windows 浅色/深色设置实时变化。改主题只走 `POST /api/prefs {theme}`，不要写进 `config.json`。
 - **悬浮窗（浏览器内浮层，1.0.0 起）**（`client.js` 注册到 `shell.overlay` 的 `okx-auto-trade-float`）：不再有桌面窗口 / Python / Windows 守护，跨平台、远程访问也可用（DSH 最小化/关闭后不显示）。设置界面 **配置 → 外观 → 悬浮窗** 点「开启 / 关闭」控制——服务端 `/api/float/start|stop` 只写 `data/float.on` 标记，前端用同源 `postMessage` 瞬时生效。显示「我的关注」（`config.json` 的 `watch.symbols`）实时价与涨跌%（红涨绿跌，口径与行情首页一致），**纯只读、不碰密钥、不下单**；持有的币种用**字体颜色**区分（多=橙 `#f0a020`、空=蓝 `#4a9eff`）；按住行可上下拖拽排序（顺序存浏览器 `localStorage`，不写 `config.json`、不影响盯盘与交易目标），按住标题栏拖动、双击贴回右上、点 `×` 关闭。数据源走同源 `/api/state`（开关）+ `/api/quotes`（关注行情）+ `/api/positions`（持仓），均复用服务端缓存，避免高频同步 CLI 轮询阻塞事件循环。字体沿用微软雅黑，数值用等宽表格数字对齐。
@@ -37,7 +37,7 @@
 
 - 「所有的板块」的具体范围、交易品种与策略规则、账户权限、风控边界、实盘/模拟盘、插件目标平台和运行环境等未给出信息，统一用 `[待补充:……]` 标出；未确认前**不假设、不缩小、不扩展**交易范围。
 - **交易范围（已确认项，非待补充）**：仅 `SWAP` + `FUTURES`；越界标的（SPOT/OPTION 等）一律排除，写入界面会被 400 拒绝，且 `preflight` 有越界项即 `canTrade=false`。
-- **盯盘货币（已确认项）**：`watch.symbols` 用户可自定义增删（配置页勾选格，点一下即落盘；也可手动填 instId），候选只留 BTC/ETH 两个。盯盘展示清单 = `watch.symbols ∪ 已确认交易标的`。**交易目标 = `scope.sectors ∪ 盯盘里类型为 SWAP/FUTURES 的`**（用户已确认盯盘合约也能交易），SPOT/OPTION 只读、不进交易目标。
+- **盯盘货币（已确认项）**：`watch.symbols` 用户可自定义增删（配置页勾选格，点一下即落盘；也可手动填 instId），候选只留 BTC/ETH 两个。盯盘展示清单 = `watch.symbols ∪ 已确认交易标的`。**交易目标 = `scope.sectors ∪ 盯盘里类型属于 `scope.allowedInstTypes` 的`**（用户已确认盯盘合约也能交易；SPOT 只做多、OPTION 仅买方限价）。
 - 交易目标为空（`scope.sectors` 与盯盘货币里都没有 SWAP/FUTURES）⇒ 遍历集合为空 ⇒ 零订阅、零展示、零下单。
 - 风控边界仍含 `[待补充]` ⇒ `riskCheck` fail-closed，一律拒单。
 - 默认运行模式是**模拟盘**（`engine.dryRun=true`）：只记录「下单意图」，绝不真实下单。`engine.enabled` 默认 `true` —— 插件启动即自动开启盯盘循环（只读）；自动买卖循环仍需在「实盘」页手动开始，或显式设 `engine.autoStartTrade=true` 且门禁全绿 + 已设 `engine.budgetUsd`。

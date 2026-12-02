@@ -6,17 +6,22 @@ import { resolve } from 'node:path';
 
 export const PENDING = '[待补充';
 
-// 交易范围（用户 2026-11-29 要求放宽）：OKX 的 FUTURES(交割期货) + SWAP(永续合约) + SPOT(现货)。
-// 现货只做多（现金账户，无杠杆/无空头）：strategy.js 会跳过现货做空信号，trader.js 跳过设杠杆。
+// 交易范围（用户 2026-11-29 首轮放宽 SWAP/FUTURES/SPOT；2026-12-02 再次要求纳入 OPTION）。
+// 四类型均可纳入自动买卖，但各自的硬约束不同：
+//   · SWAP   永续：双向、按档位杠杆。
+//   · FUTURES 交割：币本位反向合约，双向、按档位杠杆。
+//   · SPOT   现货：只做多、现金账户（tdMode=cash）、不加杠杆、无 posSide/reduceOnly；
+//            统一账户下**市价买入必须按 USDT 金额 + --tgtCcy quote_ccy**（2026-12-02 实测 51020）。
+//   · OPTION 期权（用户 2026-12-02 明确授权纳入自动买卖）：**只做买方**（buy 开仓 / sell 平仓，
+//            风险有界=权利金），无 posSide、无杠杆、tdMode 必须 isolated/cross（不能 cash）、
+//            **不支持市价单**（实测 50016）→ 只能限价；持仓在 `option positions` 不在 account.positions；
+//            价格是权利金、以标的币计价（反向合约），张数按「权利金折 USDT」算，不套用 computeSize。
 // 这是结构性硬约束，不随 config.json 放宽：即便配置里写了别的类型，也只取这里的交集；
 // 下单层（okx.js）、风控层（risk.js）、扫单层（trader.js）会各自再拦一次。
-// OPTION 始终排除（只读）。注意：放宽交易范围不改变资金上限硬约束（budgetUsd）。
-export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'FUTURES', 'SPOT']);
-// 手动买卖额外允许期权（用户 2026-12-02 明确授权）：期权只做买方、不设杠杆、绝不进自动策略循环。
-// 期权是反向合约（币本位），1 张权利金以标的币计价（如 0.187 ETH），权利金走势与标的趋势无关，
-// 现有趋势策略不适用，因此只开放「手动买方」测试，不纳入自动买卖。
-// 这条与 ALLOWED_INST_TYPES 严格分离：结构性的自动交易白名单仍是 SWAP/FUTURES/SPOT。
-export const MANUAL_INST_TYPES = Object.freeze([...ALLOWED_INST_TYPES, 'OPTION']);
+// 注意：放宽交易范围不改变资金上限硬约束（budgetUsd）。
+export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'FUTURES', 'SPOT', 'OPTION']);
+// 手动买卖类型与自动一致（期权手动也仅买方）。保留该常量是为了区分「手动入口」语义。
+export const MANUAL_INST_TYPES = Object.freeze([...ALLOWED_INST_TYPES]);
 // 盯盘列表允许看所有类型参考价（含 OPTION 只读）。
 export const WATCHABLE_INST_TYPES = Object.freeze(['SPOT', 'SWAP', 'FUTURES', 'OPTION']);
 // instId 白名单：仅字母数字与 . _ -，不含空格/引号/shell 元字符（与 okx.js 的 SAFE_ARG 对齐）。
@@ -138,7 +143,7 @@ export function defaultConfig() {
       permissions: '[待补充:账户权限（API Key 权限、是否含提现、IP 白名单）]',
     },
     scope: {
-      sectorsDefinition: '已确认：交易范围含 OKX 交割期货(FUTURES)、永续合约(SWAP)、现货(SPOT，仅做多)；期权(OPTION) 一律排除',
+      sectorsDefinition: '已确认：交易范围含 OKX 交割期货(FUTURES)、永续合约(SWAP)、现货(SPOT，仅做多)、期权(OPTION，仅买方)；四类在设置页「交易范围」卡各自勾选是否纳入自动买卖',
       // 允许的 instType。引擎会与 ALLOWED_INST_TYPES 取交集，配置不能扩权。
       allowedInstTypes: ['SWAP', 'FUTURES', 'SPOT'],
       // 机器可读来源：{ 板块名: [ { instId, instType, ... } ] }。
@@ -219,7 +224,7 @@ export function defaultConfig() {
       //            '24h'   = 滚动 24 小时（open24h）。
       changeBasis: 'today',
       // 用户自定义盯盘货币：[{ instId, instType, sector? }]，可在设置界面增删。
-      // 其中的 SWAP/FUTURES/SPOT 会一并纳入自动买卖扫描（现货仅做多）；OPTION 只读。
+      // 其中的四类型只要在 scope.allowedInstTypes 内就一并纳入自动买卖扫描（现货仅做多、期权仅买方）。
       // 空 => 除公开行情速览外不订阅任何货币。
       symbols: [],
       indicators: '[待补充:盯盘指标]',
@@ -361,14 +366,14 @@ export function allowedInstTypes(config) {
 }
 
 // 界面「交易范围」提交的类型清单 → 规范化 + 校验（纯函数，便于离线单测）。
-// 规则：每项必须在 ALLOWED_INST_TYPES 内（期权不进自动买卖，只能手动）；
+// 规则：每项必须在 ALLOWED_INST_TYPES 内（四类型都可选，期权仅买方）；
 //       去重、大写；空数组拒绝（自动买卖零目标 = 零下单，属误操作）。
 export function normalizeScopeTypes(raw) {
   if (!Array.isArray(raw)) throw new Error('types 必须是数组，如 ["SWAP","FUTURES"]');
   const want = [...new Set(raw.map((t) => String(t || '').toUpperCase()).filter(Boolean))];
   const bad = want.filter((t) => !ALLOWED_INST_TYPES.includes(t));
   if (bad.length) {
-    throw new Error(`交易类型仅限 ${ALLOWED_INST_TYPES.join('/')}，拒绝 ${bad.join('/')}（期权不进自动买卖，只能手动）`);
+    throw new Error(`交易类型仅限 ${ALLOWED_INST_TYPES.join('/')}，拒绝 ${bad.join('/')}（未知类型）`);
   }
   if (want.length === 0) throw new Error('至少要保留一种交易类型，否则自动买卖零目标（零下单）');
   return want;
@@ -483,9 +488,9 @@ export function watchListOf(config, instruments) {
   return out;
 }
 
-// 交易目标 = 已确认交易标的(scope.sectors) ∪ 盯盘货币里类型为 SWAP/FUTURES 的那些。
-// 用户已确认：盯盘的合约货币也可以交易，所以它们要进扫描、能被下单；
-// 盯盘里的 SPOT/OPTION 仍只读（不进这里），交易范围硬约束不变。
+// 交易目标 = 已确认交易标的(scope.sectors) ∪ 盯盘货币里类型在 scope.allowedInstTypes 内的那些。
+// 用户已确认：盯盘的货币也可以交易，所以它们要进扫描、能被下单；
+// 是否纳入仍由 scope.allowedInstTypes 决定（四种类型都可勾选）。
 export function tradeTargetsOf(config, instruments) {
   const allowed = allowedInstTypes(config);
   const out = [], seen = new Set();

@@ -50,7 +50,7 @@ export function findOpposite(entries, instId, posSide) {
 // 平仓计划：把一条台账仓位翻译成 reduceOnly 市价单参数。
 // 只减仓（reduceOnly）保证「张数算多了也只是减到 0」，绝不会反向开新仓。
 // 平多 = sell + posSide=long；平空 = buy + posSide=short。
-export function closePlan(entry, instType, config) {
+export function closePlan(entry, instType, config, opts = {}) {
   if (!entry || !entry.instId) return { ok: false, reason: '台账条目缺少 instId' };
   const side = normalizePosSide(entry.posSide);
   if (!side) return { ok: false, reason: `台账条目的 posSide 无法判定（${JSON.stringify(entry.posSide ?? null)}）` };
@@ -65,7 +65,9 @@ export function closePlan(entry, instType, config) {
   if (!isAllowedInstType(inst)) {
     return { ok: false, reason: `只允许平 ${ALLOWED_INST_TYPES.join('/')} 仓，收到 ${JSON.stringify(inst ?? null)}` };
   }
-  const isSpot = String(inst).toUpperCase() === 'SPOT';
+  const typeU = String(inst).toUpperCase();
+  const isSpot = typeU === 'SPOT';
+  const isOption = typeU === 'OPTION';
   // 现货：现金账户 tdMode=cash，无 posSide/reduceOnly（CLI 不支持）；
   // 平仓 sz 取台账币数量，超卖会被交易所拒单（不会反手开空）。
   const tdMode = isSpot ? 'cash' : (
@@ -75,6 +77,28 @@ export function closePlan(entry, instType, config) {
         ? 'isolated'
         : resolveTdMode(config))
   );
+  // 期权：无 posSide、只买方（平多 = sell 卖出平仓），**不支持市价** → 必须限价带 px。
+  // px 由调用方传（opts.px = 当前权利金最新价），缺价直接拒绝，绝不猜测价格。
+  if (isOption) {
+    const px = Number(opts.px);
+    if (!Number.isFinite(px) || px <= 0) {
+      return { ok: false, reason: `期权平仓需要当前权利金价（opts.px），收到 ${JSON.stringify(opts.px ?? null)}` };
+    }
+    return {
+      ok: true,
+      order: {
+        instId: entry.instId,
+        instType: inst,
+        side: side === 'long' ? 'sell' : 'buy',
+        tdMode,
+        ordType: 'limit',
+        px,
+        sz,
+        reduceOnly: true,
+        reason: `平掉程序自己的期权买方 ${sz} 张（权利金 ${px}，反向信号触发）`,
+      },
+    };
+  }
   return {
     ok: true,
     order: {

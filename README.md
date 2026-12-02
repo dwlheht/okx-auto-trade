@@ -62,7 +62,7 @@ okx config init
 打开方式：DSH 左下角「更多」→「设置」→ 左侧「OKX自动交易」。设置页是「配置」和「实盘」两个页面。
 
 1. **「配置 → 基本」卡**：填账户 UID → 点「绑定并校验」。插件调官方 CLI 读回这把 key 的真实 UID 逐字比对，一致才写盘。同一张卡还能调「间隔 ms / 刷新 ms / K 线周期」。
-2. **「配置 → 关注的交易货币」卡**：一格一个标的，点一下即落盘。勾上的合约（SWAP/FUTURES）自动纳入自动买卖；现货（SPOT）可勾但只做多、不加杠杆；期权（OPTION）只读。**全部取消 = 零订阅、零下单**。
+2. **「配置 → 关注的交易货币」卡**：一格一个标的，点一下即落盘。勾上的标的只要其类型在「交易范围」里勾选过就纳入自动买卖：永续/交割按档位杠杆、现货只做多不加杠杆、期权仅买方且只能限价。**全部取消 = 零订阅、零下单**。
 3. **「配置 → 策略选择」**：十一选一 → 「风险档位」三选一（激进/平衡/稳健）→ 点「应用这套组合」，风控边界数值自动填入，之后仍可逐项微调。
 4. **「配置 → 风控边界」卡**：十项数值（仓位%、杠杆、止损%、止盈%、部分止盈触发%、落袋比例、单笔风险%、回撤上限%、每分钟单数、熔断开关）。任何一项非数字即拒单；**熔断开关必须为 true 才允许真实下单**。
 5. **「配置 → 我的仓位」卡**：实时显示程序自己的仓（盘别 / 标的 / 方向·倍数 / 开仓价 / 最新价 / 浮盈），每行右端有「平仓」按钮。平仓走 reduceOnly 市价单，只减不反手，只对台账里的程序仓有效。
@@ -207,22 +207,28 @@ node engine/cli.js --config config.json trade        # 常驻自动买卖
 | 永续合约 | `SWAP` | ✅ 可勾选 | ✅ | 双向持仓，按档位杠杆 |
 | 交割期货 | `FUTURES` | ✅ 可勾选 | ✅ | 币本位反向合约（`BTC-USD-到期日`），按档位杠杆 |
 | 现货 | `SPOT` | ✅ 可勾选 | ✅ | **只做多**；不加杠杆（`tdMode=cash`）；不传 `posSide`/`reduceOnly` |
-| 期权 | `OPTION` | ❌ 永不进自动策略 | ✅ 仅买方 | 行情只读；手动买入限价单；卖方风险无限，**绝不开放** |
+| 期权 | `OPTION` | ✅ 可勾选（**仅买方**） | ✅ 仅买方 | 反身合约/权利金以标的币计价；只能限价单；卖方风险无限，**绝不开放** |
 
-- **「交易范围」卡**：三个勾选框（永续 / 交割 / 现货）控制哪些类型纳入自动买卖，勾完立刻落盘（`POST /api/scope/types`），下一轮扫描即生效。**至少保留一种**，否则自动买卖零目标；`OPTION` 不接受勾选。
-  - `config.js`：`ALLOWED_INST_TYPES = ['SWAP','FUTURES','SPOT']`（自动）；`MANUAL_INST_TYPES = [...ALLOWED,'OPTION']`（手动，仅期权买方）；`normalizeScopeTypes()` 统一校验，服务端不信任前端。
+- **「交易范围」卡**：**四个勾选框**（永续 / 交割 / 现货 / 期权）控制哪些类型纳入自动买卖，勾完立刻落盘（`POST /api/scope/types`），下一轮扫描即生效。**至少保留一种**，否则自动买卖零目标。
+  - `config.js`：`ALLOWED_INST_TYPES = ['SWAP','FUTURES','SPOT','OPTION']`（自动与手动同一份）；`normalizeScopeTypes()` 统一校验，服务端不信任前端。
   - `inspectInstruments()` 把越界标的放进 `excludedInstruments`，`preflight()` 有越界项即 `canTrade=false`；`riskCheck` 再按类型白名单拒一次（`scope_rejected`）。
 - **现货的两个硬限制（写死，不可配置）**：
   1. **只做多**：`sell` 信号一律跳过（`strategy.js`「现货只做多」）。
   2. **买入按 USDT 金额下单**：OKX 统一账户现货市价买入必须 `--tgtCcy quote_ccy`（传币数量即使金额远超最小额也会报 `51020`，2026-12-02 demo 实测），所以界面「买入币」的数量单位是 **USDT**；卖出仍按币数量（base_ccy 实测正常），平仓用**真实余额币数**（不用台账估算值，避免残留 dust）。
-- **期权的边界**：只做买方（`side=buy`），限价单（期权不支持市价单，实测 `50016`），`tdMode=isolated/cross`（不能 cash）、无 `posSide`、无杠杆、**不写入程序台账**、程序不代管其止盈止损与平仓。实际下单还受 OKX 侧门槛：需先在网页/App 的期权链点击激活该合约（实测 `51198`），插件会把该错误原样提示。
+- **期权的边界（2026-12-02 起可纳入自动买卖，但仍只做买方）**：
+  - 自动与手动都**只允许买方**：开仓 `side=buy`，平仓 `side=sell`（`reduceOnly`）。卖方需保证金且亏损可能远超权利金，一律拒。
+  - **只能限价单**（期权不支持市价单，实测 `50016`），价格用当前权利金最新价；`tdMode=isolated/cross`（不能 `cash`）、无 `posSide`、无杠杆（不调 `setLeverage`）。
+  - 张数按「每张权利金 USDT = 权利金 × ctVal × 标的价」换算（`computeOptionSize`），不再套合约的 `computeSize`。
+  - 持仓在 `option positions`（不在 `account.positions`），程序按标的 `uly` 拉取后与合约持仓合并对账；**写入程序台账**，由程序按权利金价格平仓（不挂交易所侧 TP/SL）。
+  - 合约来源：只认你**手动加到「关注的交易货币」**的期权，程序不会自动挑行权价/到期日。
+  - 实际下单还受 OKX 侧门槛：需先在网页/App 的期权链点击激活该合约（实测 `51198`），插件会把该错误原样提示。
 - **关注清单是统一一份、勾选式**（「配置」页「关注的交易货币」卡）：一格一个标的，点一下勾上、再点一下取消，**勾完立刻落盘**（`POST /api/watch/toggle` + `POST /api/scope/toggle`）。
-  - 勾上的标的若类型在「交易范围」内 → 纳入自动买卖；`OPTION` 只进关注（只读行情），已勾选的期权行会显示「买入」按钮走手动买方。
+  - 勾上的标的若类型在「交易范围」内 → 纳入自动买卖；`OPTION` 勾选后同样参与自动买卖（仅买方），期权行另有「买入」按钮走手动买方。
   - 候选默认 5 币：`BTC/ETH/SOL/DOGE/OKB-USDT-SWAP`；需要别的用「手动添加」，类型下拉 `SWAP`/`FUTURES`/`SPOT`/`OPTION`，候选列表从当前环境实时拉取（`/api/available-instruments`）。
   - **全部取消 ⇒ 交易目标为空 ⇒ 零订阅、零下单**，这条硬门禁不变。
   - 服务端 `setScopeItem()` 两道校验：`isValidInstId` 正则 + `isAllowedInstType`；上限 50 个；POST 需 `x-okx-ui: 1`。
   - 勾选即时写盘，所以「保存配置」**不会重写** `scope.sectors` / `watch.symbols`（`buildConfigFromForm()` 保留服务端当前值）。
-- **交易目标是两处并集**：`tradeTargetsOf()` = `scope.sectors ∪ watch.symbols`（类型属于 SWAP/FUTURES/SPOT 的，按 instId 去重）。
+- **交易目标是两处并集**：`tradeTargetsOf()` = `scope.sectors ∪ watch.symbols`（类型属于交易范围勾选类型的，按 instId 去重）。
 - **刷新间隔**：`watch.refreshMs` 默认 **3000 ms**、下限 **2000 ms**（看板 / 悬浮窗 / ticker 缓存共用）；`watch.intervalMs` 控制盯盘轮询，默认 1000 ms、下限 1000 ms。
 - **看板「管理我的关注」默认折叠**（`<details>`）；「原始配置」卡同样默认折叠。
 
@@ -697,7 +703,7 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 
 - 未选策略或档位（仍是 `[待补充]`）→ `tradeOnce` 直接落 `no_strategy` 事件、**零信号零下单**，不猜默认策略。
 - 风控 10 项（`positionPct/leverage/stopLossPct/takeProfitPct/partialTakePct/partialTakeFrac/riskPerTradePct/maxDrawdownPct/maxOrdersPerMinute/circuitBreaker`）任一 `[待补充]` → fail-closed 拒单；`circuitBreaker` 必须为 `true` 才允许真实下单。
-- 档位只影响**参数**，不影响交易范围：策略信号仍必须在 `SWAP/FUTURES/SPOT` 白名单内（`risk.js` + `trader.js` 双重拦截）；`OPTION` 只读。
+- 档位只影响**参数**，不影响交易范围：策略信号仍必须在 `SWAP/FUTURES/SPOT/OPTION` 白名单内（`risk.js` + `trader.js` 双重拦截）；`OPTION` 只做买方。
 - 点选/应用 ≠ 启用：仍需「实盘」页清单全绿 + 填好该盘预算，并在「运行模式」勾选对应盘才真正启动。
 - **程序可支配总金额（`engine.budgetUsd`）**：按**保证金占用**计，自动程序累计占用不能超过这个数；没填 → 自动买卖一律不下单（fail-closed）。它只约束程序自己的仓位：用户手工开的仓既不计入额度，也不会被程序平掉或改动。程序自有委托都带 `okxa…` 前缀的 `clOrdId`，仓位归属记在 `data/program_positions.json` 台账里，与用户持仓分开对账。
 

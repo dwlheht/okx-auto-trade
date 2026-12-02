@@ -106,3 +106,83 @@ export function computeSize(opts) {
     reasons,
   };
 }
+
+// 期权张数：期权是**反向合约（币本位）**，价格（权利金）以标的币计价，
+// 所以 perContract 不是 USDT，不能直接套 computeSize。
+// 这里把一张的权利金折成 USDT：premiumUsd = premiumPx × ctVal × underlyingPx。
+// 期权只做买方（用户 2026-12-02 授权）→ 全额付权利金、无杠杆，leverage 恒为 1。
+// 约束：
+//   ① 单笔风险：eq × riskPerTradePct% 最多亏光这笔权利金（买方最大亏损=权利金）；
+//   ② 仓位占用：eq × positionPct% 用于买权利金；
+//   ③ 程序预算：剩余可用预算 maxMargin。
+// 返回 { sz, premiumUsd, notionalUsd, binding, reasons }。
+export function computeOptionSize(opts) {
+  const {
+    equityUsd, premiumPx, ctVal, underlyingPx,
+    positionPct, riskPerTradePct,
+    maxMargin,
+    lotSz, minSz,
+  } = opts;
+
+  const reasons = [];
+  const eq = Number(equityUsd);
+  const px = Number(premiumPx);
+  const ct = Number(ctVal);
+  const und = Number(underlyingPx);
+
+  if (!Number.isFinite(eq) || eq <= 0) return { sz: null, reasons: ['权益不可用（account balance 取不到 totalEq）'] };
+  if (!Number.isFinite(px) || px <= 0) return { sz: null, reasons: ['权利金价格不可用'] };
+  if (!Number.isFinite(ct) || ct <= 0) return { sz: null, reasons: ['ctVal 不可用（合约面值）'] };
+  if (!Number.isFinite(und) || und <= 0) return { sz: null, reasons: ['标的币价格不可用（权利金折 USDT 用）'] };
+
+  const premiumUsdPerContract = px * ct * und;
+  if (!(premiumUsdPerContract > 0)) return { sz: null, reasons: ['每张权利金折算为 0'] };
+
+  const budgets = [];
+  const rp = Number(riskPerTradePct);
+  if (Number.isFinite(rp) && rp > 0) {
+    budgets.push({ tag: 'riskPerTrade', value: eq * (rp / 100) / premiumUsdPerContract });
+  } else {
+    reasons.push('riskPerTradePct 未设置，跳过单笔风险约束');
+  }
+  const pp = Number(positionPct);
+  if (Number.isFinite(pp) && pp > 0) {
+    budgets.push({ tag: 'positionPct', value: eq * (pp / 100) / premiumUsdPerContract });
+  } else {
+    reasons.push('positionPct 未设置，跳过仓位约束');
+  }
+  const mm = Number(maxMargin);
+  if (Number.isFinite(mm) && mm > 0) {
+    budgets.push({ tag: 'programBudget', value: mm / premiumUsdPerContract });
+  }
+  if (!budgets.length) return { sz: null, reasons: [...reasons, '没有任何仓位约束可用'] };
+
+  let binding = budgets[0];
+  for (const b of budgets) if (b.value < binding.value) binding = b;
+
+  const raw = binding.value;
+  const sz = roundToLot(raw, lotSz, minSz);
+  if (sz == null) {
+    return {
+      sz: null,
+      premiumUsd: 0,
+      notionalUsd: 0,
+      binding: binding.tag,
+      reasons: [
+        ...reasons,
+        `预算不足最小张数：约束 ${binding.tag} 只允许 ${raw.toFixed(6)} 张，`
+        + `而该合约最小 ${minSz ?? lotSz ?? 1} 张（每张权利金约 ${premiumUsdPerContract.toFixed(4)} USDT）`,
+      ],
+    };
+  }
+
+  return {
+    sz,
+    premiumUsd: sz * premiumUsdPerContract,
+    notionalUsd: sz * premiumUsdPerContract,
+    margin: sz * premiumUsdPerContract,
+    premiumUsdPerContract,
+    binding: binding.tag,
+    reasons,
+  };
+}

@@ -889,7 +889,7 @@ function manualOrder(config, body) {
   const szRaw = body?.sz;
   const sz = Number(szRaw);
   if (!instId || !isValidInstId(instId)) return { ok: false, error: 'instId 不合法' };
-  // 手动买卖额外允许期权（仅买方）；自动交易的 ALLOWED_INST_TYPES 仍是 SWAP/FUTURES/SPOT。
+  // 四类都允许（期权仅买方）；自动与手动共用同一份 ALLOWED_INST_TYPES。
   if (!isManualInstType(instType)) {
     return { ok: false, error: `买卖仅支持 ${MANUAL_INST_TYPES.join('/')}，拒绝 ${instType}` };
   }
@@ -940,7 +940,7 @@ function manualOrder(config, body) {
     });
     return { ok: false, error: '自动买卖门禁未通过，未真实下单：\n' + pf.blockers.join('\n') };
   }
-  // 走 placeManual：唯一允许 OPTION 的下单入口。自动策略用的 trade.place 仍只认 ALLOWED。
+  // 走 placeManual：手动单不写程序台账、程序不代管；自动路径走 trade.place（同一白名单，期权仅买方）。
   const res = trade.placeManual(config, instType, { ...order, clOrdId });
   if (!res.ok) {
     emit(config, 'manual_order_error', { ...order, clOrdId, argv: res.argv, error: res.error });
@@ -1271,7 +1271,7 @@ function setScopeItem(body) {
 }
 
 // 交易范围「类型」配置：永续 SWAP / 交割 FUTURES / 现货 SPOT 各自是否纳入自动买卖。
-// 期权 OPTION 固定只读（不进自动），这里不暴露开关；手动买卖另走 /api/order/manual。
+// 期权 OPTION 自 2.12.0 起可纳入自动（仅买方）；手动买卖仍走 /api/order/manual。
 // 入参 types 是 ALLOWED_INST_TYPES 的子集，空数组表示「三种都关闭」——但那样自动买卖
 // 必然零目标（零下单），所以拒绝空数组，至少保留一种，避免用户误操作把程序搞停。
 export function setScopeTypes(body) {
