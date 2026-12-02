@@ -154,7 +154,7 @@ okx-auto-trade/
 
 门禁规则（`engine/config.js` preflight + `engine/risk.js`）：
 
-1. 交易目标集合为空（`scope.sectors` 与盯盘货币里都没有 SWAP/FUTURES/SPOT）⇒ 遍历集合为空 ⇒ **零订阅、零展示、零下单**。
+1. 交易目标集合为空（`scope.sectors` 与盯盘货币里都没有 SWAP/FUTURES/SPOT/OPTION）⇒ 遍历集合为空 ⇒ **零订阅、零展示、零下单**。
 2. 风控边界任一为 `[待补充]` ⇒ `riskCheck` fail-closed 拒单（宁可不下，不擅自放宽）。
 3. `mode` 未填 `demo`/`live`、`engine.enabled=false`、或 `engine.dryRun=true` ⇒ 不过门禁，只记录「下单意图」，绝不真实下单。注意 `mode` 与 `dryRun` 是两件事：`mode` 决定走实盘还是沙盒接口，`dryRun` 决定是否真实下单；`demo + dryRun=false` 是「沙盒假钱 + 真实下单」，能看到持仓与成交。
 4. 启动交易：在「实盘」页「运行模式」勾选 **实盘** 或 **模拟盘**（可同时），勾上即启动该盘循环（`POST /api/loop/start {kind:'trade:live'|'trade:demo'}`），取消即停。仍需清单全绿 + 该盘预算已填 + 不含 `[待补充]`。
