@@ -460,20 +460,10 @@ window.__ModuleLoader__.load({
                   ? h('span', { style: { color: u.total >= 0 ? '#f6465d' : '#2ebd85', fontWeight: 600 } },
                       (u.total >= 0 ? '+' : '') + u.total.toFixed(2))
                   : h('span', { style: { opacity: .5 } }, '—')),
-              isFirst
-                ? h('button', {
-                    style: btnStyle, title: zh ? '隐藏浮层（不影响后台自动交易）' : 'Hide overlay (background trading keeps running)',
-                    onClick: () => {
-                      // 只隐藏显示：不碰任何交易循环/配置。后端 float.on 标记保留，
-                      // 下次刷新/重进页面浮层照常出现；后台自动买卖完全不受影响。
-                      hiddenByMe.current = true;
-                      setOn(false);
-                    },
-                  }, '×')
-                : h('span', { 'aria-hidden': 'true', style: { width: 20, height: 20, flexShrink: 0 } })),
-              // ↑ 尾部占位：首块有 20px 的 × 按钮，尾块没有会让「总盈亏」贴到最右，
-              //   与首块错位；补等宽占位后两盘的「总盈亏」在同一水平位置对齐。
-          ),
+              // 两盘头部右侧都只有「总盈亏」：原来的 × 按钮与占位已删除，
+              // 结构完全对称，右边界自然对齐。
+            )   // 关闭右侧 span
+          ),    // 关闭头部 div
           isFirst
             ? h('div', {
                 title: zh ? '拖动行可排序 · 橙=持多 蓝=持空' : 'drag rows · orange=long blue=short',

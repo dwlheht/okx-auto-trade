@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.6",
+          "publishTimestamp": 1796218915,
+          "changelog": "悬浮窗总盈亏对齐：删除实盘 × 按钮与模拟盘占位，两盘头部结构对称、总盈亏完全对齐。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "HEAD"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.5",
           "publishTimestamp": 1796217395,
           "changelog": "修复悬浮窗实盘与模拟盘「总盈亏」不对齐：给模拟盘头部补等宽占位，两盘总盈亏右边界完全对齐。",
