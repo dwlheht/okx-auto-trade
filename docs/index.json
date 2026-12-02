@@ -111,6 +111,42 @@
       },
       "versions": [
         {
+          "version": "2.9.2",
+          "publishTimestamp": 1796142647,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade",
+            "commit": "f28f9c7f2cad8bc1fdf44c1d4d962e190f5d747a"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
+          "version": "2.9.1",
+          "publishTimestamp": 1796142647,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade",
+            "commit": "90861f1ea966ee40de1a9e90346419c1d2b07e63"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
+          "version": "2.9.0",
+          "publishTimestamp": 1796142647,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade",
+            "commit": "01be1a42bd4eda115ec4b9ef6c782bbde2dc92b5"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.8.14",
           "publishTimestamp": 1796142647,
           "source": {
