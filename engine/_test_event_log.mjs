@@ -56,5 +56,14 @@ ok('emit 仍返回完整记录（含被过滤事件）', emit(cfg, 'signal', { y
 ok('LOGGABLE_EVENTS 含核心三类事件',
   LOGGABLE_EVENTS.has('order_placed') && LOGGABLE_EVENTS.has('safety_trip') && LOGGABLE_EVENTS.has('order_error'));
 
+console.log('\n[EVT-LOG] 低频心跳落盘');
+ok('heartbeat 落盘（证明循环存活）', shouldLog({}, 'heartbeat'));
+const hbLog = join(dir, 'hb.jsonl');
+const hbCfg = { engine: { logPath: hbLog } };
+emit(hbCfg, 'heartbeat', { note: '自动买卖循环运行正常' });
+const hbLines = existsSync(hbLog) ? readFileSync(hbLog, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+ok('心跳事件写入文件', hbLines.length === 1 && hbLines[0]?.type === 'heartbeat');
+ok('心跳含 note 字段', hbLines[0]?.note === '自动买卖循环运行正常');
+
 console.log(`\n结果: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

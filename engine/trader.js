@@ -785,6 +785,7 @@ export async function tradeLoop(config, { signal, configFile } = {}) {
   let lim = makeRateLimiter(limMax);
   let timer = null;
   let halted = false;
+  let lastHeartbeat = 0;
 
   // 每轮重读运行副本。失败（文件半写/短暂不可读）时静默沿用上一份配置 fail-safe，
   // 不 emit 错误日志 —— 原子写已把半写窗口压到最小，避免抖动刷屏淹没真正的错误。
@@ -806,6 +807,13 @@ export async function tradeLoop(config, { signal, configFile } = {}) {
   const run = () => {
     if (signal?.aborted || halted) return;
     reload();                       // 热更新：先重读配置
+    // 低频心跳：证明循环还活着。默认 5 分钟一条，engine.heartbeatMs=0 关闭。
+    // 只 emit 事件，不碰交易/台账/熔断；失败（emit 内部吞错）不影响主流程。
+    const hbMs = Number(cfg.engine?.heartbeatMs ?? 300000);
+    if (hbMs > 0 && Date.now() - lastHeartbeat >= hbMs) {
+      lastHeartbeat = Date.now();
+      emit(cfg, 'heartbeat', { note: '自动买卖循环运行正常' });
+    }
     const sf = safetyConfigOf(cfg); // 安全配置也按最新值重算
     try {
       const s = tradeOnce(cfg, { limiter: lim });

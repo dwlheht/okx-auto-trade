@@ -41,6 +41,8 @@ export const LOGGABLE_EVENTS = new Set([
   'ai_error',              // AI 否决门调用失败
   'adaptive_share_error',  // 自适应策略共享状态读写失败
   'alert_delivery_failed', // 告警外发失败
+  // ④ 低频心跳：证明交易循环还活着（默认每 5 分钟一条，可在 engine.heartbeatMs 调整，0 关闭）
+  'heartbeat',             // 交易循环运行正常
 ]);
 
 // 是否落库。alert 按级别：critical/warn 属于安全或错误，保留；info 过滤。

@@ -43,6 +43,7 @@ import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, progra
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
+import { mergeEventsByTime } from '../engine/event_merge.js';
 import { isTripped as safetyIsTripped, readTripMarker, setTripMarker } from '../engine/safety.js';
 import { regimeOf, regimeSummary } from '../engine/regime.js';
 import {
@@ -1426,16 +1427,20 @@ function readTailLines(p, limit) {
   }
 }
 
+// 事件流水合并实盘 + 模拟盘两盘日志文件，按时间倒序，每条标注盘别。
+// 历史原因：面板过去读单文件 data/events.jsonl，而两盘交易循环各写
+// data/events-<profile>.jsonl，导致面板一直显示旧内容、看不到真实成交。
 function tailEvents(limit) {
-  const config = readConfig();
-  const p = resolve(config.engine?.logPath || './data/events.jsonl');
-  if (!existsSync(p)) return [];
   const out = [];
-  for (const l of readTailLines(p, limit)) {
-    try { out.push(JSON.parse(l)); }
-    catch { out.push({ type: 'parse_error', raw: redact(l.slice(0, 200)) }); }
+  for (const pid of ['live', 'demo']) {
+    const p = resolve(`./data/events-${pid}.jsonl`);
+    if (!existsSync(p)) continue;
+    for (const l of readTailLines(p, limit)) {
+      try { out.push({ ...JSON.parse(l), mode: pid }); }
+      catch { out.push({ type: 'parse_error', mode: pid, raw: redact(l.slice(0, 200)) }); }
+    }
   }
-  return out.reverse();
+  return mergeEventsByTime(out, limit);
 }
 
 function state() {

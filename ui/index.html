@@ -77,6 +77,9 @@ td.num{font-family:var(--mono);text-align:right}
 .evt .k.bad{background:#f6465d22;color:var(--red)}
 .evt .k.good{background:#2ebd8522;color:var(--green)}
 .evt .v{color:var(--txt);overflow:hidden;text-overflow:ellipsis}
+ .evt .mtag{flex:none;padding:1px 6px;border-radius:4px;font-size:12px;white-space:nowrap}
+ .evt .mtag.md-live{background:#f0a02022;color:#f0a020}
+ .evt .mtag.md-demo{background:#4a9eff22;color:#4a9eff}
 .chk{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
 .chk:last-child{border-bottom:0}
 .chk .ico{width:20px;flex:none;text-align:center;font-weight:700}
@@ -500,7 +503,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
 <!-- ============ 事件 ============ -->
 <section class="tab" id="tab-events">
   <div class="card">
-    <h2>事件流水 <span class="hint">data/events.jsonl</span>
+    <h2>事件流水 <span class="hint">实盘 + 模拟盘合并（按时间倒序）</span>
       <button class="ghost" style="margin-left:auto" onclick="loadEvents()">刷新</button></h2>
     <div id="evtList" class="mono" style="max-height:560px;overflow:auto"><span class="spin"></span> 读取中</div>
   </div>
@@ -2062,6 +2065,7 @@ const EVT_CN={
   candles_error:'K线获取失败', ledger_error:'台账读取失败', ledger_pruned:'台账清理', ledger_write_error:'台账写入失败',
   auth_error:'鉴权失败', alert_delivery_failed:'告警发送失败', alert:'告警',
   adaptive_decision:'策略自适应决策', scan_skips:'扫描跳过',
+  heartbeat:'运行心跳',
 };
 const FIELD_CN={
   instId:'标的', instType:'类型', strategyId:'策略', tier:'档位', side:'方向', posSide:'仓位方向',
@@ -2096,6 +2100,9 @@ function cnVal(k,v){
   const m={trending:'趋势',ranging:'震荡',mixed:'中性',buy:'做多',sell:'做空',long:'多',short:'空',
     good:'适配',poor:'不适用',neutral:'中性'};
   if(m[s]!==undefined) return m[s];
+  // 盘别标注（事件流水合并双盘后显示）
+  if(s==='live') return '实盘';
+  if(s==='demo') return '模拟盘';
   // 策略 id / 档位中文名
   if(STRAT_CN[s]) return STRAT_CN[s];
   if(TIER_CN[s]) return TIER_CN[s];
@@ -2109,11 +2116,13 @@ async function loadEvents(){
     list.innerHTML=r.events.map(ev=>{
       const t=(ev.ts||'').replace('T',' ').slice(0,19);
       const bad=BAD.some(k=>String(ev.type).includes(k));
-      const good=['order_placed','signal','quote'].some(k=>String(ev.type).includes(k));
+      const good=['order_placed','signal','quote','heartbeat'].some(k=>String(ev.type).includes(k));
       const cls=bad?'bad':(good?'good':'');
-      const rest=Object.entries(ev).filter(([k])=>k!=='ts'&&k!=='type')
+      const modeCls=ev.mode==='live'?'md-live':(ev.mode==='demo'?'md-demo':'');
+      const modeTag=ev.mode?`<span class="mtag ${modeCls}">${cnVal('mode',ev.mode)}</span>`:'';
+      const rest=Object.entries(ev).filter(([k])=>k!=='ts'&&k!=='type'&&k!=='mode')
         .map(([k,v])=>cnField(k)+'='+cnVal(k,v)).join('  ');
-      return `<div class="evt"><span class="t">${esc(t)}</span><span class="k ${cls}">${esc(EVT_CN[ev.type]||ev.type)}</span><span class="v">${esc(rest)}</span></div>`;
+      return `<div class="evt">${modeTag}<span class="t">${esc(t)}</span><span class="k ${cls}">${esc(EVT_CN[ev.type]||ev.type)}</span><span class="v">${esc(rest)}</span></div>`;
     }).join('');
   }catch(e){ document.getElementById('evtList').textContent='读取失败: '+e.message; }
 }

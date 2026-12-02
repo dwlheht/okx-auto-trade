@@ -239,6 +239,9 @@ export function defaultConfig() {
         exposureTolerancePct: 20,
       },
       logPath: './data/events.jsonl',
+      // 低频心跳间隔（毫秒）：交易循环每隔这么久写一条 heartbeat 事件，证明进程还活着。
+      // 默认 5 分钟；设 0 关闭。只记事件、不下单、不影响交易逻辑。
+      heartbeatMs: 300000,
       cliCommand: 'okx',   // 官方 CLI 可执行名；Windows 可改为 okx.cmd
       timeoutMs: 20000,
     },
