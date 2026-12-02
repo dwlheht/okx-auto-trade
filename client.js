@@ -470,7 +470,9 @@ window.__ModuleLoader__.load({
                       setOn(false);
                     },
                   }, '×')
-                : null),
+                : h('span', { 'aria-hidden': 'true', style: { width: 20, height: 20, flexShrink: 0 } })),
+              // ↑ 尾部占位：首块有 20px 的 × 按钮，尾块没有会让「总盈亏」贴到最右，
+              //   与首块错位；补等宽占位后两盘的「总盈亏」在同一水平位置对齐。
           ),
           isFirst
             ? h('div', {

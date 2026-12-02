@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.5",
+          "publishTimestamp": 1796217395,
+          "changelog": "修复悬浮窗实盘与模拟盘「总盈亏」不对齐：给模拟盘头部补等宽占位，两盘总盈亏右边界完全对齐。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "HEAD"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.4",
           "publishTimestamp": 1796215988,
           "changelog": "盯盘看板删除重复关注表（关注统一到配置页）；我的仓位表拆出倍数/保证金独立列并改用交易所实仓真实值；悬浮窗新增保证金列（6 列）并优化窗口宽度与间距。",
