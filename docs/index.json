@@ -112,10 +112,14 @@
       "versions": [
         {
           "version": "2.10.0",
-          "publishTimestamp": 1796184872,
-          "notes": "交易范围四类型可配置（永续/交割/现货各可勾选纳入自动买卖，期权仅手动买方）+ 现货买入改按 USDT 金额下单（修复 51020）+ 期权手动买方链路 + 设置页交易范围卡",
+          "publishTimestamp": 1796186900,
           "source": {
-            "commit": "afd8c2c"
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "16371e6feeb10b9ed25593a8b4005346667c130f"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
           }
         },
         {
