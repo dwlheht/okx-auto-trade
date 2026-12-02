@@ -25,7 +25,7 @@
   - `multi-factor-trend` 跨类别五因子投票 — 趋势/动量/量能OBV/波动带宽/反转RSI 各一票，同向票数 + 净胜票 + 跨类别数 ≥ `crossFamilyMin` 三者达标才开仓（2026-12-02 由四同源趋势因子重构）。
   - `volatility-squeeze` 波动率压缩突破 — 带宽 `(上轨−下轨)/中轨` ≤ `squeezePct` 后突破唐奇安通道，专抓横盘蓄势启动段。
   - `volume-energy` 量能能量突破 — 量比 ≥ `volRatio` 且 OBV 斜率共振，量在价先，适配急涨急跌。
-  - `rsi-extreme` RSI 极端反转 — RSI 超买超卖拐头且 `ADX ≤ adxMaxForReversion`，只在无趋势区间做反转。
+  - `rsi-extreme` RSI 极端反转 — RSI 超买超卖拐头且 `ADX ≤ adxMax`，只在无趋势区间做反转。
   - 三档位 `aggressive/balanced/steady`（激进→保守）同时决定策略参数与八项风控（仓位/杠杆/止损/止盈/单笔风险/回撤上限/频率/熔断），严格单调收紧，选中即自动填入，仍可手动微调。老 id `extreme/growth/plus`→`aggressive`、`even`→`balanced`、`cautious/conservative/ultra`→`steady` 自动归并，老配置文件无需手改（`normalizeTierId`）。
   - 仓位张数由 `engine/sizing.js` 取「单笔风险 / 仓位×杠杆 / 硬上限 / 程序可支配总额」四重预算最小值，按真实 `totalEq` 换算，不足最小张数不下单。
   - 未选策略或档位 ⇒ `tradeOnce` 落 `no_strategy` 事件、零信号零下单（不猜默认策略）；风控任一 `[待补充]` 仍 fail-closed。
