@@ -40,11 +40,11 @@ function candleErrorSkip(config, instId, error, bar) {
 export function resetMissingInstrumentCache() { missingInstrumentSeen.clear(); }
 import { isPending, isAllowedInstType, resolveTdMode, ALLOWED_INST_TYPES } from './config.js';
 import {
-  ascending, ema, rsi, atr, macd, adx, donchianPrior, bollinger, keltner, sma,
+  ascending, ema, rsi, atr, macd, adx, donchianPrior, bollinger, keltner, sma, obv,
   lastNonNull, prevNonNull,
 } from './math.js';
 import { selected as selectedStrategy, strategyById, strategyIds, TIER_IDS, normalizeTierId } from './strategies.js';
-import { regimeOf, strategyFit, STRATEGY_REGIME } from './regime.js';
+import { regimeOf, strategyFit, STRATEGY_REGIME, REGIME_TO_FAMILY } from './regime.js';
 import {
   shareRole, readSharedDecisions, writeSharedDecisions, forcedDecisionOf,
 } from './adaptive-share.js';
@@ -349,11 +349,13 @@ function evalKeltnerBreakout(ctx, p) {
   return null;
 }
 
-// 多因子趋势组合 = 4 个趋势子策略投票制（替代旧的"四重硬 AND"，后者门槛过高几乎不开仓）。
-// 子策略：donchian 突破 / macd 动量 / dual-ma 金叉 / keltner 突破；各有 +1多/-1空/0 弃权。
-// 开仓条件：同方向票数 ≥ voteThreshold（默认 2）且同向票 - 反向票 ≥ voteMinNet（默认 1）。
-// 依据：全历史 15m 六切点 holdout 回测（含费 0.05%），2 票制收益追平硬 AND 且回撤减半、
-//       每个切点全正；1H 六切点也稳定为正。参数与子策略 balanced 档一致，不引入新拟合。
+// 多因子趋势组合 = 跨「类别」投票制（2026-12-02 重构）。
+// 旧版 4 个子策略全是趋势跟随族（donchian/macd/dualMa/keltner），高度同源：
+// 历史 4435 条信号全部是 N/0 单边票、从未出现分歧票 → 投票退化成"N 个同向趋势因子"，
+// 没有独立信息。新版把投票成员换成「跨类别」的正交因子，每类最多 1 票：
+//   [趋势] donchian 突破、[动量] MACD、[量能] OBV 方向、[波动] 布林带宽压缩后扩张、[均值回归] RSI 极端反转
+// 要求：同向票数 ≥ voteThreshold 且 净胜 ≥ voteMinNet，且必须有 ≥2 个不同类别投同向票（crossFamilyMin），
+// 从机制上杜绝"一类因子重复计数"。分歧票（多空同时有票）会被 net 门槛自然过滤。
 function evalMultiFactorTrend(ctx, p) {
   const { candles, ind } = ctx;
   const i = candles.length - 1;
@@ -361,52 +363,108 @@ function evalMultiFactorTrend(ctx, p) {
   if (!c) return null;
   const th = p.voteThreshold || 2;
   const minNet = p.voteMinNet || 1;
-  const adxMin = p.adxMin || 22; // 与 macd/dualMa/keltner 子策略一致
+  const crossMin = p.crossFamilyMin || 2;
+  const adxMin = p.adxMin || 22;
+  const a = ind.adx?.[i];
 
-  // 每个子策略投一票：+1 多 / -1 空 / 0 弃权（与各自独立策略的 balanced 逻辑一致）
-  const votes = [];
-  // 1) donchian 突破：收盘突破/跌破前 N 根通道
+  // 每个「类别」投一票：+1 多 / -1 空 / 0 弃权，并记录类别名用于去重。
+  const ballots = [];
+  // 类别1 趋势：donchian 突破
   const up = ind.donchianUpper?.[i], lo = ind.donchianLower?.[i];
-  if (up != null && lo != null) votes.push(c.close > up ? 1 : c.close < lo ? -1 : 0);
-
-  // 2) macd 动量：ADX≥阈值 + 柱扩张 + 方向一致
+  if (up != null && lo != null) ballots.push({ family: 'trend', v: c.close > up ? 1 : c.close < lo ? -1 : 0 });
+  // 类别2 动量：MACD 柱扩张 + 方向（ADX≥门槛）
   const h = ind.hist?.[i], hPrev = prevNonNull((ind.hist || []).slice(0, i));
-  const dif = ind.dif?.[i], dea = ind.dea?.[i], a = ind.adx?.[i];
+  const dif = ind.dif?.[i], dea = ind.dea?.[i];
   if (h != null && hPrev != null && dif != null && dea != null && a != null) {
     const ok = a >= adxMin && Math.abs(h) > Math.abs(hPrev);
-    votes.push(ok && dif > dea && h > 0 ? 1 : ok && dif < dea && h < 0 ? -1 : 0);
+    ballots.push({ family: 'momentum', v: ok && dif > dea && h > 0 ? 1 : ok && dif < dea && h < 0 ? -1 : 0 });
+  }
+  // 类别3 量能：OBV 斜率方向（独立于价格趋势）
+  const obvSlope = ind.obvSlope?.[i];
+  if (obvSlope != null) {
+    const eps = (p.obvEps ?? 0.001) * (ind.volMa?.[i] || 1);
+    ballots.push({ family: 'volume', v: obvSlope > eps ? 1 : obvSlope < -eps ? -1 : 0 });
+  }
+  // 类别4 波动：布林带宽压缩后，收盘突破唐奇安通道（蓄势→扩张）
+  const bw = ind.bandwidth?.[i];
+  if (bw != null && bw <= (p.squeezePct ?? 8) && up != null && lo != null) {
+    ballots.push({ family: 'volatility', v: c.close > up ? 1 : c.close < lo ? -1 : 0 });
+  }
+  // 类别5 均值回归：RSI 极端后拐头（与趋势类天然反向，提供真正的分歧信息）
+  const rsiNow = ind.rsi?.[i], rsiPrev = ind.rsi?.[i - 1];
+  if (rsiNow != null && rsiPrev != null && a != null && a < (p.adxMaxForReversion ?? 25)) {
+    const os = p.rsiOversold ?? 30;
+    ballots.push({ family: 'reversion', v: rsiPrev <= os && rsiNow > rsiPrev ? 1
+      : rsiPrev >= 100 - os && rsiNow < rsiPrev ? -1 : 0 });
   }
 
-  // 3) dual-ma 金叉/死叉：ADX≥阈值 + 快线上穿/下穿慢线
-  const ef = ind.emaFast?.[i], es = ind.emaSlow?.[i];
-  const efp = ind.emaFast?.[i - 1], esp = ind.emaSlow?.[i - 1];
-  if (ef != null && es != null && efp != null && esp != null && a != null) {
-    votes.push(a >= adxMin && efp <= esp && ef > es ? 1
-      : a >= adxMin && efp >= esp && ef < es ? -1 : 0);
-  }
+  const votes = ballots.filter((b) => b.v !== 0);
+  const buyBallots = votes.filter((b) => b.v === 1);
+  const sellBallots = votes.filter((b) => b.v === -1);
+  const buy = buyBallots.length, sell = sellBallots.length;
+  const buyFamilies = new Set(buyBallots.map((b) => b.family)).size;
+  const sellFamilies = new Set(sellBallots.map((b) => b.family)).size;
+  const families = votes.map((b) => b.family).join(',') || '无';
 
-  // 4) keltner 突破：ADX≥阈值 + 收盘突破/跌破肯特纳通道
-  const ku = ind.kcUpper?.[i], kl = ind.kcLower?.[i];
-  if (ku != null && kl != null && a != null) {
-    votes.push(a >= adxMin && c.close > ku ? 1 : a >= adxMin && c.close < kl ? -1 : 0);
-  }
-
-  const buy = votes.filter((v) => v === 1).length;
-  const sell = votes.filter((v) => v === -1).length;
-  if (buy >= th && buy - sell >= minNet) {
+  if (buy >= th && buy - sell >= minNet && buyFamilies >= crossMin) {
     return {
       side: 'buy', posSide: 'long',
-      reason: `多因子投票：多 ${buy} 票 / 空 ${sell} 票（≥${th} 票且净胜≥${minNet}），ADX ${a?.toFixed(1)}`,
+      reason: `多因子投票(跨类)：多 ${buy} 票/${buyFamilies} 类 / 空 ${sell} 票（≥${th} 票且净胜≥${minNet}且≥${crossMin}类），ADX ${a?.toFixed(1)}，类别[${families}]`,
       refPrice: c.close,
     };
   }
-  if (sell >= th && sell - buy >= minNet) {
+  if (sell >= th && sell - buy >= minNet && sellFamilies >= crossMin) {
     return {
       side: 'sell', posSide: 'short',
-      reason: `多因子投票：空 ${sell} 票 / 多 ${buy} 票（≥${th} 票且净胜≥${minNet}），ADX ${a?.toFixed(1)}`,
+      reason: `多因子投票(跨类)：空 ${sell} 票/${sellFamilies} 类 / 多 ${buy} 票（≥${th} 票且净胜≥${minNet}且≥${crossMin}类），ADX ${a?.toFixed(1)}，类别[${families}]`,
       refPrice: c.close,
     };
   }
+  return null;
+}
+
+// S9 波动率压缩蓄势突破：带宽 ≤ squeezePct（压缩）后，收盘突破唐奇安通道进场。
+function evalVolatilitySqueeze(ctx, p) {
+  const { candles, ind } = ctx;
+  const i = candles.length - 1;
+  const c = candles[i];
+  if (!c) return null;
+  const bw = ind.bandwidth?.[i];
+  const up = ind.donchianUpper?.[i], lo = ind.donchianLower?.[i];
+  if (bw == null || up == null || lo == null) return null;
+  const prevBw = ind.bandwidth?.[i - 1];
+  if (bw > (p.squeezePct ?? 6)) return null; // 带宽未压缩，不追
+  if (prevBw != null && bw > prevBw) return null; // 带宽已开始扩张，等突破确认
+  if (c.close > up) return { side: 'buy', posSide: 'long', reason: `波动率压缩(带宽${bw.toFixed(1)}%)后向上突破 ${up.toFixed(4)}`, refPrice: c.close };
+  if (c.close < lo) return { side: 'sell', posSide: 'short', reason: `波动率压缩(带宽${bw.toFixed(1)}%)后向下跌破 ${lo.toFixed(4)}`, refPrice: c.close };
+  return null;
+}
+
+// S10 量能能量突破：量比 ≥ volRatio 且 OBV 斜率方向一致。
+function evalVolumeEnergy(ctx, p) {
+  const { candles, ind } = ctx;
+  const i = candles.length - 1;
+  if (!candles[i]) return null;
+  const ratio = ind.volRatio?.[i];
+  const slope = ind.obvSlope?.[i];
+  if (ratio == null || slope == null || ratio < (p.volRatio ?? 1.6)) return null;
+  const eps = (p.obvEps ?? 0.001) * (ind.volMa?.[i] || 1);
+  if (slope > eps) return { side: 'buy', posSide: 'long', reason: `量比${ratio.toFixed(2)}且OBV能量上行(斜率${slope.toFixed(0)})`, refPrice: candles[i].close };
+  if (slope < -eps) return { side: 'sell', posSide: 'short', reason: `量比${ratio.toFixed(2)}且OBV能量下行(斜率${slope.toFixed(0)})`, refPrice: candles[i].close };
+  return null;
+}
+
+// S11 RSI 极端反转：RSI 触极端后拐头 + ADX 上限过滤强趋势。
+function evalRsiExtreme(ctx, p) {
+  const { candles, ind } = ctx;
+  const i = candles.length - 1;
+  const c = candles[i];
+  if (!c) return null;
+  const r = ind.rsi?.[i], rPrev = ind.rsi?.[i - 1], a = ind.adx?.[i];
+  if (r == null || rPrev == null || a == null || a >= (p.adxMax ?? 26)) return null;
+  const os = p.oversold ?? 25;
+  if (rPrev <= os && r > rPrev) return { side: 'buy', posSide: 'long', reason: `RSI 超卖(${rPrev.toFixed(1)})后拐头至${r.toFixed(1)}，ADX${a.toFixed(1)}<${p.adxMax}`, refPrice: c.close };
+  if (rPrev >= 100 - os && r < rPrev) return { side: 'sell', posSide: 'short', reason: `RSI 超买(${rPrev.toFixed(1)})后拐头至${r.toFixed(1)}，ADX${a.toFixed(1)}<${p.adxMax}`, refPrice: c.close };
   return null;
 }
 
@@ -419,6 +477,9 @@ const EVALUATORS = {
   'volume-breakout': evalVolumeBreakout,
   'keltner-breakout': evalKeltnerBreakout,
   'multi-factor-trend': evalMultiFactorTrend,
+  'volatility-squeeze': evalVolatilitySqueeze,
+  'volume-energy': evalVolumeEnergy,
+  'rsi-extreme': evalRsiExtreme,
 };
 
 // 按策略算所需指标（只算用得到的）。
@@ -456,22 +517,36 @@ function buildIndicators(strategyId, candles, p) {
     ind.kcUpper = kc.upper; ind.kcMiddle = kc.middle; ind.kcLower = kc.lower;
     ind.adx = adx(candles, p.adxPeriod).adx;
   } else if (strategyId === 'multi-factor-trend') {
-    // 投票制：一次算出 4 个趋势子策略（donchian/macd/dualMa/keltner）所需的全部指标。
-    // 唐奇安（donchian 子策略用 25 根；mft 自身旧参数仅保留兼容，不再作为硬门槛）
+    // 跨类别投票制：趋势(donchian)/动量(MACD)/量能(OBV)/波动(布林带宽)/均值回归(RSI) 各一票。
     const d = donchianPrior(candles, p.voteDonchianN || 25);
     ind.donchianUpper = d.upper;
     ind.donchianLower = d.lower;
-    // MACD（macd 子策略）
     const m = macd(closes, p.macdFast || 12, p.macdSlow || 26, p.macdSignal || 9);
     ind.dif = m.dif; ind.dea = m.dea; ind.hist = m.hist;
-    // ADX（macd/dualMa/keltner 子策略共用，周期取参数或默认 14）
     ind.adx = adx(candles, p.adxPeriod || 14).adx;
-    // 双均线（dualMa 子策略）
-    ind.emaFast = ema(closes, p.voteFastN || 10);
-    ind.emaSlow = ema(closes, p.voteSlowN || 50);
-    // 肯特纳（keltner 子策略）
-    const kc = keltner(candles, closes, p.voteKcPeriod || 24, p.voteKcMult || 2);
-    ind.kcUpper = kc.upper; ind.kcMiddle = kc.middle; ind.kcLower = kc.lower;
+    ind.rsi = rsi(closes, p.rsiPeriod || 14);
+    // 量能：OBV 斜率（近 obvSlopeN 根变化率）+ 均量（供 eps 归一化）
+    const obvSeries = obv(candles);
+    const slopeN = p.obvSlopeN || 5;
+    ind.obvSlope = obvSeries.map((_, j) => (j >= slopeN ? obvSeries[j] - obvSeries[j - slopeN] : null));
+    ind.volMa = sma(candles.map((c) => c.vol), p.volPeriod || 20);
+    // 波动：布林带宽 = (上轨−下轨)/中轨 ×100（百分比）
+    const bb = bollinger(closes, p.bbPeriod || 20, p.bbMult || 2);
+    ind.bandwidth = bb.upper.map((u, j) => (u != null && bb.middle[j] > 0 ? ((u - bb.lower[j]) / bb.middle[j]) * 100 : null));
+  } else if (strategyId === 'volatility-squeeze') {
+    const bb = bollinger(closes, p.bbPeriod, p.bbMult);
+    ind.bandwidth = bb.upper.map((u, j) => (u != null && bb.middle[j] > 0 ? ((u - bb.lower[j]) / bb.middle[j]) * 100 : null));
+    const d = donchianPrior(candles, p.breakN);
+    ind.donchianUpper = d.upper; ind.donchianLower = d.lower;
+  } else if (strategyId === 'volume-energy') {
+    ind.volMa = sma(candles.map((c) => c.vol), p.volPeriod);
+    ind.volRatio = candles.map((c, j) => (ind.volMa[j] > 0 ? c.vol / ind.volMa[j] : null));
+    const obvSeries = obv(candles);
+    const slopeN = p.obvSlopeN || 5;
+    ind.obvSlope = obvSeries.map((_, j) => (j >= slopeN ? obvSeries[j] - obvSeries[j - slopeN] : null));
+  } else if (strategyId === 'rsi-extreme') {
+    ind.rsi = rsi(closes, p.rsiPeriod);
+    ind.adx = adx(candles, p.adxPeriod).adx;
   }
   ind.atr = atr(candles, p.atrPeriod);
   return ind;
@@ -487,9 +562,17 @@ function buildIndicators(strategyId, candles, p) {
 // 任何异常返回 null（沿用当前策略）。纯函数，不写盘、不下单。
 const ADAPTIVE_TREND_STRATEGY = 'donchian-breakout';
 const ADAPTIVE_RANGE_STRATEGY = 'bollinger-reversion';
-// 行情对应策略池（从 STRATEGY_REGIME 派生，与 strategies.js 自动保持一致）
-const ADAPTIVE_TREND_POOL = strategyIds().filter((id) => STRATEGY_REGIME[id] === 'trend');
-const ADAPTIVE_RANGE_POOL = strategyIds().filter((id) => STRATEGY_REGIME[id] === 'range');
+// 行情对应策略池（从 STRATEGY_REGIME 派生，与 strategies.js 自动保持一致）。
+// 2026-12-02 扩为四态：trend 趋势 / range 震荡 / squeeze 蓄势 / volatile 急变。
+const ADAPTIVE_POOLS = Object.freeze({
+  trend: strategyIds().filter((id) => STRATEGY_REGIME[id] === 'trend'),
+  range: strategyIds().filter((id) => STRATEGY_REGIME[id] === 'range'),
+  squeeze: strategyIds().filter((id) => STRATEGY_REGIME[id] === 'squeeze'),
+  volatile: strategyIds().filter((id) => STRATEGY_REGIME[id] === 'volatile'),
+});
+// 兼容旧引用（单测/外部可能按名取）
+const ADAPTIVE_TREND_POOL = ADAPTIVE_POOLS.trend;
+const ADAPTIVE_RANGE_POOL = ADAPTIVE_POOLS.range;
 // 粘性参数：候选要连续 SWITCH_STREAK 轮有信号才上位；切换后锁定 LOCK_ROUNDS 轮不换。
 // 目的：避免每 10 秒因「哪个策略此刻信号强」来回跳，导致同一标的反复开平、白亏手续费。
 const ADAPTIVE_SWITCH_STREAK = 2;
@@ -530,12 +613,13 @@ export function adaptiveStrategy(config, regimeInfo, instId, candles) {
     if (!strategyById(currentId)?.tiers?.[tier]) return null;
 
     const regime = regimeInfo?.regime;
-    const pool = regime === 'trending' ? ADAPTIVE_TREND_POOL
-      : regime === 'ranging' ? ADAPTIVE_RANGE_POOL : null;
+    const family = REGIME_TO_FAMILY[regime] || null;
+    const pool = family ? ADAPTIVE_POOLS[family] : null;
 
-    // 无标的标识 / K 线不足 / mixed / 非趋势非震荡 → 退回旧逻辑（沿用或按池首策略）
+    // 无标的标识 / K 线不足 / mixed / 非四态 → 退回旧逻辑（沿用或按 family 默认策略）
     if (!instId || !Array.isArray(candles) || candles.length < 60 || !pool) {
-      const chosenId = regime === 'ranging' ? ADAPTIVE_RANGE_STRATEGY
+      const defaultByFamily = { trend: ADAPTIVE_TREND_STRATEGY, range: ADAPTIVE_RANGE_STRATEGY, squeeze: 'volatility-squeeze', volatile: 'volume-energy' };
+      const chosenId = family ? (defaultByFamily[family] || currentId)
         : (STRATEGY_REGIME[currentId] === 'trend' ? currentId : ADAPTIVE_TREND_STRATEGY);
       return packAdaptive(chosenId, tier);
     }

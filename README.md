@@ -110,7 +110,7 @@ okx-auto-trade/
     ├── util.js       # 数值抽取 / 比较 / 限频
     ├── math.js       # 本地指标计算：SMA/EMA/RSI/ATR/MACD/ADX/唐奇安
     ├── indicators.js # 官方指标输出严格解析（K 线、tick/lot 对齐）
-    ├── strategies.js # 策略库：8 策略 × 3 档位 + 风控预设（唯一数据源）
+    ├── strategies.js # 策略库：11 策略 × 3 档位 + 风控预设（唯一数据源）
     ├── sizing.js     # 仓位换算：三重预算取最小 → 手数
     ├── strategy.js   # 信号判定（按所选策略+档位，已收盘 K 线）
     ├── risk.js       # 风控前置（fail-closed）
@@ -161,7 +161,7 @@ cp config.example.json config.json
 
 # 4) 独立引擎（不依赖 DSH 也能跑）
 node engine/cli.js --config config.json status       # 门禁状态 + [待补充] 清单
-node engine/cli.js --config config.json matrix       # 8 策略 × 3 档位完整参数表
+node engine/cli.js --config config.json matrix       # 11 策略 × 3 档位完整参数表
 node engine/cli.js --config config.json doctor       # 官方 CLI 体检 + 只读行情
 node engine/cli.js --config config.json watch-once   # 盯盘单轮
 node engine/cli.js --config config.json trade-once   # 扫描单轮（不过门禁不下单）

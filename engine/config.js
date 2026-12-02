@@ -142,7 +142,7 @@ export function defaultConfig() {
       htfBar: '1H',
       // 选定策略+档位后由界面/CLI 自动填充的风控边界会覆盖下面 risk 段的数值；
       // 这里保留「可手动微调」的痕迹（一旦微调，selected() 仍按用户值执行）。
-      signalSource: '已改为策略库（8 策略 × 3 档位），不再手填阈值',
+      signalSource: '已改为策略库（11 策略 × 3 档位），不再手填阈值',
       openCondition: '由 engine/strategies.js 的所选策略定义（见 interface 的策略说明）',
       closeCondition: 'ATR 止损 / 档位止盈 / 反向通道突破',
       positionSizing: '按实时 totalEq × 档位 positionPct/leverage/riskPerTradePct 自动换算张数（engine/sizing.js）',

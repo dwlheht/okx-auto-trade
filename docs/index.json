@@ -74,7 +74,7 @@
       },
       "description": {
         "en": "Auto buy/sell across configured sectors plus a resident market-watch loop, on top of the official OKX CLI. Includes 8 strategies x 3 risk tiers, fail-closed risk gates, a margin budget hard cap, an embedded local UI, and a read-only overlay. For cryptocurrency markets.",
-        "zh": "按已确认板块自动买卖 + 常驻盯盘：信号→风控前置→门禁→组单→下单→对账。含 8 策略 × 3 档位、fail-closed 风控闸、保证金预算硬上限、内嵌本地界面与只读悬浮窗。交易范围仅 SWAP/FUTURES/SPOT（现货只做多），OPTION 只读。面向加密货币市场。"
+        "zh": "按已确认板块自动买卖 + 常驻盯盘：信号→风控前置→门禁→组单→下单→对账。含 11 策略 × 3 档位、fail-closed 风控闸、保证金预算硬上限、内嵌本地界面与只读悬浮窗。交易范围仅 SWAP/FUTURES/SPOT（现货只做多），OPTION 只读。面向加密货币市场。"
       },
       "icon": "icons/okx-auto-trade.svg",
       "author": "dwlheht",

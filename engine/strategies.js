@@ -202,19 +202,82 @@ export const STRATEGIES = Object.freeze([
     family: '多因子组合',
     market: '趋势行情里综合多个趋势策略的信号：唐奇安突破 / MACD 动量 / 双均线金叉 / 肯特纳突破各自投票，达到票数阈值才开仓。不再要求所有条件同时满足，兼容震荡与慢趋势，降低单一指标滞后或假突破的影响。',
     logic: [
-      '投票：donchian 突破（25 根）+ macd 动量（ADX≥adxMin 且柱扩张）+ dual-ma 金叉（10/50）+ keltner 突破（24,2×），各投 +1多/-1空/0弃权',
-      '开仓：同方向票数 ≥ voteThreshold（默认 2）且同向票 - 反向票 ≥ voteMinNet（默认 1）',
-      'ADX 门槛统一为 adxMin（三档 23~28，只在强趋势进场；弱趋势假信号多，2026-12-01 整体上移）',
+      '跨类别投票（2026-12-02 重构）：趋势(donchian突破)/动量(MACD)/量能(OBV斜率)/波动(布林带宽压缩后突破)/反转(RSI极端拐头) 五类各 1 票，+1多/-1空/0弃权',
+      '开仓：同方向票数 ≥ voteThreshold（默认 2）且同向票 - 反向票 ≥ voteMinNet（默认 1）且同向票来自 ≥ crossFamilyMin（默认 2）个不同类别——避免 4 个同源趋势因子退化成单边票',
+      'ADX 门槛 adxMin（三档 23~28）用于趋势/动量票；反转票要求 ADX≤adxMaxForReversion 只在无趋势时生效；波动票要求带宽≤squeezePct 压缩后突破',
       '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
     ],
-    indicators: ['macd', 'adx', 'donchian', 'ema', 'keltner', 'atr', 'candles'],
+    indicators: ['donchian', 'macd', 'adx', 'rsi', 'obv', 'volume', 'bollinger', 'atr', 'candles'],
     tiers: {
       // ADX 门槛 2026-12-01 整体上移到甜点区 23→28（原十档 22~31）。
       // 210 天 BTC/ETH 回测显示 adx<22 时方向正确率仅 39%、止损笔数是甜点区的近 2 倍；
       // 反向做更亏（−39.6%）证明不是方向反了，是弱趋势假信号太多，唯有提高门槛有效。
-      aggressive:   { adxPeriod: 14, adxMin: 23, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.0 },
-      balanced:     { adxPeriod: 14, adxMin: 26, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.2 },
-      steady:       { adxPeriod: 14, adxMin: 28, voteThreshold: 2, voteMinNet: 1, voteDonchianN: 25, voteFastN: 10, voteSlowN: 50, voteKcPeriod: 24, voteKcMult: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, atrPeriod: 14, atrMult: 2.5 },
+      aggressive:   { adxPeriod: 14, adxMin: 23, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 5, obvEps: 0.001, volPeriod: 20, bbPeriod: 20, bbMult: 2, squeezePct: 8, rsiPeriod: 14, rsiOversold: 30, adxMaxForReversion: 30, atrPeriod: 14, atrMult: 2.0 },
+      balanced:     { adxPeriod: 14, adxMin: 26, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 8, obvEps: 0.001, volPeriod: 20, bbPeriod: 20, bbMult: 2, squeezePct: 6, rsiPeriod: 14, rsiOversold: 25, adxMaxForReversion: 26, atrPeriod: 14, atrMult: 2.2 },
+      steady:       { adxPeriod: 14, adxMin: 28, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 10, obvEps: 0.001, volPeriod: 24, bbPeriod: 24, bbMult: 2, squeezePct: 5, rsiPeriod: 14, rsiOversold: 20, adxMaxForReversion: 22, atrPeriod: 14, atrMult: 2.5 },
+    },
+  },
+  {
+    // S9 波动率压缩蓄势突破：用布林带宽（stdev/价格）度量波动收缩，
+    // 带宽 ≤ squeezePct 视为「弹簧压紧」，随后价格突破唐奇安通道顺势进场。
+    // 与唐奇安/肯特纳的正交点：它只在「低波动后的第一根扩张」出手，不在常态波动里追突破。
+    id: 'volatility-squeeze',
+    name: '波动率压缩蓄势突破',
+    family: '波动率蓄势',
+    market: '低波动横盘后的扩张启动。带宽收缩到历史低位说明多空蓄势，向上/向下突破通道时顺势进场，避免在常态波动里反复假突破。',
+    logic: [
+      '蓄势条件：布林带宽 = (上轨−下轨)/中轨 ≤ squeezePct（带宽处于压缩状态）',
+      '多头：蓄势后收盘 > 前 breakN 根最高（不含当前根）',
+      '空头：蓄势后收盘 < 前 breakN 根最低',
+      '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
+    ],
+    indicators: ['bollinger', 'donchian', 'atr', 'candles'],
+    tiers: {
+      aggressive:   { bbPeriod: 20, bbMult: 2.0, squeezePct: 8, breakN: 20, atrPeriod: 14, atrMult: 2.0 },
+      balanced:     { bbPeriod: 20, bbMult: 2.0, squeezePct: 6, breakN: 25, atrPeriod: 14, atrMult: 2.2 },
+      steady:       { bbPeriod: 24, bbMult: 2.0, squeezePct: 5, breakN: 30, atrPeriod: 14, atrMult: 2.5 },
+    },
+  },
+  {
+    // S10 量能能量突破：成交量是独立于价格的确认维度（原 8 策略里只有 volume-breakout 用了量，
+    // 且它是价格突破+放量的组合）。本策略用「量比 = 当前量 / 均量」的持续放大 + OBV 方向斜率，
+    // 构造纯量能驱动的进场信号，与价格型趋势因子正交。
+    id: 'volume-energy',
+    name: '量能能量突破',
+    family: '量能驱动',
+    market: '资金持续流入/流出的急变段。量比连续放大且能量潮（OBV）方向一致时进场，捕捉价格尚未充分反映的资金动能。',
+    logic: [
+      '多头：量比 = 当前成交量 / 均量(volPeriod) ≥ volRatio，且 OBV 斜率 > 0（资金净流入）',
+      '空头：量比 ≥ volRatio，且 OBV 斜率 < 0（资金净流出）',
+      '量比不足一律不做（量能是硬确认项）',
+      '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
+    ],
+    indicators: ['volume', 'obv', 'atr', 'candles'],
+    tiers: {
+      aggressive:   { volPeriod: 20, volRatio: 1.3, obvSlopeN: 5, atrPeriod: 14, atrMult: 2.0 },
+      balanced:     { volPeriod: 20, volRatio: 1.6, obvSlopeN: 8, atrPeriod: 14, atrMult: 2.2 },
+      steady:       { volPeriod: 24, volRatio: 1.8, obvSlopeN: 10, atrPeriod: 14, atrMult: 2.5 },
+    },
+  },
+  {
+    // S11 RSI 极端反转：均值回归家族的独立成员，与布林带正交。
+    // 布林用「价格 vs 统计通道」，本策略用「RSI 超买超卖 + 背离确认」，
+    // 只在 RSI 走到极端且随后回落/回升（拐头）时进场，不接下落中的刀。
+    id: 'rsi-extreme',
+    name: 'RSI 极端反转',
+    family: '均值回归（RSI）',
+    market: '超买超卖后的均值回归。RSI 触及极端区后拐头才进场，配合 ADX 上限排除强趋势里的假超买超卖。',
+    logic: [
+      '多头：上一根 RSI ≤ oversold 且本根 RSI > 上一根（超卖后拐头向上），ADX < adxMax',
+      '空头：上一根 RSI ≥ 100−oversold 且本根 RSI < 上一根（超买后拐头向下），ADX < adxMax',
+      'ADX 高于上限说明进入强趋势，不做逆势反转',
+      '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
+    ],
+    indicators: ['rsi', 'adx', 'atr', 'candles'],
+    tiers: {
+      aggressive:   { rsiPeriod: 14, oversold: 30, adxPeriod: 14, adxMax: 30, atrPeriod: 14, atrMult: 2.0 },
+      balanced:     { rsiPeriod: 14, oversold: 25, adxPeriod: 14, adxMax: 26, atrPeriod: 14, atrMult: 2.2 },
+      steady:       { rsiPeriod: 14, oversold: 20, adxPeriod: 14, adxMax: 22, atrPeriod: 14, atrMult: 2.5 },
     },
   },
 ]);
@@ -331,7 +394,7 @@ export function preview(strategyId, tier) {
   };
 }
 
-// 全部 8 策略 × 3 档位的对照表（文档与界面共用同一份数据，避免两边写不一致）。
+// 全部 11 策略 × 3 档位的对照表（文档与界面共用同一份数据，避免两边写不一致）。
 export function matrix() {
   const rows = [];
   for (const s of STRATEGIES) {

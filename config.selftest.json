@@ -28,7 +28,7 @@
     "strategyId": "donchian-breakout",
     "tier": "balanced",
     "bar": "1H",
-    "signalSource": "策略库（8 策略 × 3 档位）",
+    "signalSource": "策略库（11 策略 × 3 档位）",
     "openCondition": "由 engine/strategies.js 的所选策略定义",
     "closeCondition": "ATR 止损 / 档位止盈 / 反向通道突破",
     "positionSizing": "按 totalEq × 档位换算张数（engine/sizing.js）",

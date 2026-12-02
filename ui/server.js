@@ -844,10 +844,17 @@ function closeMyPosition(config, body) {
     return { ok: false, error: `平仓下单失败：${res.error}` };
   }
   const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+  const openPx = Number(entry.openPx) || null;
+  const closePx = Number(ord?.avgPx || ord?.px || entry.markPx) || null;
+  const dir = posSide === 'long' ? 1 : posSide === 'short' ? -1 : 0;
+  const pnlPct = openPx && closePx && dir && openPx > 0
+    ? Number((dir * ((closePx - openPx) / openPx) * 100).toFixed(4)) : null;
   emit(config, 'position_closed', {
     instId, posSide, sz: plan.order.sz,
     ordId: ord?.ordId || null, clOrdId,
     reason: '设置页手动平仓',
+    strategyId: entry.strategyId ?? null, tier: entry.tier ?? null,
+    openPx, closePx, pnlPct, pnlBasis: '估算(入场参考价vs市价,不含手续费)',
   });
   // 从台账摘掉该条，释放额度
   const kept = (led.entries || []).filter((e) => e !== entry);

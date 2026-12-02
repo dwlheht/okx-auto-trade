@@ -465,9 +465,18 @@ export function tradeOnce(config, { limiter } = {}) {
       return;
     }
     const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+    // 盈亏估算（非交易所结算值）：用台账入场参考价 vs 市价，按方向算。
+    // 只在两边价都有且为正时给数，否则 null —— 绝不编造 pnl。
+    const openPx = Number(entry.openPx) || null;
+    const closePx = Number(plan.avgPx || plan.markPx || ord?.avgPx || ord?.px) || null;
+    const dir = entry.posSide === 'long' ? 1 : entry.posSide === 'short' ? -1 : 0;
+    const pnlPct = openPx && closePx && dir && openPx > 0
+      ? Number((dir * ((closePx - openPx) / openPx) * 100).toFixed(4)) : null;
     emit(config, 'position_closed', {
       instId: entry.instId, posSide: entry.posSide, sz: plan.order.sz,
       ordId: ord?.ordId || null, clOrdId, reason: plan.order.reason,
+      strategyId: entry.strategyId ?? null, tier: entry.tier ?? null,
+      openPx, closePx, pnlPct, pnlBasis: '估算(入场参考价vs市价,不含手续费)',
     });
     // 台账摘掉这条，额度随之释放（已用保证金/名义同步扣减）
     const idx = rec.kept.indexOf(entry);
@@ -676,6 +685,7 @@ export function tradeOnce(config, { limiter } = {}) {
     emit(config, 'order_placed', {
       instId: s.instId, instType: s.instType, side: s.side, posSide: s.posSide,
       sz: s.sz, notional: s.notional, margin: s.margin,
+      refPrice: s.refPrice ?? null, openPx: s.refPrice ?? null,
       slTriggerPx: s.slTriggerPx, tpTriggerPx: s.tpTriggerPx,
       strategyId: s.strategyId, tier: s.tier,
       ordId: ord?.ordId || ord?.clOrdId || null, clOrdId,
@@ -697,6 +707,7 @@ export function tradeOnce(config, { limiter } = {}) {
         instId: s.instId, instType: s.instType, posSide: s.posSide || 'net',
         sz: recSz, margin: recMargin, notional: recNotional,
         tdMode: s.tdMode || 'isolated',
+        openPx: s.refPrice ?? null, strategyId: s.strategyId ?? null, tier: s.tier ?? null,
         ordId: ord?.ordId || null, clOrdId, ts: new Date().toISOString(),
         // 该笔自己的出场参数（ATR 归一化时每笔不同）；缺省走风控配置
         slPct: s.slPct ?? undefined,

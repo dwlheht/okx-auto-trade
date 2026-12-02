@@ -14,7 +14,7 @@
 - **设置界面（内嵌）**：DSH 的插件设置分区里，OKX 入口直接内嵌本机 UI 服务（`http://127.0.0.1:8765`）——配置、盯盘与 K 线图直接显示在 harness 里，不弹独立窗口、不启动独立进程、无需 Python/WebView2 窗口。`ui/server.js`（`npm run ui` → `http://127.0.0.1:8765`）是零第三方依赖的本地 Web UI 服务，网页方式仍保留，便于调试。配置页「外观」卡可切 **跟随系统 / 亮色 / 暗色**，点一下立即生效并持久化到 `ui_prefs.json`（与 `config.json` 完全分离，不参与引擎/风控/preflight），「跟随系统」随 Windows 浅色/深色设置实时变化。改主题只走 `POST /api/prefs {theme}`，不要写进 `config.json`。
 - **悬浮窗（浏览器内浮层，1.0.0 起）**（`client.js` 注册到 `shell.overlay` 的 `okx-auto-trade-float`）：不再有桌面窗口 / Python / Windows 守护，跨平台、远程访问也可用（DSH 最小化/关闭后不显示）。设置界面 **配置 → 外观 → 悬浮窗** 点「开启 / 关闭」控制——服务端 `/api/float/start|stop` 只写 `data/float.on` 标记，前端用同源 `postMessage` 瞬时生效。显示「我的关注」（`config.json` 的 `watch.symbols`）实时价与涨跌%（红涨绿跌，口径与行情首页一致），**纯只读、不碰密钥、不下单**；持有的币种用**字体颜色**区分（多=橙 `#f0a020`、空=蓝 `#4a9eff`）；按住行可上下拖拽排序（顺序存浏览器 `localStorage`，不写 `config.json`、不影响盯盘与交易目标），按住标题栏拖动、双击贴回右上、点 `×` 关闭。数据源走同源 `/api/state`（开关）+ `/api/quotes`（关注行情）+ `/api/positions`（持仓），均复用服务端缓存，避免高频同步 CLI 轮询阻塞事件循环。字体沿用微软雅黑，数值用等宽表格数字对齐。
 - **账户绑定（填 UID）**：配置页只填 OKX 账户 UID，不再要求填 `config.toml` 的 profile 名。点「绑定并校验」后插件调官方 `okx account config` 读回这把 API Key 的真实 `uid` 逐字比对：一致才写盘并回填 `mainUid/perm/label` 与真实权限摘要；不一致返回 400 且配置不改；只填未校验时 `preflight` 加阻断、`canTrade=false`。CLI 等价命令 `bind --uid <UID>`，只读查看用 `account`。
-- **策略库 8 策略 × 3 档位**（`engine/strategies.js` 单一数据源，界面点选、CLI `matrix`/`preset` 共用；参数对照见 `node engine/cli.js matrix`；2026-12-01 由 10 档精简，老档位 id 自动归并兼容）：
+- **策略库 11 策略 × 3 档位**（`engine/strategies.js` 单一数据源，界面点选、CLI `matrix`/`preset` 共用；参数对照见 `node engine/cli.js matrix`；2026-12-01 由 10 档精简，老档位 id 自动归并兼容）：
   - `donchian-breakout` 唐奇安通道突破（海龟）— 单边趋势/趋势启动段；已收盘收盘价突破前 `entryN` 根通道（不含当前根）开仓。
   - `ema-trend-pullback` EMA 趋势 + 回调入场 — 趋势中段；EMA 双线定方向 + RSI 限制回调位置，不追冲高。
   - `macd-momentum` MACD 动量 + ADX 过滤 — 趋势加速段；`ADX < adxMin` 视为震荡直接不开仓。
@@ -22,10 +22,14 @@
   - `dual-ma-cross` 双均线交叉 — 趋势启动第一根；上一根快线 ≤ 慢线、本根上穿即金叉做多（反向死叉做空），`ADX >= adxMin` 压掉区间假交叉。
   - `volume-breakout` 量能突破 — 放量突破；收盘破前 `entryN` 根极值 **且** 成交量 > `volMult` × 均量才开仓，缩量突破一律不做。
   - `keltner-breakout` 肯特纳通道突破 — 波动扩张；收盘破 `EMA(kcPeriod) ± kcMult × ATR(kcPeriod)` 且 `ADX >= adxMin`，通道随 ATR 自适应，比固定 N 根更早捕捉启动。
+  - `multi-factor-trend` 跨类别五因子投票 — 趋势/动量/量能OBV/波动带宽/反转RSI 各一票，同向票数 + 净胜票 + 跨类别数 ≥ `crossFamilyMin` 三者达标才开仓（2026-12-02 由四同源趋势因子重构）。
+  - `volatility-squeeze` 波动率压缩突破 — 带宽 `(上轨−下轨)/中轨` ≤ `squeezePct` 后突破唐奇安通道，专抓横盘蓄势启动段。
+  - `volume-energy` 量能能量突破 — 量比 ≥ `volRatio` 且 OBV 斜率共振，量在价先，适配急涨急跌。
+  - `rsi-extreme` RSI 极端反转 — RSI 超买超卖拐头且 `ADX ≤ adxMaxForReversion`，只在无趋势区间做反转。
   - 三档位 `aggressive/balanced/steady`（激进→保守）同时决定策略参数与八项风控（仓位/杠杆/止损/止盈/单笔风险/回撤上限/频率/熔断），严格单调收紧，选中即自动填入，仍可手动微调。老 id `extreme/growth/plus`→`aggressive`、`even`→`balanced`、`cautious/conservative/ultra`→`steady` 自动归并，老配置文件无需手改（`normalizeTierId`）。
   - 仓位张数由 `engine/sizing.js` 取「单笔风险 / 仓位×杠杆 / 硬上限 / 程序可支配总额」四重预算最小值，按真实 `totalEq` 换算，不足最小张数不下单。
   - 未选策略或档位 ⇒ `tradeOnce` 落 `no_strategy` 事件、零信号零下单（不猜默认策略）；风控任一 `[待补充]` 仍 fail-closed。
-- **行情适配提示（`engine/regime.js`）**：界面策略卡带「适配 / 不适用 / 中性」徽标——`regimeOf` 按最近 K 线 ADX 判趋势市（≥25）/ 震荡市（≤18）/ 中性，`strategyFit` 给趋势类策略在趋势市标「适配」、布林带在趋势市标「不适用」，震荡市相反；`GET /api/regime` 复用 K 线缓存算一次 `regimeSummary`。默认徽标只提示、不干预下单；如需按行情硬过滤，可在 `config.json` 的 `strategy` 段设 `regimeFilter: true`（默认 `false`，不擅自开启）——开启后信号生成阶段若 `strategyFit` 判为 `poor`（如震荡市里跑趋势策略）直接落 `regime_filtered` 事件并跳过本轮信号；ADX 数据不足（`!ok`）与中性一律放行（fail-open，行情择时非资金安全红线）。**这层不做策略组合**：多策略数组 + 信号冲突消解 + 仓位分配会放大真钱下单风险。另有 `adaptive: true` 开关（默认 `false`）可在趋势/震荡市自动切换策略池，同样需用户显式开启。
+- **行情适配提示（`engine/regime.js`）**：界面策略卡带「适配 / 不适用 / 中性」徽标——`regimeOf` 按最近 K 线 **ADX + ATR% 相对分位**判四态：趋势市（ADX≥25）/ 震荡市（ADX≤18 且 ATR% 居中）/ 低波动蓄势（ATR% ≤25 分位）/ 高波动急变（ATR% ≥75 分位）/ 中性（18~25）。`strategyFit` 给趋势类策略在趋势市标「适配」、布林带与 RSI 反转在震荡市标「适配」、波动压缩在蓄势态适配、量能能量在急变态适配；蓄势态下趋势突破标中性（等扩张）。`GET /api/regime` 复用 K 线缓存算一次 `regimeSummary`。默认徽标只提示、不干预下单；如需按行情硬过滤，可在 `config.json` 的 `strategy` 段设 `regimeFilter: true`（默认 `false`，不擅自开启）——开启后信号生成阶段若 `strategyFit` 判为 `poor`（如震荡市里跑趋势策略）直接落 `regime_filtered` 事件并跳过本轮信号；ADX 数据不足（`!ok`）与中性一律放行（fail-open，行情择时非资金安全红线）。**这层不做策略组合**：多策略数组 + 信号冲突消解 + 仓位分配会放大真钱下单风险。另有 `adaptive: true` 开关（默认 `false`）可在四态行情池内自动切换策略（2026-12-02 由趋势/震荡二池扩为四池），同样需用户显式开启。
 - **持仓规则 同向不加仓 / 反向先平 / 只碰自己的仓**（`engine/position.js` + `engine/trader.js`）：每轮下单前对每个信号先查本地台账 `data/program_positions.json`——① 已有同方向程序仓 ⇒ 落 `position_skip` 事件、本轮跳过（修掉了早先「信号还在就每秒重复加仓」的问题）；② 有反方向程序仓 ⇒ 先按 `reduceOnly:true` 市价平掉那笔、落 `close_intent`/`position_closed`，本轮不再开新仓（等下一轮重新评估，避免同一秒来回打）；③ 台账里没有 ⇒ 正常开仓。台账只记程序自己的单（每笔带 `okxa…` 前缀 `clOrdId`），**用户手工开的仓既不计入额度、也绝不会被平掉或改动**；台账有、交易所没有的仓在下一轮对账时剔除、额度立即释放。`placeOrderArgs` 只在平仓时加 `--reduceOnly`，交易所层面也堵死「减仓变反向开仓」。
 - **私有鉴权失败的自动解决方案**（`engine/authfix.js`）：私有接口失败时先分类（十个分类，每个带原因/建议/可执行动作），能安全修的当场修——只自动修 `50101 API Key 与环境不匹配`，判据是本地 `config.toml` 的 `demo` 标志（只读 `demo/site/default_profile`，凭据永不进返回值），修完只改 `config.mode` 一个字段并立刻重发一次 `account balance` 验证，`enabled`/`dryRun` 不动。口令错、IP 白名单、时钟偏差、全角字符等其余九类只给建议不改配置。入口：CLI `auth` / `auth --fix`、接口 `POST /api/auth/diagnose|fix`（界面「链路体检」红卡已在 1.2.0 移除，失败时看顶部状态条「鉴权」pill）；循环里用 `noteAuthFailure()` 落 `auth_error` 事件且同分类 60 秒只落一次。
 
@@ -52,7 +56,7 @@ cp config.example.json config.json    # 填 [待补充]；scope.sectors 与 watc
 node engine/cli.js account            # 只读：这把 API Key 属于哪个账户
 node engine/cli.js bind --uid <UID>   # 绑定账户：官方 CLI 读回真实 uid 比对，一致才写盘
 node engine/cli.js status             # 看门禁与待补充清单
-node engine/cli.js matrix             # 打印 8 策略 × 3 档位完整参数表
+node engine/cli.js matrix             # 打印 11 策略 × 3 档位完整参数表
 node engine/cli.js preset --strategy ema-trend-pullback --tier balanced  # 等价于界面点选
 node engine/cli.js doctor             # 验证官方 CLI + 只读行情
 node engine/cli.js watch-once         # 盯盘单轮

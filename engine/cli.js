@@ -7,7 +7,7 @@
 //   node engine/cli.js watch      常驻盯盘
 //   node engine/cli.js trade      常驻自动买卖
 //   node engine/cli.js doctor     检查官方 CLI 是否安装、只读行情能否取到
-//   node engine/cli.js matrix     打印 8 策略 × 3 档位参数对照表
+//   node engine/cli.js matrix     打印 11 策略 × 3 档位参数对照表
 //   node engine/cli.js preset --strategy <id> --tier <id>
 //                                 应用一组策略+档位，并把该档风控写入配置文件（仍不下单）
 //   node engine/cli.js account    只读：看这把 API Key 属于哪个账户、配置 UID 是否一致
@@ -305,11 +305,11 @@ switch (cmd) {
   }
 
   case 'matrix': {
-    // 8 策略 × 3 档位完整参数对照表（与界面 /api/strategy 同一份数据）
+    // 11 策略 × 3 档位完整参数对照表（与界面 /api/strategy 同一份数据）
     const rows = matrix();
     const riskKeys = ['positionPct', 'leverage', 'stopLossPct', 'takeProfitPct',
       'riskPerTradePct', 'maxDrawdownPct', 'maxOrdersPerMinute'];
-    console.log('=== 8 策略 × 3 档位 · 参数对照表 ===');
+    console.log('=== 11 策略 × 3 档位 · 参数对照表 ===');
     console.log('（后半段为「风控边界」：选定档位后自动填入，仍可手动微调）');
     for (const s of STRATEGIES) {
       console.log(`\n【${s.name}】${s.family}  ·  ${s.id}`);

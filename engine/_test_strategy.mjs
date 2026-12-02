@@ -19,8 +19,8 @@ t('3 个档位，顺序由激进到保守', () => {
   assert.deepEqual(TIER_IDS, ['aggressive', 'balanced', 'steady']);
   assert.equal(TIERS.length, 3);
 });
-t('8 个策略，每个策略 3 档参数齐全', () => {
-  assert.equal(STRATEGIES.length, 8);
+t('11 个策略，每个策略 3 档参数齐全', () => {
+  assert.equal(STRATEGIES.length, 11);
   for (const s of STRATEGIES) {
     assert.equal(Object.keys(s.tiers).length, 3, `${s.id} 档位数`);
     for (const tid of TIER_IDS) {
@@ -37,11 +37,12 @@ t('策略 id 唯一，且都注册了评估器', () => {
   assert.deepEqual(ids, [
     'donchian-breakout', 'ema-trend-pullback', 'macd-momentum', 'bollinger-reversion',
     'dual-ma-cross', 'volume-breakout', 'keltner-breakout', 'multi-factor-trend',
+    'volatility-squeeze', 'volume-energy', 'rsi-extreme',
   ]);
 });
-t('matrix 给出 8×3=24 行且含风控字段', () => {
+t('11 个策略 × 3 档 = 33 行 matrix 且含风控字段', () => {
   const m = matrix();
-  assert.equal(m.length, 24);
+  assert.equal(m.length, 33);
   for (const r of m) {
     assert.ok(Number.isFinite(r.positionPct), 'positionPct');
     assert.ok(Number.isFinite(r.leverage), 'leverage');
@@ -386,14 +387,19 @@ console.log('\n[9] 多因子投票制参数结构（替代旧四重硬 AND）');
     c.strategy.tier = 'conservative';
     assert.equal(selected(c).tier, 'steady');
   });
-  t('四子策略参数齐全（donchian/macd/dualMa/keltner）', () => {
+  t('跨类别投票参数齐全（趋势/动量/量能/波动/反转）', () => {
     const p = mft.tiers.balanced;
-    assert.ok(p.voteDonchianN >= 10 && p.voteFastN < p.voteSlowN && p.voteKcPeriod > 0);
-    assert.ok(p.macdFast < p.macdSlow && p.macdSignal > 0);
+    assert.ok(p.voteDonchianN >= 10, 'donchian 回看');
+    assert.ok(p.crossFamilyMin >= 2, '至少 2 个不同类别同向');
+    assert.ok(p.macdFast < p.macdSlow && p.macdSignal > 0, 'MACD');
+    assert.ok(p.obvSlopeN > 0 && p.obvEps > 0, 'OBV 量能');
+    assert.ok(p.bbPeriod > 0 && p.squeezePct > 0, '布林带宽压缩');
+    assert.ok(p.rsiPeriod > 0 && p.rsiOversold > 0 && p.adxMaxForReversion > 0, 'RSI 反转');
   });
-  t('indicators 声明含 ema/keltner（投票所需）', () => {
-    assert.ok(mft.indicators.includes('ema'));
-    assert.ok(mft.indicators.includes('keltner'));
+  t('indicators 声明含五类投票所需指标', () => {
+    for (const k of ['donchian', 'macd', 'adx', 'rsi', 'obv', 'volume', 'bollinger']) {
+      assert.ok(mft.indicators.includes(k), `缺 ${k}`);
+    }
   });
 }
 

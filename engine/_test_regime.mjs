@@ -2,7 +2,7 @@
 // 离线单测：行情状态诊断 + 策略适配度（engine/regime.js）。
 // 只依赖 math.js / strategies.js，不连网、不读配置。
 import {
-  ADX_TREND, ADX_RANGE, STRATEGY_REGIME,
+  ADX_TREND, ADX_RANGE, STRATEGY_REGIME, REGIME_TO_FAMILY,
   regimeOf, strategyFit, regimeSummary,
 } from './regime.js';
 import { strategyIds } from './strategies.js';
@@ -39,14 +39,19 @@ function choppy(n = 120, base = 100, amp = 0.6) {
   return rows;
 }
 
-// [1] STRATEGY_REGIME 键集与策略库一致
+// [1] STRATEGY_REGIME 键集与策略库一致（2026-12-02 扩为四态）
 group('1 策略适配表键集');
+const FAMILIES = ['trend', 'range', 'squeeze', 'volatile'];
 eq(Object.keys(STRATEGY_REGIME).length, strategyIds().length, '键数一致');
 for (const id of strategyIds()) {
-  ok(STRATEGY_REGIME[id] === 'trend' || STRATEGY_REGIME[id] === 'range', `${id} 标注为 trend|range`);
+  ok(FAMILIES.includes(STRATEGY_REGIME[id]), `${id} 标注为四态之一`);
 }
 eq(STRATEGY_REGIME['bollinger-reversion'], 'range', '布林带=range');
 eq(STRATEGY_REGIME['donchian-breakout'], 'trend', '唐奇安=trend');
+eq(STRATEGY_REGIME['volatility-squeeze'], 'squeeze', '波动压缩=squeeze');
+eq(STRATEGY_REGIME['volume-energy'], 'volatile', '量能=volatile');
+eq(STRATEGY_REGIME['rsi-extreme'], 'range', 'RSI 反转=range');
+eq(Object.keys(REGIME_TO_FAMILY).length, 4, '四态映射齐全');
 
 // [2] regimeOf 三态
 group('2 regimeOf 三态');
@@ -108,8 +113,11 @@ group('6 regimeSummary');
   eq(s.length, strategyIds().length, '覆盖全部策略');
   const ids = s.map((x) => x.strategyId);
   for (const id of strategyIds()) ok(ids.includes(id), `含 ${id}`);
-  eq(s.filter((x) => x.fit === 'poor').length, 1, '趋势市只有 1 个 poor');
-  eq(s.find((x) => x.strategyId === 'bollinger-reversion').fit, 'poor', 'poor=布林带');
+  // 趋势市：7 个趋势类 good；非趋势类（布林/RSI 反转/波动压缩/量能）4 个 poor
+  eq(s.filter((x) => x.fit === 'good').length, 7, '趋势市 7 个 good');
+  eq(s.filter((x) => x.fit === 'poor').length, 4, '趋势市 4 个 poor');
+  eq(s.find((x) => x.strategyId === 'bollinger-reversion').fit, 'poor', 'poor 含布林带');
+  eq(s.find((x) => x.strategyId === 'rsi-extreme').fit, 'poor', 'poor 含 RSI 反转');
 }
 
 console.log(`\n结果: ${passed} passed, ${failed} failed`);

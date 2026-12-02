@@ -242,6 +242,25 @@ export function keltner(candles, closes, n = 20, mult = 2) {
   return { upper, middle: basis, lower };
 }
 
+// 能量潮 OBV（On-Balance Volume）：价涨加量、价跌减量、平盘不变。
+// 返回与 candles 等长的累计序列；只依赖 close/vol，与价格型趋势因子正交。
+// 2026-12-02 新增，供 volume-energy 策略判定资金流向。
+export function obv(candles) {
+  const out = [];
+  let acc = 0;
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    const vol = Number.isFinite(c?.vol) ? c.vol : 0;
+    const prev = i > 0 ? candles[i - 1]?.close : null;
+    if (prev != null && c?.close != null) {
+      if (c.close > prev) acc += vol;
+      else if (c.close < prev) acc -= vol;
+    }
+    out.push(acc);
+  }
+  return out;
+}
+
 // 取数组最后一个非 null 值。
 export function lastNonNull(arr) {
   if (!Array.isArray(arr)) return null;
