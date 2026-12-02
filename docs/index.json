@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.1",
+          "publishTimestamp": 1796204551,
+          "changelog": "README 11 策略表格排序调整：多因子趋势组合挪到第 11 位，前 10 个表格宽度对齐。纯文档改动，代码/风控不变。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "e6d20fce38b0ef190920f5b17e03e349b56b84d8"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.0",
           "publishTimestamp": 1796192455,
           "changelog": "期权纳入自动买卖（仅买方）：交易范围四类型可勾选（含 OPTION）；期权只能买方、限价单带 px、无 posSide/无杠杆、持仓走 option positions 对账、张数用 computeOptionSize、合约只认手动关注。",

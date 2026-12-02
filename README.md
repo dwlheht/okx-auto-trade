@@ -428,7 +428,28 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 - 信号：收盘价 > 上轨 `EMA(kcPeriod) + kcMult × ATR(kcPeriod)` 且 `ADX ≥ adxMin` → 多；跌破下轨 → 空。
 - 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
 
-**8. 多因子趋势组合 · `multi-factor-trend` · 跨类别投票**
+**8. 波动率压缩突破 · `volatility-squeeze` · 蓄势后突破**
+
+- 适用行情：低波动横盘蓄势后的方向选择。布林带宽（`(上轨−下轨)/中轨`）≤ `squeezePct` 判定为压缩状态，随后收盘价突破唐奇安通道才进场。
+- 信号：带宽 ≤ `squeezePct` 且收盘价 > 前 `breakN` 根最高 → 多；< 最低 → 空。压缩不足时一律观望。
+- 与肯特纳的区别：肯特纳用 ATR 自适应通道、任何波动都能出信号；本策略**先要求波动压缩**再等突破，专抓「横久必跌/必涨」的启动段，假突破更少。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**9. 量能能量突破 · `volume-energy` · 量价共振**
+
+- 适用行情：急涨急跌的量价共振段。成交量与 OBV 斜率两个量能维度同时确认，过滤掉无量异动。
+- 信号：量比（当前量 / `volPeriod` 根均量）≥ `volRatio` 且 OBV 斜率方向向上 → 多；斜率向下 → 空；量比不足不进场。
+- 与量能突破的区别：`volume-breakout` 用价格创新高+量能确认（趋势族）；本策略直接用**量能自身**作为触发方向（急变族），量在价先。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**10. RSI 极端反转 · `rsi-extreme` · 超买超卖反转**
+
+- 适用行情：无趋势区间里的超买超卖拐点。`ADX ≤ adxMax` 才允许开仓，避免在强趋势里逆势接刀。
+- 信号：`RSI(rsiPeriod)` 从 `rsiOversold` 以下拐头向上 → 多；从 `100 − rsiOversold` 以上拐头向下 → 空。
+- 与布林带均值回归的区别：布林带用价格触轨 + RSI 双确认；本策略只看 RSI 极端拐头、门槛更严，专抓情绪极值反转。
+- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
+
+**11. 多因子趋势组合 · `multi-factor-trend` · 跨类别投票**
 
 - 适用行情：强趋势延续。**跨类别投票制**（2026-12-02 重构）——五个**不同类别**的因子各投一票（多 +1 / 空 −1 / 弃权 0），只有同向票数、净胜票、跨类别数三者都达标才开仓。
 - 五个投票源（刻意跨类别而非同源，避免出现「4 票全是趋势因子」的退化）：
@@ -440,27 +461,6 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 - 开仓条件：同向票 ≥ `voteThreshold` 且（同向 − 反向）≥ `voteMinNet` 且同向票来自 ≥ `crossFamilyMin`（默认 2）个**不同类别**。
 - **为什么要跨类别**：历史实盘 4435 条多因子信号 100% 是单边票（无一次分歧），因子高度同源导致「投票」退化成「四个趋势指标同时点头」，入场滞后、被自适应切走。引入量能/波动/反转类别后，各因子在不同行情下各自发言，质量比数量更重要。
 - 止损距离 = `atrMult × ATR(atrPeriod)`（可启用 ATR 归一化），止盈按档位 `takeProfitPct`，部分止盈按 `partialTakePct / partialTakeFrac` 落袋。
-
-**9. 波动率压缩突破 · `volatility-squeeze` · 蓄势后突破**
-
-- 适用行情：低波动横盘蓄势后的方向选择。布林带宽（`(上轨−下轨)/中轨`）≤ `squeezePct` 判定为压缩状态，随后收盘价突破唐奇安通道才进场。
-- 信号：带宽 ≤ `squeezePct` 且收盘价 > 前 `breakN` 根最高 → 多；< 最低 → 空。压缩不足时一律观望。
-- 与肯特纳的区别：肯特纳用 ATR 自适应通道、任何波动都能出信号；本策略**先要求波动压缩**再等突破，专抓「横久必跌/必涨」的启动段，假突破更少。
-- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
-
-**10. 量能能量突破 · `volume-energy` · 量价共振**
-
-- 适用行情：急涨急跌的量价共振段。成交量与 OBV 斜率两个量能维度同时确认，过滤掉无量异动。
-- 信号：量比（当前量 / `volPeriod` 根均量）≥ `volRatio` 且 OBV 斜率方向向上 → 多；斜率向下 → 空；量比不足不进场。
-- 与量能突破的区别：`volume-breakout` 用价格创新高+量能确认（趋势族）；本策略直接用**量能自身**作为触发方向（急变族），量在价先。
-- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
-
-**11. RSI 极端反转 · `rsi-extreme` · 超买超卖反转**
-
-- 适用行情：无趋势区间里的超买超卖拐点。`ADX ≤ adxMax` 才允许开仓，避免在强趋势里逆势接刀。
-- 信号：`RSI(rsiPeriod)` 从 `rsiOversold` 以下拐头向上 → 多；从 `100 − rsiOversold` 以上拐头向下 → 空。
-- 与布林带均值回归的区别：布林带用价格触轨 + RSI 双确认；本策略只看 RSI 极端拐头、门槛更严，专抓情绪极值反转。
-- 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
 
 ### 三个档位（由激进到保守）
 
@@ -553,31 +553,6 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 | `atrMult` | 2 | 2.2 | 2.5 |
 | `atrPeriod` | 14 | 14 | 14 |
 
-#### 多因子趋势组合 · `multi-factor-trend`
-
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `adxPeriod` | 14 | 14 | 14 |
-| `adxMin` | 23 | 26 | 28 |
-| `voteThreshold` | 2 | 2 | 2 |
-| `voteMinNet` | 1 | 1 | 1 |
-| `crossFamilyMin` | 2 | 2 | 2 |
-| `voteDonchianN` | 25 | 25 | 25 |
-| `macdFast` | 12 | 12 | 12 |
-| `macdSlow` | 26 | 26 | 26 |
-| `macdSignal` | 9 | 9 | 9 |
-| `obvSlopeN` | 5 | 8 | 10 |
-| `obvEps` | 0.001 | 0.001 | 0.001 |
-| `volPeriod` | 20 | 20 | 24 |
-| `bbPeriod` | 20 | 20 | 24 |
-| `bbMult` | 2 | 2 | 2 |
-| `squeezePct` | 8 | 6 | 5 |
-| `rsiPeriod` | 14 | 14 | 14 |
-| `rsiOversold` | 30 | 25 | 20 |
-| `adxMaxForReversion` | 30 | 26 | 22 |
-| `atrPeriod` | 14 | 14 | 14 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-
 #### 波动率压缩蓄势突破 · `volatility-squeeze`
 
 | 参数 | 激进 | 平衡 | 稳健 |
@@ -607,6 +582,31 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 | `oversold` | 30 | 25 | 20 |
 | `adxPeriod` | 14 | 14 | 14 |
 | `adxMax` | 30 | 26 | 22 |
+| `atrPeriod` | 14 | 14 | 14 |
+| `atrMult` | 2 | 2.2 | 2.5 |
+
+#### 多因子趋势组合 · `multi-factor-trend`
+
+| 参数 | 激进 | 平衡 | 稳健 |
+| --- | --- | --- | --- |
+| `adxPeriod` | 14 | 14 | 14 |
+| `adxMin` | 23 | 26 | 28 |
+| `voteThreshold` | 2 | 2 | 2 |
+| `voteMinNet` | 1 | 1 | 1 |
+| `crossFamilyMin` | 2 | 2 | 2 |
+| `voteDonchianN` | 25 | 25 | 25 |
+| `macdFast` | 12 | 12 | 12 |
+| `macdSlow` | 26 | 26 | 26 |
+| `macdSignal` | 9 | 9 | 9 |
+| `obvSlopeN` | 5 | 8 | 10 |
+| `obvEps` | 0.001 | 0.001 | 0.001 |
+| `volPeriod` | 20 | 20 | 24 |
+| `bbPeriod` | 20 | 20 | 24 |
+| `bbMult` | 2 | 2 | 2 |
+| `squeezePct` | 8 | 6 | 5 |
+| `rsiPeriod` | 14 | 14 | 14 |
+| `rsiOversold` | 30 | 25 | 20 |
+| `adxMaxForReversion` | 30 | 26 | 22 |
 | `atrPeriod` | 14 | 14 | 14 |
 | `atrMult` | 2 | 2.2 | 2.5 |
 
