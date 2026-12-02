@@ -23,7 +23,7 @@ import { readAiCache } from '../engine/ai.js';
 import { market, account, trade } from '../engine/okx.js';
 import { watchOnce } from '../engine/watch.js';
 import { tradeOnce } from '../engine/trader.js';
-import { extractNumber } from '../engine/util.js';
+import { extractNumber, beijingISO } from '../engine/util.js';
 import { parseCandles, roundToTick } from '../engine/indicators.js';
 import { contractSpec } from '../engine/strategy.js';
 import {
@@ -548,7 +548,7 @@ function marketHome(config) {
   const futuresMain = futuresMainIds(Object.keys(idx), 6).map((instId) => ({ instId, instType: 'FUTURES' }));
   const spotMain = MAINSTREAM_SPOT;
   return {
-    ts: new Date().toISOString(),
+    ts: beijingISO(),
     // 四类型分组（新前端用这个）
     swap: { mainstream: rowsOf([...MAINSTREAM_CONTRACT], config, idx), favorites: rowsOf(favGroup('SWAP'), config, idx) },
     futures: { mainstream: rowsOf(futuresMain, config, idx), favorites: rowsOf(favGroup('FUTURES'), config, idx) },
@@ -1146,7 +1146,7 @@ function quotes() {
   const pf = preflight(config);
   const idx = tickerIndex(config);
   return {
-    ts: new Date().toISOString(),
+    ts: beijingISO(),
     mode: config.mode,
     allowedInstTypes: pf.allowedInstTypes,
     custom: rowsOf(pf.watchList.slice(0, 100), config, idx),
@@ -1830,7 +1830,7 @@ function startLoop(kind, body) {
   const slot = kind === 'trade' ? 'trade:' + profileOfLoop(kind) : kind;
   loops[slot] = child;
   if (kind !== slot) loops[kind] = child;   // 别名键也指过去，便于旧前端判断
-  loopState[slot] = { pid: child.pid, startedAt: new Date().toISOString(), cfgFile, desired: true };
+  loopState[slot] = { pid: child.pid, startedAt: beijingISO(), cfgFile, desired: true };
   saveLoopState();
   loopLog[slot] = [];
   const push = (s) => {
@@ -1888,7 +1888,7 @@ function stopLoop(kind) {
   // 保留记录、把 desired 置 false：这样重启面板不会再把用户刚停掉的循环拉起来。
   loopState[slot] = {
     pid: null,
-    startedAt: rec?.startedAt || new Date().toISOString(),
+    startedAt: rec?.startedAt || beijingISO(),
     cfgFile: rec?.cfgFile || '',
     desired: false,
   };

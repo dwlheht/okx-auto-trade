@@ -59,6 +59,11 @@ button.danger:disabled{opacity:.4;cursor:not-allowed}
 .msg.ok{background:#2ebd8518;color:var(--green);border:1px solid #2ebd8544}
 .msg.err{background:#f6465d18;color:var(--red);border:1px solid #f6465d44}
 table{width:100%;border-collapse:collapse;font-size:13px;table-layout:auto}
+/* 盯盘行情表：按内容宽度靠左排列，列间距收紧、不撑满卡片，右侧留白方便以后加列 */
+table.mkt-table{width:auto;min-width:60%;table-layout:auto}
+table.mkt-table th,table.mkt-table td{padding:7px 10px}
+table.mkt-table th:first-child,table.mkt-table td:first-child{padding-left:2px}
+table.mkt-table .mkt-spare,table.mkt-table th:last-child{width:56px;min-width:56px;padding:0}
 th,td{text-align:left;padding:7px 7px;border-bottom:1px solid var(--line)}
 th:last-child,td:last-child{white-space:nowrap}
 td.mono{white-space:nowrap}
@@ -280,15 +285,15 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
         <button data-k="futures" onclick="switchMarket('futures')">交割</button>
         <button data-k="option" onclick="switchMarket('option')">期权</button>
       </div>
-      <span class="note" id="mktHint">永续合约 · 只读</span>
+      <span class="note" id="mktHint">永续合约</span>
       <span class="mkt-ts" id="mktTs">—</span>
       <button class="ghost" style="padding:6px 12px" onclick="loadMarket()">刷新</button>
     </div>
 
     <div class="sub-h">主流 <span class="badge" id="mainCount"></span></div>
-    <table><thead><tr><th>标的</th><th>类型</th><th style="text-align:right">最新价</th>
-      <th style="text-align:right" id="chgHead1">今日涨跌</th><th style="text-align:right">24h 高 / 低</th></tr></thead>
-      <tbody id="mainRows"><tr><td colspan="5"><span class="spin"></span> 读取中</td></tr></tbody></table>
+    <table class="mkt-table"><thead><tr><th>标的</th><th>类型</th><th style="text-align:right">最新价</th>
+      <th style="text-align:right" id="chgHead1">今日涨跌</th><th style="text-align:right">24h 高 / 低</th><th></th></tr></thead>
+      <tbody id="mainRows"><tr><td colspan="6"><span class="spin"></span> 读取中</td></tr></tbody></table>
 
     <div class="mkt-note">
       涨跌% 基准：
@@ -571,6 +576,19 @@ const post = (p,obj)=>api(p,{method:'POST',headers:H,body:JSON.stringify(obj||{}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function showMsg(id,txt,ok){const e=document.getElementById(id);e.className='msg show '+(ok?'ok':'err');e.textContent=txt;}
 function num(v){return v==null||v===''?'':Number(v);}
+
+// 北京时间显示：后端新日志/行情 ts 已是 +08:00 偏移的北京时间，历史日志是 Z 结尾的 UTC。
+// 统一按 Date 解析后 +8h 再取 UTC 各字段，两种格式都能正确显示北京时间时钟读数。
+function _bjParts(ts){
+  const d=new Date(ts);
+  if(!isFinite(d.getTime())) return null;
+  const b=new Date(d.getTime()+8*3600*1000);
+  const p=n=>String(n).padStart(2,'0');
+  return {full:b.getUTCFullYear()+'-'+p(b.getUTCMonth()+1)+'-'+p(b.getUTCDate())+' '+p(b.getUTCHours())+':'+p(b.getUTCMinutes())+':'+p(b.getUTCSeconds()),
+          clock:p(b.getUTCHours())+':'+p(b.getUTCMinutes())+':'+p(b.getUTCSeconds())};
+}
+function beijingClock(ts){return _bjParts(ts)?.clock||'';}
+function beijingStamp(ts){return _bjParts(ts)?.full||'';}
 
 // 页面内确认框：原生 window.confirm 在 iframe（尤其远程/嵌套）里会被浏览器静默拦截并直接返回 false，
 // 导致点击后毫无反应。这里用普通 DOM 实现确认，任何环境都可靠可见。
@@ -1915,7 +1933,7 @@ function mktRowHtml(i, favMode){
   return `<tr class="mktrow${on}" data-inst="${id}" onclick="pickChart('${id}','${it}')">
     <td class="mono" style="white-space:nowrap" title="${id}">${instShortHtml(i.instId)}</td>
     <td><span class="tag">${esc(i.instType)}</span></td>
-    ${lastCol}${chgCol}${hiCol}</tr>`;
+    ${lastCol}${chgCol}${hiCol}<td class="mkt-spare"></td></tr>`;
 }
 function mktTableHtml(list, favMode, emptyText, colspan){
   if(!list||!list.length) return `<tr><td colspan="${colspan}" class="note">${emptyText}</td></tr>`;
@@ -1926,16 +1944,16 @@ function renderMarket(){
   const d = MKT[MKT_KIND] || {mainstream:[],favorites:[]};
   document.querySelectorAll('#mktSeg button').forEach(b=>b.classList.toggle('on', b.dataset.k===MKT_KIND));
   const HINT = {
-    swap: '永续合约 · 只读',
+    swap: '永续合约',
     futures: '交割期货（币本位）',
     spot: '现货',
     option: '期权 · 只读（权利金以标的币计价）',
   };
   document.getElementById('mktHint').textContent = HINT[MKT_KIND] || '只读';
-  document.getElementById('mktTs').textContent = (MKT.ts||'').replace('T',' ').slice(11,19)+' 更新';
+  document.getElementById('mktTs').textContent = beijingClock(MKT.ts);
   document.getElementById('mainCount').textContent = d.mainstream.length+' 个';
   const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无主流清单）';
-  document.getElementById('mainRows').innerHTML = mktTableHtml(d.mainstream,false,mainEmpty,5);
+  document.getElementById('mainRows').innerHTML = mktTableHtml(d.mainstream,false,mainEmpty,6);
   // 涨跌基准：表头与下拉都跟着后端返回的 changeBasis 走，避免标题与数值口径不一致
   const basis = (d.mainstream[0]||{}).changeBasis || (d.favorites[0]||{}).changeBasis || 'today';
   const basisLabel = basis==='24h' ? '24h 涨跌' : '今日涨跌';
@@ -1950,7 +1968,7 @@ function switchMarket(k){ MKT_KIND=k; renderMarket(); syncChart(); }
 async function loadMarket(){
   try{ MKT = await get('/api/market'); renderMarket(); await syncChart(); }
   catch(e){ document.getElementById('mainRows').innerHTML =
-    `<tr><td colspan="5" class="note">行情读取失败: ${esc(e.message)}（下一轮刷新重试）</td></tr>`; }
+    `<tr><td colspan="6" class="note">行情读取失败: ${esc(e.message)}（下一轮刷新重试）</td></tr>`; }
 }
 
 // ---------- 坐标图（K 线）----------
@@ -2246,7 +2264,7 @@ async function loadEvents(){
     const list=document.getElementById('evtList');
     if(!r.events.length){ list.innerHTML='<div class="note">暂无事件。</div>'; return; }
     list.innerHTML=r.events.map(ev=>{
-      const t=(ev.ts||'').replace('T',' ').slice(0,19);
+      const t=beijingStamp(ev.ts);
       const bad=BAD.some(k=>String(ev.type).includes(k));
       const good=['order_placed','signal','quote','heartbeat'].some(k=>String(ev.type).includes(k));
       const cls=bad?'bad':(good?'good':'');

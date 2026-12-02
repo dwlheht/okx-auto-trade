@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.8",
+          "publishTimestamp": 1796229692,
+          "changelog": "时间与盯盘表格优化：日志与盯盘时间统一用北京时间（+08:00 偏移、可解析、排序不变）；时间戳去掉「更新」字样；去掉永续「只读」文案；盯盘表格改紧凑布局靠左、右侧预留空白列。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "HEAD"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.7",
           "publishTimestamp": 1796228354,
           "changelog": "资金安全修复：手动部分平仓不再整条删台账（按真实成交张数缩减）；预算闸改用「台账与成交独立敞口取大者」，野仓强制计入，杜绝超预算开仓。",

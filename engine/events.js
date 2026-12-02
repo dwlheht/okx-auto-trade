@@ -7,6 +7,7 @@
 // 都不依赖本文件，过滤不影响交易安全。
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { beijingISO } from './util.js';
 
 // 允许落库的三类事件白名单。
 export const LOGGABLE_EVENTS = new Set([
@@ -60,7 +61,7 @@ export function shouldLog(config, type, payload = {}) {
 }
 
 export function emit(config, type, payload = {}) {
-  const rec = { ts: new Date().toISOString(), type, ...payload };
+  const rec = { ts: beijingISO(), type, ...payload };
   if (!shouldLog(config, type, payload)) return rec;
   const p = resolve(config.engine?.logPath || './data/events.jsonl');
   try {
@@ -77,7 +78,7 @@ export function emit(config, type, payload = {}) {
 export function alert(config, level, message, extra = {}) {
   const rec = emit(config, 'alert', { level, message, ...extra });
   const ch = String(config.watch?.channels || '');
-  const line = `[${level.toUpperCase()}] ${new Date(rec.ts).toLocaleString()} ${message}`;
+  const line = `[${level.toUpperCase()}] ${beijingISO(new Date(rec.ts)).replace('T', ' ').slice(0, 19)} ${message}`;
   if (level === 'critical' || level === 'warn') console.error(line);
   else console.log(line);
 

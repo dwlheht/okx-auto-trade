@@ -72,3 +72,14 @@ export function makeRateLimiter(maxPerMinute) {
 export function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+// 北京时间（UTC+8）ISO 时间戳：用户要求日志与盯盘页面时间都用北京时间显示。
+// 关键：保留 +08:00 数字时区偏移（而不是 Z），这样 Date.parse(ts) 仍能正确解析、
+// 事件流水的字符串倒序排序仍与真实时间一致（同 ISO 8601 可比较格式），
+// 同时把时钟读数直接写成北京时间，人眼看 ts 字符串就是北京时间。
+export function beijingISO(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (!Number.isFinite(d.getTime())) return new Date().toISOString();
+  const shifted = new Date(d.getTime() + 8 * 60 * 60 * 1000);
+  return shifted.toISOString().replace('Z', '+08:00');
+}
