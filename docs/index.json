@@ -117,7 +117,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade.git",
-            "commit": "69501cb"
+            "commit": "69501cbff6cf1a660ebda60b88c992b5800c867c"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
@@ -130,7 +130,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade.git",
-            "commit": "e670576"
+            "commit": "e670576090a8db321591888c0a0f87bc557bf530"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
@@ -143,7 +143,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade.git",
-            "commit": "53cc1c6"
+            "commit": "53cc1c62df0279baa2b0b0cd5554b20548f2f51e"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
@@ -156,7 +156,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade.git",
-            "commit": "83f8d2f"
+            "commit": "83f8d2f6594091fe0e2a509cce92cf2d27057372"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
@@ -169,7 +169,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade.git",
-            "commit": "51091c0"
+            "commit": "51091c07ca7ce15cfbb686a80e4e44a152a2550f"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
@@ -182,7 +182,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade.git",
-            "commit": "3f601a1"
+            "commit": "3f601a1c44a1573427afee29bb98c409cdf0ea30"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
