@@ -279,6 +279,9 @@ export function tradeOnce(config, { limiter } = {}) {
     placed: 0,
     rejected: 0,
     errors: 0,
+    // 被交易所门槛拦下的单（期权未激活 51198 / ordType 不符 50016）：
+    // 不是程序故障，不计入 errors（否则 errorTrip=3 轮后误熔断），单独计数便于排查。
+    venueBlocked: 0,
     skips: 0,
     canTrade: pf.canTrade,
     blockers: pf.blockers,
