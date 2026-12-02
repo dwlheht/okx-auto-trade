@@ -17,7 +17,7 @@ import {
   watchSymbols, allowedInstTypes, normalizeScopeTypes, ALLOWED_INST_TYPES, MANUAL_INST_TYPES, isManualInstType,
   isValidInstId, WATCHABLE_INST_TYPES, isPending, defaultConfig, resolveTdMode,
   changeBasisOf, changePct, refreshMsOf, REFRESH_MIN_MS, REFRESH_DEFAULT_MS,
-  aiOf,
+  aiOf, instTypeOfId, futuresMainIds,
 } from '../engine/config.js';
 import { readAiCache } from '../engine/ai.js';
 import { market, account, trade } from '../engine/okx.js';
@@ -534,25 +534,37 @@ function availableInstruments(config, instType) {
   return rows;
 }
 
-// 首页行情：合约 / 现货 两页，每页「主流」+「我的关注」，全部只读、带涨跌%。
+// 首页行情：永续 / 交割 / 现货 / 期权 四类，每类「主流」+「我的关注」，全部只读、带涨跌%。
 function marketHome(config) {
   const idx = tickerIndex(config);
   const pf = preflight(config);
+  // instType 优先；只给了 instId 时用统一判定兜底（期权 -C/-P 必须排在交割 -YYMMDD 前）。
+  const typeOf = (s) => String(s.instType || instTypeOfId(s.instId) || '').toUpperCase();
   const favs = watchSymbols(config);
-  const contractFavs = favs.filter((s) => s.instType !== 'SPOT');  // SWAP/FUTURES/OPTION 归合约页
-  const spotFavs = favs.filter((s) => s.instType === 'SPOT');       // 现货页
-  const contractMain = [...MAINSTREAM_CONTRACT];
+  // 关注按类型分组：永续 / 交割 / 现货 / 期权 各一页（用户 2026-12-02 要求四类型分开看）。
+  const favGroup = (t) => favs.filter((s) => typeOf(s) === t);
+  // 交割「主流」不写死合约（到期日会过期）：从快照索引里筛 BTC/ETH 的币本位交割，
+  // 按 instId 排序取前 6 个 —— 主进程只读快照、不 spawnSync，不会阻塞事件循环。
+  const futuresMain = futuresMainIds(Object.keys(idx), 6).map((instId) => ({ instId, instType: 'FUTURES' }));
+  const spotMain = MAINSTREAM_SPOT;
   return {
     ts: new Date().toISOString(),
+    // 四类型分组（新前端用这个）
+    swap: { mainstream: rowsOf([...MAINSTREAM_CONTRACT], config, idx), favorites: rowsOf(favGroup('SWAP'), config, idx) },
+    futures: { mainstream: rowsOf(futuresMain, config, idx), favorites: rowsOf(favGroup('FUTURES'), config, idx) },
+    spot: { mainstream: rowsOf(spotMain, config, idx), favorites: rowsOf(favGroup('SPOT'), config, idx) },
+    option: {
+      // 期权有 800+ 合约，不能列「主流」（会拖垮页面）；只显示关注里的，并给提示。
+      mainstream: [],
+      favorites: rowsOf(favGroup('OPTION'), config, idx),
+      hint: '期权合约太多，不列主流；请在「关注的交易货币」里手动添加期权合约后在此查看。',
+    },
+    // 兼容旧前端：contract = 非现货（永续+交割+期权）、spot = 现货。
     contract: {
-      mainstream: rowsOf(contractMain, config, idx),
-      favorites: rowsOf(contractFavs, config, idx),
+      mainstream: rowsOf([...MAINSTREAM_CONTRACT], config, idx),
+      favorites: rowsOf(favs.filter((s) => typeOf(s) !== 'SPOT'), config, idx),
     },
-    spot: {
-      mainstream: rowsOf(MAINSTREAM_SPOT, config, idx),
-      favorites: rowsOf(spotFavs, config, idx),
-    },
-    // 实际会被扫描的交易目标（scope.sectors ∪ 盯盘里的 SWAP/FUTURES），带涨跌%。
+    // 实际会被扫描的交易目标（scope.sectors ∪ 盯盘里在交易范围内的），带涨跌%。
     confirmed: rowsOf(pf.tradeTargets.slice(0, 60), config, idx),
   };
 }

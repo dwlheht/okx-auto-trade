@@ -12,7 +12,7 @@
 //
 // 用法: node ui/ws_price.js <configPath> <snapshotFile>
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { preflight } from '../engine/config.js';
+import { preflight, instTypeOfId } from '../engine/config.js';
 import { market } from '../engine/okx.js';
 
 const [configPath, outFile] = process.argv.slice(2);
@@ -71,13 +71,17 @@ function instIdsOf() {
 }
 
 // 关注币涉及的 instType：用于 Pilot 降级时只拉需要的类型，避免无谓的 CLI 调用。
-// instId 规则：-SWAP 结尾是永续；-\d{6} 结尾是交割；其余按现货处理。
+// instId 规则：-SWAP 结尾是永续；-C/-P 结尾是期权（如 ETH-USD-261225-2000-C）；
+// -\d{6} 结尾是交割；其余按现货处理。
+// 注意：期权必须排在交割判断之前 —— 否则 `-C`/`-P` 结尾会被当成现货，
+// Pilot 通道拉 spot tickers 永远拿不到期权价（2026-12-02 实测浮层期权「无行情」根因）。
 function instTypesNeeded() {
   const types = new Set(['SWAP']);  // 兜底币全是 SWAP，至少拉 SWAP
   for (const id of instIdsOf()) {
-    if (/-SWAP$/.test(id)) types.add('SWAP');
-    else if (/-\d{6}$/.test(id)) types.add('FUTURES');
-    else types.add('SPOT');
+    // 与 ui/server.js / 前端共用同一套判定（engine/config.js:instTypeOfId），
+    // 避免三处正则各写一份、期权再被判成现货。
+    const t = instTypeOfId(id);
+    if (t) types.add(t);
   }
   return [...types];
 }
@@ -229,6 +233,22 @@ function pilotFetch() {
   let got = 0;
   let touched = 0;
   for (const type of instTypesNeeded()) {
+    // 期权全量 tickers 有 2798 行约 1MB、0.8s，每 5s 拉一次太浪费；
+    // 改成只对「关注里的期权」逐个拉单 ticker（上限 3 个），够浮层显示。
+    if (type === 'OPTION') {
+      try {
+        const optIds = [...want].filter((id) => /-[CP]$/.test(id)).slice(0, 3);
+        for (const id of optIds) {
+          const r = market.ticker(config, id);
+          const row = r.ok ? (Array.isArray(r.data) ? r.data[0] : (r.data?.data?.[0])) : null;
+          if (row && row.instId) { idx[row.instId] = row; touched++; }
+        }
+        got++;
+      } catch (e) {
+        console.error('[ws-price] Pilot 拉 OPTION 失败:', e.message);
+      }
+      continue;
+    }
     try {
       const r = market.tickers(config, type);
       const arr = r.ok ? (Array.isArray(r.data) ? r.data : (r.data?.data || [])) : [];

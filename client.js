@@ -308,6 +308,14 @@ window.__ModuleLoader__.load({
         return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
       };
       const pct = (n) => (n == null ? '—' : (n >= 0 ? '+' : '') + Number(n).toFixed(2) + '%');
+      // 期权 instId 太长（ETH-USD-261225-2000-C），浮层列宽只有 116px，缩成 ETH-1225-2000C；
+      // 交割保持原样（BTC-USD-261225，14 字符正好放下）；永续/现货原样。
+      const dispName = (id) => {
+        const s = String(id || '').toUpperCase();
+        const opt = /^(.*?)-(?:USD|USDT)-(\d{6})-(\d+)-([CP])$/.exec(s);
+        if (opt) return `${opt[1]}-${opt[2].slice(2)}-${opt[3]}${opt[4]}`;
+        return s;
+      };
       // 「我的仓位」区块辅助：程序仓位（台账）的最新价从已渲染的关注/持仓行里取，不额外发请求。
 
       // ---- 双盘展示 ----
@@ -387,9 +395,12 @@ window.__ModuleLoader__.load({
         const avgText = pp.length >= 1 ? pp[0].avgPx : null;
         const upl = pp.reduce((a, p) => a + (Number(p.upl) || 0), 0);
         const uplColor = !holding ? '#5a6270' : (upl >= 0 ? '#f6465d' : '#2ebd85');
+        const isOpt = /-[CP]$/.test(String(r.instId || ''));
         const tooltip = holding
           ? pp.map((p) => `${p.instId} ${/long/i.test(String(p.posSide)) ? (zh ? '多' : 'L') : (zh ? '空' : 'S')} ${p.pos} 张 · ${zh ? '开仓' : 'avg'} ${pxFmt(p.avgPx)} · ${zh ? '名义' : 'notional'} ${fmt(p.notionalUsd ?? p.notional)} USDT`).join(' / ')
-          : (zh ? '拖动排序' : 'drag to reorder');
+          : (isOpt
+            ? (zh ? `${r.instId}\n期权买方权利金：价格以标的币计价（如 0.007 ETH/张）` : `${r.instId}\nOption premium priced in the underlying coin`)
+            : (zh ? '拖动排序' : 'drag to reorder'));
         return h('div', {
           key: modeKey + '|' + r.instId + '|' + (r.__side || ''),
           draggable: true,
@@ -407,7 +418,7 @@ window.__ModuleLoader__.load({
         },
           h('span', {
             style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400 },
-          }, r.instId),
+          }, dispName(r.instId)),
           h('span', { style: { textAlign: 'right', opacity: .7, minWidth: 48 } }, pxFmt(avgText)),
           h('span', { style: { textAlign: 'right', minWidth: 48 } }, fmt(r.last)),
           h('span', { style: { textAlign: 'right', color, minWidth: 52 } }, pct(r.changePct)),

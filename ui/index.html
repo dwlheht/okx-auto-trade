@@ -273,10 +273,12 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   <div class="card">
     <div class="mkt-head">
       <div class="seg" id="mktSeg">
-        <button class="on" data-k="contract" onclick="switchMarket('contract')">合约</button>
+        <button class="on" data-k="swap" onclick="switchMarket('swap')">永续</button>
+        <button data-k="futures" onclick="switchMarket('futures')">交割</button>
         <button data-k="spot" onclick="switchMarket('spot')">现货</button>
+        <button data-k="option" onclick="switchMarket('option')">期权</button>
       </div>
-      <span class="note" id="mktHint">永续 + 交割 · 只读</span>
+      <span class="note" id="mktHint">永续合约 · 只读</span>
       <span class="mkt-ts" id="mktTs">—</span>
       <button class="ghost" style="padding:6px 12px" onclick="loadMarket()">刷新</button>
     </div>
@@ -285,6 +287,11 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <table><thead><tr><th>标的</th><th>类型</th><th style="text-align:right">最新价</th>
       <th style="text-align:right" id="chgHead1">今日涨跌</th><th style="text-align:right">24h 高 / 低</th></tr></thead>
       <tbody id="mainRows"><tr><td colspan="5"><span class="spin"></span> 读取中</td></tr></tbody></table>
+
+    <div class="sub-h" style="margin-top:12px">我的关注 · 本类型 <span class="badge" id="favCount"></span></div>
+    <table><thead><tr><th>标的</th><th>类型</th><th style="text-align:right">最新价</th>
+      <th style="text-align:right" id="chgHead2">今日涨跌</th><th style="text-align:right">24h 高 / 低</th></tr></thead>
+      <tbody id="favRows"><tr><td colspan="5" class="note">（读取中）</td></tr></tbody></table>
 
     <div class="mkt-note">
       涨跌% 基准：
@@ -893,7 +900,7 @@ function renderCkGrid(boxId, presets, sel, fnName){
 function priceMap(){
   const out = {};
   if(MKT && typeof MKT === 'object'){
-    for(const kind of ['contract','spot']){
+    for(const kind of ['swap','futures','spot','option','contract']){
       const d = MKT[kind];
       if(!d) continue;
       for(const list of [d.mainstream, d.favorites]){
@@ -1850,7 +1857,7 @@ function bindAutoSave(){
 
 // ---------- 行情首页（合约 / 现货 切换 + 主流/关注 + 涨跌%） ----------
 let MKT = null;                 // 最近一次 /api/market 数据
-let MKT_KIND = 'contract';      // 当前页签：contract | spot
+let MKT_KIND = 'swap';          // 当前页签：swap | futures | spot | option
 
 function chgHtml(v){
   if(v==null||!Number.isFinite(Number(v))) return '<span class="chg flat">—</span>';
@@ -1910,12 +1917,22 @@ function renderMarket(){
   if(!MKT) return;
   const d = MKT[MKT_KIND] || {mainstream:[],favorites:[]};
   document.querySelectorAll('#mktSeg button').forEach(b=>b.classList.toggle('on', b.dataset.k===MKT_KIND));
-  document.getElementById('mktHint').textContent = MKT_KIND==='contract'
-    ? '永续 + 交割 · 只读'
-    : '现货 · 只读，不下单';
+  const HINT = {
+    swap: '永续合约 · 只读',
+    futures: '交割期货（币本位）· 只读',
+    spot: '现货 · 只读，不下单',
+    option: '期权 · 只读（权利金以标的币计价）',
+  };
+  document.getElementById('mktHint').textContent = HINT[MKT_KIND] || '只读';
   document.getElementById('mktTs').textContent = (MKT.ts||'').replace('T',' ').slice(11,19)+' 更新';
   document.getElementById('mainCount').textContent = d.mainstream.length+' 个';
-  document.getElementById('mainRows').innerHTML = mktTableHtml(d.mainstream,false,'（无）',5);
+  const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无主流清单）';
+  document.getElementById('mainRows').innerHTML = mktTableHtml(d.mainstream,false,mainEmpty,5);
+  const favEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无关注标的 · 在下方「关注的交易货币」里勾选）';
+  const favEl = document.getElementById('favRows');
+  if(favEl) favEl.innerHTML = mktTableHtml(d.favorites,false,favEmpty,5);
+  const favCountEl = document.getElementById('favCount');
+  if(favCountEl) favCountEl.textContent = (d.favorites||[]).length+' 个';
   // 涨跌基准：表头与下拉都跟着后端返回的 changeBasis 走，避免标题与数值口径不一致
   const basis = (d.mainstream[0]||{}).changeBasis || (d.favorites[0]||{}).changeBasis || 'today';
   const basisLabel = basis==='24h' ? '24h 涨跌' : '今日涨跌';
@@ -1964,13 +1981,22 @@ function programPool(){
 function instTypeOf(instId){
   if(!instId) return null;
   if(MKT){
+    for(const g of ['swap','futures','spot','option']){
+      const grp = MKT[g];
+      if(!grp) continue;
+      for(const k of ['mainstream','favorites']){
+        const hit = (grp[k]||[]).find(x=>x && x.instId===instId);
+        if(hit && hit.instType) return hit.instType;
+      }
+    }
     for(const k of ['mainstream','favorites','custom','confirmed']){
       const hit = (MKT[k]||[]).find(x=>x && x.instId===instId);
       if(hit && hit.instType) return hit.instType;
     }
   }
   if(/-SWAP$/i.test(instId)) return 'SWAP';
-  if(/-FUTURES?$/i.test(instId)) return 'FUTURES';
+  if(/-[CP]$/i.test(instId)) return 'OPTION';     // 期权：ETH-USD-261225-2000-C
+  if(/-\d{6}$/i.test(instId)) return 'FUTURES';  // 交割：BTC-USD-261225
   return 'SWAP';
 }
 

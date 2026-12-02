@@ -30,6 +30,27 @@ export function isAllowedInstType(t) {
 export function isManualInstType(t) {
   return MANUAL_INST_TYPES.includes(String(t || '').toUpperCase());
 }
+// 从 instId 反推类型（只有 instId、没有 instType 时的兜底）。
+// 顺序很重要：期权结尾是 -C/-P，必须排在交割的 -YYMMDD 之前判断，
+// 否则 ETH-USD-261225-2000-C 会被误判（历史上 ws_price 就这么错过一次，
+// 导致浮层期权行永远「无行情」）。现货无后缀，落最后。
+export function instTypeOfId(instId) {
+  const s = String(instId || '').toUpperCase();
+  if (!s) return '';
+  if (/-SWAP$/.test(s)) return 'SWAP';
+  if (/-[CP]$/.test(s)) return 'OPTION';
+  if (/-\d{6}$/.test(s)) return 'FUTURES';
+  return 'SPOT';
+}
+// 交割「主流」清单：不写死到期日（会过期），从当前快照里筛 BTC/ETH 的币本位交割，
+// 按 instId 排序取前 limit 个。期权（-C/-P 结尾）与永续（-SWAP）天然不匹配，
+// 但仍显式排除一次，防止以后改正则时把期权漏进来。
+export function futuresMainIds(instIds, limit = 6) {
+  const out = (Array.isArray(instIds) ? instIds : [])
+    .map((x) => String(x || '').toUpperCase())
+    .filter((k) => /^(BTC|ETH)-USD-\d{6}$/.test(k) && !/-[CP]$/.test(k));
+  return [...new Set(out)].sort().slice(0, Math.max(1, Number(limit) || 6));
+}
 // 保证金模式：默认逐仓 isolated；配置显式写 cross 才用全仓。
 // 任何非法/缺失值一律回退 isolated（fail-safe，风险隔离优先）。
 export function resolveTdMode(config) {

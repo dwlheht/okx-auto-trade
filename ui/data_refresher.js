@@ -24,8 +24,11 @@ function instIdsOf() {
   try {
     const led = readLedger(config);
     const entries = (led.entries || []).map((e) => String(e.instId).toUpperCase());
-    const targets = preflight(config).tradeTargets.map((t) => String(t.instId).toUpperCase());
-    return [...new Set([...entries, ...targets])];
+    const pf = preflight(config);
+    const targets = (pf.tradeTargets || []).map((t) => String(t.instId).toUpperCase());
+    // 关注里可能含期权/冷门交割：批量 tickers 不含 OPTION，必须靠下面的单 ticker 补齐。
+    const watch = (pf.watchList || []).map((t) => String(t.instId || t).toUpperCase());
+    return [...new Set([...entries, ...targets, ...watch])];
   } catch {
     return [];
   }
@@ -66,6 +69,21 @@ function refresh() {
       }
       if (Object.keys(idx).length) cachedIdx = idx;
     } catch { /* 保留上一轮 */ }
+  }
+  // 1b) 批量 tickers 不含 OPTION（2798 行约 1MB，太重），冷门交割也可能漏；
+  //     对「配置里关注/盯盘、但批量索引里没有」的标的逐个补单 ticker。
+  //     最多 4 个、每 3 轮一次：每个单 ticker 约 0.8s CLI，不能每轮都跑。
+  if (fullTickers) {
+    try {
+      const idx = cachedIdx || {};
+      const need = instIdsOf().filter((id) => !idx[id]).slice(0, 4);
+      for (const id of need) {
+        const r = market.ticker(config, id);
+        const row = r.ok ? (Array.isArray(r.data) ? r.data[0] : (r.data?.data?.[0])) : null;
+        if (row && row.instId) idx[String(row.instId).toUpperCase()] = row;
+      }
+      if (Object.keys(idx).length) cachedIdx = idx;
+    } catch { /* 单个标的失败不影响整轮 */ }
   }
   if (cachedIdx) snap.idx = cachedIdx;
 
