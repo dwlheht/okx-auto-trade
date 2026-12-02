@@ -170,6 +170,8 @@ td .favbtn{padding:2px 8px;font-size:12px}
 .basic-row .w-bar{width:72px}
 .basic-row .spacer{flex:1 1 auto;min-width:0}
 @media (max-width:1000px){.basic-row{flex-wrap:wrap}.basic-row .spacer{display:none}}
+/* 交易范围四类型勾选：2 列 × 2 行排列 */
+.scope-type-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px;margin-bottom:8px;max-width:640px}
 /* 交易范围 / 盯盘货币勾选格：卡片别拉太长，一行多放几个 */
 .sg.compact{grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}
 .sg.compact .ck{padding:8px 10px;gap:7px}
@@ -372,10 +374,10 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
 
   <div class="card">
     <h2>交易范围 <span class="hint">四种类型各自勾选是否纳入自动买卖</span></h2>
-    <div class="row" style="gap:18px;flex-wrap:wrap;margin-bottom:8px">
+    <div class="scope-type-grid">
       <label class="ck"><input type="checkbox" id="f_scopeType_SWAP" onchange="toggleScopeType('SWAP',this.checked)"><span>永续 SWAP · 自动买卖</span></label>
-      <label class="ck"><input type="checkbox" id="f_scopeType_FUTURES" onchange="toggleScopeType('FUTURES',this.checked)"><span>交割 FUTURES · 自动买卖</span></label>
       <label class="ck"><input type="checkbox" id="f_scopeType_SPOT" onchange="toggleScopeType('SPOT',this.checked)"><span>现货 SPOT · 自动买卖（只做多）</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeType_FUTURES" onchange="toggleScopeType('FUTURES',this.checked)"><span>交割 FUTURES · 自动买卖</span></label>
       <label class="ck"><input type="checkbox" id="f_scopeType_OPTION" onchange="toggleScopeType('OPTION',this.checked)"><span>期权 OPTION · 自动买卖（仅买方）</span></label>
     </div>
     <div class="note" id="scopeTypeNote"></div>

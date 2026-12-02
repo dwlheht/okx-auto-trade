@@ -5,8 +5,8 @@
     "zh": "OKX自动交易 插件源"
   },
   "description": {
-    "en": "DSH bundles for OKX auto-trading and market watch, built on the official OKX agent-trade-kit CLI.",
-    "zh": "基于 OKX 官方 agent-trade-kit CLI 的 DeepSeek Harness 插件：按板块自动买卖与盯盘。"
+    "en": "DSH plugin for OKX auto-trading and market watch, built on the official OKX CLI. 11 strategies x 3 tiers across four instrument types (perpetual / futures / spot / options).",
+    "zh": "基于 OKX 官方 CLI 的 DeepSeek Harness 插件：永续/交割/现货/期权四类自动买卖与盯盘，11 策略 × 3 档位。"
   },
   "metadata": {
     "categories": {
@@ -73,8 +73,8 @@
         "zh": "OKX自动交易"
       },
       "description": {
-        "en": "Auto buy/sell across configured sectors plus a resident market-watch loop, on top of the official OKX CLI. Includes 11 strategies x 3 risk tiers, fail-closed risk gates, a margin budget hard cap, an embedded local UI, and a read-only overlay. Trade scope is configurable across SWAP/FUTURES/SPOT (spot is long-only and sized in USDT); options never enter the auto strategy but manual buy-side orders are supported. For cryptocurrency markets.",
-        "zh": "按已确认板块自动买卖 + 常驻盯盘：信号→风控前置→门禁→组单→下单→对账。含 11 策略 × 3 档位、fail-closed 风控闸、保证金预算硬上限、内嵌本地界面与只读悬浮窗。交易范围四类型可配置：永续/交割/现货各自勾选是否纳入自动买卖（现货只做多、买入按 USDT 金额），期权不进自动策略但开放手动买方。面向加密货币市场。"
+        "en": "Auto buy/sell plus a resident market-watch loop on the official OKX CLI. Includes 11 strategies x 3 risk tiers, fail-closed risk gates, a margin budget hard cap, an embedded local UI, and a floating overlay showing all four instrument types. Trade scope is configurable across SWAP/FUTURES/SPOT/OPTION: perpetual and futures are two-way, spot is long-only and sized in USDT, options are buy-side only with limit orders. The market board has four tabs (perpetual / spot / futures / options). For cryptocurrency markets.",
+        "zh": "按板块自动买卖 + 常驻盯盘：信号→风控前置→门禁→组单→下单→对账。含 11 策略 × 3 档位、fail-closed 风控闸、保证金预算硬上限、内嵌本地界面，悬浮窗支持永续/交割/现货/期权四类。交易范围四类型均可勾选纳入自动买卖：永续/交割双向、现货只做多且按 USDT 金额买入、期权仅买方限价。盯盘看板四页签（永续/现货/交割/期权）。面向加密货币市场。"
       },
       "icon": "icons/okx-auto-trade.svg",
       "author": "dwlheht",
@@ -110,6 +110,19 @@
         }
       },
       "versions": [
+        {
+          "version": "2.12.3",
+          "publishTimestamp": 1796213377,
+          "changelog": "交易范围卡四勾选框改为永续/现货/交割/期权顺序并排成2×2两行；统一实盘与模拟盘交易范围为 SWAP/FUTURES/OPTION（策略已完全一致）；更新插件市场文字说明（四类均可自动买卖、悬浮窗支持四类）。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "HEAD"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
         {
           "version": "2.12.2",
           "publishTimestamp": 1796206297,
