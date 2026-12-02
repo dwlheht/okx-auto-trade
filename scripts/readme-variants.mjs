@@ -1,83 +1,39 @@
 #!/usr/bin/env node
 /**
- * README 双版本生成器。
+ * README 单文件校验器。
  *
- * 背景（用户 2026-11-30 明确要求）：
- *   1. 「完整版」README 保留全部内容，放到下载文件夹，预留作其它用途；
- *   2. 「缺省版」README 去掉「策略库与风险档位」的原理介绍，
- *      既打包进 zip，也作为 GitHub 仓库首页展示的那份。
+ * 历史（用户 2026-11-30 要求）：
+ *   曾有「完整版 / 缺省版」双 README：
+ *     - `README.full.md` 完整版源文件（不入库、不进包）
+ *     - `README.md` 缺省版（由完整版裁掉「策略库与风险档位」生成）
  *
- * 文件职责（本工程唯一约定，见 AGENTS.md 3.3）：
- *   - `README.full.md`  ← **完整版源文件，人工维护，已 gitignore 不入库**
- *   - `README.md`        ← **缺省版，本脚本产出，入库**（GitHub 首页 / zip 内 README.md）
- *   - `okx-auto-trade-README-full-<版本>.md` ← 完整版留档（下载目录）
+ * 现状（用户 2026-12-02 要求，改为单一 README）：
+ *   **只维护一份 `README.md`**，内容 = 原完整版全文（含策略原理、参数对照表）。
+ *   - 不再有 `README.full.md`
+ *   - 不再生成 `okx-auto-trade-README-full-<版本>.md` 留档
+ *   - 打包时直接把仓库根的 `README.md` 放进 zip
  *
- * 所以：改文档要改 `README.full.md`，然后跑本脚本重新生成 `README.md`；
- * 缺省版本身是生成物，**不要直接编辑 `README.md`**（会被覆盖）。
- *
- * 缺省版删掉的区间：`## 策略库与风险档位（11 策略 × 3 档位）` 开始，
- * 到 `### 策略与风控的安全边界` 之前为止（含八策略原理、三档位说明、
- * 8×3 参数对照表、行情适配提示、持仓规则、仓位怎么算）。
- * 「策略与风控的安全边界」这一节**保留**（它是安全红线，不是原理介绍），
- * 并把它从 `###` 提升为 `## 风控与安全边界`，避免删掉父节后成为孤立子标题。
+ * 本脚本现在的职责从「生成」变成「校验 + 生成参数表」：
+ *   1. `--check`（默认）校验 README.md 结构完整、必需章节都在；
+ *   2. `--gen-params` 由 `engine/strategies.js` 的真实参数重新生成
+ *      「11 策略 × 3 档位 完整参数对照表」，避免文档与代码漂移。
  *
  * 用法：
- *   node scripts/readme-variants.mjs                # 只重新生成 README.md
- *   node scripts/readme-variants.mjs --out-dir DIR  # 同时把完整版复制到 DIR
+ *   node scripts/readme-variants.mjs              # 校验 README.md
+ *   node scripts/readme-variants.mjs --gen-params # 重新生成参数对照表并写回
  */
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 
-/** 完整版源文件（本地维护，不入库）。 */
-export const FULL_FILE = 'README.full.md';
-/** 缺省版产出位置（入库，GitHub 首页 + zip 内 README.md）。 */
-export const SLIM_FILE = 'README.md';
-
-/** 完整版里要裁掉的章节起点（缺省版从这里开始不收录）。 */
-export const STRATEGY_SECTION = '## 策略库与风险档位（11 策略 × 3 档位）';
-/** 裁剪到此为止（这一节保留，因为它是安全边界而不是原理介绍）。 */
-export const KEEP_BOUNDARY = '### 策略与风控的安全边界';
-/** 保留小节的新标题（提升一级，否则父节被删后层级断裂）。 */
-export const BOUNDARY_HEADING = '## 风控与安全边界';
-
-/**
- * 把完整 README 文本裁成缺省版。
- * @param {string} full 完整版 README 文本
- * @returns {{ text: string, removedLines: number, ok: boolean, reason?: string }}
- */
-export function slimReadme(full) {
-  const lines = String(full).split('\n');
-  const start = lines.findIndex((l) => l.trim() === STRATEGY_SECTION);
-  const end = lines.findIndex((l) => l.trim() === KEEP_BOUNDARY);
-  if (start < 0) return { text: String(full), removedLines: 0, ok: false, reason: `找不到起点「${STRATEGY_SECTION}」` };
-  if (end < 0 || end <= start) return { text: String(full), removedLines: 0, ok: false, reason: `找不到终点「${KEEP_BOUNDARY}」` };
-  const kept = [...lines.slice(0, start), ...lines.slice(end)];
-  // 把保留的小节标题提升一级
-  const at = kept.findIndex((l) => l.trim() === KEEP_BOUNDARY);
-  if (at >= 0) kept[at] = BOUNDARY_HEADING;
-  return { text: kept.join('\n'), removedLines: end - start, ok: true };
-}
-
-/**
- * 判断一份文本是不是「缺省版」（已裁掉策略原理、保留安全边界）。
- * @param {string} text
- * @returns {boolean}
- */
-export function isSlimReadme(text) {
-  const t = String(text);
-  return !t.includes(STRATEGY_SECTION) && t.includes(BOUNDARY_HEADING);
-}
-
-/** 缺省版顶部加一行 HTML 注释，提醒这是生成物（GitHub 渲染时不可见）。 */
-export const GENERATED_NOTE = '<!-- 本文件由 scripts/readme-variants.mjs 从 README.full.md 自动生成，请勿直接编辑；改文档请改 README.full.md 后重跑脚本。 -->';
+/** 唯一的 README 文件（入库、进包、GitHub 首页展示）。 */
+export const README_FILE = 'README.md';
 
 /**
  * 用户 2026-12-02 要求：README 开头必须有作者声明，**每次更新都要带上**。
- * 声明写在 README.full.md 顶部（缺省版由本脚本生成时自动继承），
  * `engine/_test_readme.mjs` 会逐条断言这些片段存在且位于前 20 行内，
  * 漏掉就让测试失败、发版流程走不下去。
  */
@@ -86,45 +42,107 @@ export const AUTHOR_NOTICE_MARKERS = [
   '随缘更新，随缘更新，随缘更新',
 ];
 
-function main() {
-  const argv = process.argv.slice(2);
-  const outDirIdx = argv.indexOf('--out-dir');
-  const outDir = outDirIdx >= 0 ? resolve(argv[outDirIdx + 1] || '.') : null;
+/**
+ * README 必须包含的章节（安全红线段不能丢）。
+ * 合并成单一 README 后，策略原理也公开，所以这些都在必需清单里。
+ */
+export const REQUIRED_SECTIONS = [
+  '## 快速上手',
+  '## 依据的两个官方仓库',
+  '## 策略库与风险档位',
+  '### 11 策略 × 3 档位 完整参数对照表',
+  '### 持仓规则',
+  '### 策略与风控的安全边界',
+];
 
-  const fullPath = join(ROOT, FULL_FILE);
-  const slimPath = join(ROOT, SLIM_FILE);
+/** 参数对照表的起点锚点（`--gen-params` 据此替换整段）。 */
+export const PARAM_TABLE_HEADING = '### 11 策略 × 3 档位 完整参数对照表';
+/** 参数对照表的终点锚点（下一个同级或更高级标题）。 */
+export const PARAM_TABLE_END = '### 行情适配提示';
 
-  if (!existsSync(fullPath)) {
-    // 完整版源文件缺失（例如从 GitHub 克隆的仓库，那里本来就没有它）。
-    // 此时只要 README.md 已经是缺省版就算正常状态，不报错。
-    if (existsSync(slimPath) && isSlimReadme(readFileSync(slimPath, 'utf8'))) {
-      console.log(`[readme] 没有 ${FULL_FILE}，但 ${SLIM_FILE} 已是缺省版，无需重新生成`);
-      return;
-    }
-    console.error(`[readme] 找不到完整版源文件：${fullPath}\n` +
-      `        完整版是本地维护的源文件（已 gitignore）。从 GitHub 克隆的仓库没有它，\n` +
-      `        只能生成缺省版；需要重生成请先补回 ${FULL_FILE}。`);
-    process.exit(1);
+/**
+ * 校验 README 文本结构。
+ * @param {string} text README 全文
+ * @returns {{ ok: boolean, missing: string[], problems: string[] }}
+ */
+export function checkReadme(text) {
+  const t = String(text);
+  const missing = REQUIRED_SECTIONS.filter((s) => !t.includes(s));
+  const problems = [];
+  for (const marker of AUTHOR_NOTICE_MARKERS) {
+    if (!t.includes(marker)) problems.push(`缺少作者声明片段「${marker}」`);
   }
-
-  const full = readFileSync(fullPath, 'utf8');
-  const { text, removedLines, ok, reason } = slimReadme(full);
-  if (!ok) {
-    console.error('[readme] 裁剪失败：' + reason + '（完整 README 结构可能变了，请更新本脚本的锚点）');
-    process.exit(1);
+  const head = t.split('\n').slice(0, 20).join('\n');
+  if (!head.includes(AUTHOR_NOTICE_MARKERS[0])) {
+    problems.push('作者声明不在开头（应在前 20 行内）');
   }
-
-  const out = GENERATED_NOTE + '\n' + text;
-  writeFileSync(slimPath, out);
-  console.log(`[readme] 缺省版 → ${SLIM_FILE}（删掉 ${removedLines} 行原理介绍，${out.split('\n').length} 行）`);
-
-  if (outDir) {
-    mkdirSync(outDir, { recursive: true });
-    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-    const dest = join(outDir, `okx-auto-trade-README-full-${pkg.version}.md`);
-    copyFileSync(fullPath, dest);
-    console.log(`[readme] 完整版 → ${dest}`);
-  }
+  if (t.split('\n').length < 300) problems.push('README 内容过短，疑似被误删');
+  return { ok: missing.length === 0 && problems.length === 0, missing, problems };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+/**
+ * 由 `engine/strategies.js` 的 STRATEGIES 生成参数对照表 markdown。
+ * @param {Array} strategies STRATEGIES 数组
+ * @returns {string} markdown 表格（每个策略一张小表）
+ */
+export function buildParamTables(strategies) {
+  const out = [];
+  for (const s of strategies) {
+    const keys = [...new Set(Object.values(s.tiers).flatMap((t) => Object.keys(t)))];
+    out.push(`#### ${s.name} · \`${s.id}\``);
+    out.push('');
+    out.push('| 参数 | 激进 | 平衡 | 稳健 |');
+    out.push('| --- | --- | --- | --- |');
+    for (const k of keys) {
+      const vals = ['aggressive', 'balanced', 'steady'].map((t) => {
+        const v = s.tiers[t]?.[k];
+        return v === undefined ? '—' : String(v);
+      });
+      out.push(`| \`${k}\` | ${vals.join(' | ')} |`);
+    }
+    out.push('');
+  }
+  return out.join('\n').trim();
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const path = join(ROOT, README_FILE);
+  if (!existsSync(path)) {
+    console.error(`[readme] 找不到 ${README_FILE}`);
+    process.exit(1);
+  }
+
+  if (argv.includes('--gen-params')) {
+    const { STRATEGIES } = await import(join(ROOT, 'engine', 'strategies.js'));
+    let text = readFileSync(path, 'utf8');
+    const start = text.indexOf(PARAM_TABLE_HEADING);
+    const end = text.indexOf(PARAM_TABLE_END);
+    if (start < 0 || end < 0 || end <= start) {
+      console.error(`[readme] 找不到参数表锚点（${PARAM_TABLE_HEADING} / ${PARAM_TABLE_END}）`);
+      process.exit(1);
+    }
+    const body = buildParamTables(STRATEGIES);
+    const rebuilt = text.slice(0, start)
+      + `${PARAM_TABLE_HEADING}\n\n`
+      + '下表由 `engine/strategies.js` 的 `STRATEGIES` 实际参数生成，与程序运行值完全一致'
+      + '（改代码后请重跑 `node scripts/readme-variants.mjs --gen-params` 更新）。\n\n'
+      + '**通用规则**：后半段对十一种策略都一样（档位决定风控，不随策略变），'
+      + '前半段是各策略自己的参数。\n\n'
+      + body + '\n\n'
+      + text.slice(end);
+    writeFileSync(path, rebuilt);
+    console.log(`[readme] 参数对照表已重新生成（${STRATEGIES.length} 个策略）`);
+    return;
+  }
+
+  const r = checkReadme(readFileSync(path, 'utf8'));
+  if (r.missing.length) console.error('[readme] 缺少章节:\n  ' + r.missing.join('\n  '));
+  if (r.problems.length) console.error('[readme] 问题:\n  ' + r.problems.join('\n  '));
+  if (!r.ok) process.exit(1);
+  console.log('[readme] 校验通过');
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  await main();
+}

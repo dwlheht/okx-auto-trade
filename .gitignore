@@ -8,9 +8,9 @@ config.profiles.json
 config.json.live-backup-*
 config.profiles.json.backup-*
 
-# ---- README 双版本（见 AGENTS.md 3.3）----
-# README.full.md = 完整版源文件，本地维护，**不入库**（打包时留档到下载目录）
-# README.md       = 缺省版，**入库**（GitHub 首页 + zip 内 README.md）
+# ---- README（单一文件，见 AGENTS.md 3.3）----
+# 用户 2026-12-02 要求合并为一份：README.md 就是唯一事实源，入库、进包、GitHub 首页。
+# 旧的双版本文件（README.full.md / README.slim.md）已废弃，若本地残留仍忽略。
 README.full.md
 README.slim.md
 

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# 打包脚本（固化「README 双版本」流程，见 scripts/readme-variants.mjs）。
+# 打包脚本。
 #
 # 用法：
 #   scripts/pack.sh <上一版zip> <新版本号> [下载目录]
 # 例：
-#   scripts/pack.sh /vol4/1000/下载/okx-auto-trade-2.2.7.zip 2.2.8
+#   scripts/pack.sh /vol4/1000/下载/okx-auto-trade-2.9.5.zip 2.9.6
 #
 # 它做四件事：
-#   1. 由完整版源文件 README.full.md 重新生成缺省版 README.md（进包 + 进仓库），
-#      并把完整版 README 复制到下载目录 `okx-auto-trade-README-full-<版本>.md`；
-#   2. 以上一版 zip 的文件清单为准收集文件（排除 data/），包内 README.md 用缺省版；
+#   1. 校验 README.md（单文件，含作者声明与全部必需章节；参数对照表可由
+#      `node scripts/readme-variants.mjs --gen-params` 由代码重新生成）；
+#   2. 以上一版 zip 的文件清单为准收集文件（排除 data/），包内 README.md 就是仓库根那份；
 #   3. 打成 `/vol4/1000/下载/okx-auto-trade-<版本>.zip` 并 chmod 644；
 #   4. 打印解压验证与凭据扫描命令（扫描必须由调用方确认结果为空）。
 #
-# 注意：新增文件时必须手动补进清单（历史上漏过 engine/profiles.js、engine/loops.js）。
+# 历史（2026-11-30 ~ 2026-12-02）：曾有 README 双版本（完整版 README.full.md +
+# 缺省版 README.md），并在下载目录留档 `okx-auto-trade-README-full-<版本>.md`。
+# 用户 2026-12-02 要求合并为单一 README，上述双版本流程已移除。
 set -euo pipefail
 
 PREV_ZIP="${1:?用法: pack.sh <上一版zip> <新版本号> [下载目录]}"
@@ -29,18 +31,8 @@ if [ "$PKG_VERSION" != "$VERSION" ]; then
   exit 1
 fi
 
-# 1) README 双版本：重生成缺省版 README.md + 完整版留档到下载目录
-node scripts/readme-variants.mjs --out-dir "$DL_DIR"
-
-# 缺省版自检：必须已裁掉策略原理、必须保留安全边界
-if grep -q '## 策略库与风险档位' README.md; then
-  echo "[pack] README.md 仍含「策略库与风险档位」，缺省版生成异常，中止打包" >&2
-  exit 1
-fi
-if ! grep -q '^## 风控与安全边界' README.md; then
-  echo "[pack] README.md 缺「## 风控与安全边界」，中止打包" >&2
-  exit 1
-fi
+# 1) README 校验（单文件；含作者声明、策略原理、安全边界）
+node scripts/readme-variants.mjs
 
 # 2) 收集文件：以 git 追踪的文件为准（含未提交的新文件），
 #    这样新增 engine/xxx.js 不会像历史上那样被漏掉。
@@ -60,23 +52,41 @@ unzip -Z1 "$PREV_ZIP" 2>/dev/null | grep -v '/$' | sed 's|^okx-auto-trade/||' | 
 sort -u -o "$WORK/manifest.txt" "$WORK/manifest.txt"
 
 COUNT=0
+# 只从「已提交内容」取文件，绝不从工作区取。
+# 原因：本仓库可能有并行开发（历史 2.5.0 坏包事故 = 打包时把未完成的半成品带进包，
+# 包内 strategy.js 引用了包里不存在的模块，安装即 ERR_MODULE_NOT_FOUND）。
+# 用 `git archive HEAD` 把已提交快照解出来，未提交/未跟踪的改动天然进不了包。
+git archive --format=tar HEAD | tar -x -C "$WORK/pkg" 2>/dev/null
+if [ ! -f "$WORK/pkg/package.json" ]; then
+  echo "[pack] git archive 失败，无法从 HEAD 取快照，中止" >&2
+  exit 1
+fi
+
+# 按清单裁剪：清单来自 git ls-files + 上一版 zip 遗留，data/ 与敏感文件已排除。
+# 注意 git archive 会把整个 HEAD 树解出来，所以这里改为「删掉不在清单里的」。
 while IFS= read -r rel; do
   [ -n "$rel" ] || continue
-  if [ "$rel" = "README.md" ]; then
-    # 缺省版进 zip（就是仓库根那份生成物）
-    mkdir -p "$WORK/pkg"
-    cp README.md "$WORK/pkg/README.md"
-    COUNT=$((COUNT + 1))
-    continue
-  fi
-  if [ ! -f "$rel" ]; then
-    echo "[pack] 跳过不存在的文件: $rel" >&2
-    continue
-  fi
-  mkdir -p "$WORK/pkg/$(dirname "$rel")"
-  cp "$rel" "$WORK/pkg/$rel"
-  COUNT=$((COUNT + 1))
+  KEEP="$WORK/keep.txt"
+  printf '%s\n' "$rel" >> "$KEEP"
 done < "$WORK/manifest.txt"
+# 清单里可能有上一版 zip 的历史遗留文件（HEAD 里没有），从当前工作区补（仅这些）
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  [ -f "$WORK/pkg/$rel" ] && continue
+  if [ -f "$rel" ]; then
+    mkdir -p "$WORK/pkg/$(dirname "$rel")"
+    cp "$rel" "$WORK/pkg/$rel"
+    echo "[pack] 补入历史遗留文件（HEAD 中不存在）: $rel" >&2
+  fi
+done < "$WORK/manifest.txt"
+
+# 删掉 HEAD 里存在但清单外的东西（config.json、data/、凭据等）
+( cd "$WORK/pkg" && find . -type f | sed 's|^\./||' ) | while IFS= read -r rel; do
+  grep -qxF "$rel" "$WORK/manifest.txt" || rm -f "$WORK/pkg/$rel"
+done
+find "$WORK/pkg" -type d -empty -delete 2>/dev/null || true
+
+COUNT=$(cd "$WORK/pkg" && find . -type f | wc -l)
 
 echo "[pack] 收集 $COUNT 个文件"
 
@@ -94,7 +104,8 @@ cat <<EOF
        mkdir -p /tmp/v$VERSION && cd /tmp/v$VERSION && unzip -q -o "$OUT" && npm test
   2. 凭据指纹扫描必须为空：
        cd /tmp/v$VERSION && grep -rlE '"(api_key|secret_key|passphrase)"\s*:\s*"[^"]{4,}' . | head
-  3. 确认包内 README.md 是缺省版（不含「## 策略库与风险档位」，含「## 风控与安全边界」）：
-       grep -c '## 策略库与风险档位' /tmp/v$VERSION/README.md || true
-       grep -c '^## 风控与安全边界' /tmp/v$VERSION/README.md || true
+  3. 确认包内 README.md 是完整版（含作者声明、策略原理、安全边界）：
+       head -10 /tmp/v$VERSION/README.md
+       grep -c '## 策略库与风险档位' /tmp/v$VERSION/README.md
+       grep -c '策略与风控的安全边界' /tmp/v$VERSION/README.md
 EOF

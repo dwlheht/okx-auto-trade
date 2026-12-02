@@ -75,19 +75,21 @@
 
 - `/vol4/1000/下载/okx-auto-trade-<版本>.zip` 逐版留档，**发新版只新增、绝不删除旧包**（用户明确要求，便于回滚与对比）。
 - 打包时必须排除 `data/`、`config.json`、`config.profiles.json`、`*.toml`；打包后必须跑一次凭据指纹扫描（api_key / secret_key / passphrase 及其片段）确认为空。
-- **打包统一走 `scripts/pack.sh <上一版zip> <新版本号>`**，不要手搓 zip：它会按 git 追踪文件生成清单（新增文件不会漏）、重新生成缺省版 `README.md` 作为包内 `README.md`、并把完整版 README 复制到下载目录。
+- **打包统一走 `scripts/pack.sh <上一版zip> <新版本号>`**，不要手搓 zip：它会按 git 追踪文件生成清单（新增文件不会漏）、校验 `README.md` 结构完整（含作者声明与全部必需章节）、并把它原样作为包内 `README.md`。
 
-### 3.3 README 双版本（用户 2026-11-30 要求）
+### 3.3 README 单文件（用户 2026-12-02 要求，取代原「双版本」）
 
-- 文件职责（唯一约定）：
-  - `README.full.md` = **完整版源文件**，人工维护，**已 gitignore 不入库**。改文档只改它。
-  - `README.md` = **缺省版**，由 `node scripts/readme-variants.mjs` 生成，**入库**。
-  - `/vol4/1000/下载/okx-auto-trade-README-full-<版本>.md` = 完整版留档（打包时生成），后期预留作其它用途。
-- 缺省版相对完整版：删掉「## 策略库与风险档位（11 策略 × 3 档位）」整节（八策略原理、
-  三档位说明、8×3 参数对照表、行情适配提示、持仓规则、仓位怎么算）；
-  **保留**「策略与风控的安全边界」并提升为 `## 风控与安全边界`（安全红线不能删）。
-- 缺省版就是**打进 zip 并作为 GitHub 仓库首页展示**的那份 —— 仓库根 `README.md` 必须始终是缺省版。
-- 改了 README 章节标题 → 必须同步 `scripts/readme-variants.mjs` 里的三个锚点常量，
-  否则 `engine/_test_readme.mjs` 会失败（这是故意的，防止裁剪静默失效）。
-- 改了文档 → 改 `README.full.md`，再跑 `node scripts/readme-variants.mjs` 重新生成 `README.md`，
-  **不要直接编辑 `README.md`**（是生成物，会被覆盖）。
+- **只有一份 `README.md`**：入库、进 zip、作为 GitHub 仓库首页展示，三者是同一个文件。
+- 内容 = 原「完整版」全文：作者声明、快速上手、官方仓库、**策略库与风险档位（11 策略原理 + 11×3 参数对照表）**、
+  行情适配、持仓规则、安全边界、目录、FAQ 等全都在里面，**不再裁剪**。
+- 历史（已废弃）：2026-11-30 曾引入 `README.full.md`（完整版源文件，不入库）+ 缺省版 `README.md`（裁掉策略原理），
+  打包时另存 `okx-auto-trade-README-full-<版本>.md` 留档。用户 2026-12-02 要求合并为单一 README，
+  因此 `README.full.md` 已删除、留档不再生成、`.gitignore` 里保留忽略以防本地残留。
+- 改文档 → **直接改 `README.md`**（现在它就是源文件，不再是生成物）。
+- **参数对照表不要手改**：它由 `engine/strategies.js` 的 `STRATEGIES` 生成，
+  改策略参数后跑 `node scripts/readme-variants.mjs --gen-params` 重新生成；
+  `engine/_test_readme.mjs` 会逐参数核对 README 与代码是否一致，不一致就测试失败。
+- **作者声明必须每次更新都带上**：`README.md` 开头 20 行内必须有
+  「我不是程序员，不会编程，全部用的免费大模型写的」与「随缘更新，随缘更新，随缘更新」，
+  `AUTHOR_NOTICE_MARKERS` 逐条断言，漏掉则 `npm test` 失败、发不了版。
+- 改了必需章节标题 → 同步 `scripts/readme-variants.mjs` 的 `REQUIRED_SECTIONS`，否则测试失败（故意如此）。
