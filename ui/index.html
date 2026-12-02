@@ -274,8 +274,8 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="mkt-head">
       <div class="seg" id="mktSeg">
         <button class="on" data-k="swap" onclick="switchMarket('swap')">永续</button>
-        <button data-k="futures" onclick="switchMarket('futures')">交割</button>
         <button data-k="spot" onclick="switchMarket('spot')">现货</button>
+        <button data-k="futures" onclick="switchMarket('futures')">交割</button>
         <button data-k="option" onclick="switchMarket('option')">期权</button>
       </div>
       <span class="note" id="mktHint">永续合约 · 只读</span>
@@ -1921,8 +1921,8 @@ function renderMarket(){
   document.querySelectorAll('#mktSeg button').forEach(b=>b.classList.toggle('on', b.dataset.k===MKT_KIND));
   const HINT = {
     swap: '永续合约 · 只读',
-    futures: '交割期货（币本位）· 只读',
-    spot: '现货 · 只读，不下单',
+    futures: '交割期货（币本位）',
+    spot: '现货',
     option: '期权 · 只读（权利金以标的币计价）',
   };
   document.getElementById('mktHint').textContent = HINT[MKT_KIND] || '只读';

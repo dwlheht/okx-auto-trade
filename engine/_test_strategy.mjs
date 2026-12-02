@@ -36,8 +36,8 @@ t('策略 id 唯一，且都注册了评估器', () => {
   assert.equal(new Set(ids).size, ids.length, '策略 id 有重复');
   assert.deepEqual(ids, [
     'donchian-breakout', 'ema-trend-pullback', 'macd-momentum', 'bollinger-reversion',
-    'dual-ma-cross', 'volume-breakout', 'keltner-breakout', 'multi-factor-trend',
-    'volatility-squeeze', 'volume-energy', 'rsi-extreme',
+    'dual-ma-cross', 'volume-breakout', 'keltner-breakout',
+    'volatility-squeeze', 'volume-energy', 'rsi-extreme', 'multi-factor-trend',
   ]);
 });
 t('11 个策略 × 3 档 = 33 行 matrix 且含风控字段', () => {

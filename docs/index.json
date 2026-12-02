@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.2",
+          "publishTimestamp": 1796206297,
+          "changelog": "盯盘按钮现货/交割互换、删只读字样；STRATEGIES 多因子挪到第11位让 README 顺序生效到界面。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "b25fbd5a4b64492d699c12fe687ce48d08161997"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.1",
           "publishTimestamp": 1796204551,
           "changelog": "README 11 策略表格排序调整：多因子趋势组合挪到第 11 位，前 10 个表格宽度对齐。纯文档改动，代码/风控不变。",

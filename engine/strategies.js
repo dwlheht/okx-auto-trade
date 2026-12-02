@@ -193,31 +193,6 @@ export const STRATEGIES = Object.freeze([
     },
   },
   {
-    // 多因子组合策略 = 4 个趋势子策略投票制：
-    // donchian 突破 / macd 动量 / dual-ma 金叉 / keltner 突破，各有 +1多/-1空/0 弃权。
-    // 同方向票数 ≥ voteThreshold（默认 2）且净胜 ≥ voteMinNet（默认 1）才开仓。
-    // 取代旧的"四重硬 AND"（门槛过高、长时间零信号）——投票制收益追平、回撤减半、更稳定。
-    id: 'multi-factor-trend',
-    name: '多因子趋势组合',
-    family: '多因子组合',
-    market: '趋势行情里综合多个趋势策略的信号：唐奇安突破 / MACD 动量 / 双均线金叉 / 肯特纳突破各自投票，达到票数阈值才开仓。不再要求所有条件同时满足，兼容震荡与慢趋势，降低单一指标滞后或假突破的影响。',
-    logic: [
-      '跨类别投票（2026-12-02 重构）：趋势(donchian突破)/动量(MACD)/量能(OBV斜率)/波动(布林带宽压缩后突破)/反转(RSI极端拐头) 五类各 1 票，+1多/-1空/0弃权',
-      '开仓：同方向票数 ≥ voteThreshold（默认 2）且同向票 - 反向票 ≥ voteMinNet（默认 1）且同向票来自 ≥ crossFamilyMin（默认 2）个不同类别——避免 4 个同源趋势因子退化成单边票',
-      'ADX 门槛 adxMin（三档 23~28）用于趋势/动量票；反转票要求 ADX≤adxMaxForReversion 只在无趋势时生效；波动票要求带宽≤squeezePct 压缩后突破',
-      '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
-    ],
-    indicators: ['donchian', 'macd', 'adx', 'rsi', 'obv', 'volume', 'bollinger', 'atr', 'candles'],
-    tiers: {
-      // ADX 门槛 2026-12-01 整体上移到甜点区 23→28（原十档 22~31）。
-      // 210 天 BTC/ETH 回测显示 adx<22 时方向正确率仅 39%、止损笔数是甜点区的近 2 倍；
-      // 反向做更亏（−39.6%）证明不是方向反了，是弱趋势假信号太多，唯有提高门槛有效。
-      aggressive:   { adxPeriod: 14, adxMin: 23, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 5, obvEps: 0.001, volPeriod: 20, bbPeriod: 20, bbMult: 2, squeezePct: 8, rsiPeriod: 14, rsiOversold: 30, adxMaxForReversion: 30, atrPeriod: 14, atrMult: 2.0 },
-      balanced:     { adxPeriod: 14, adxMin: 26, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 8, obvEps: 0.001, volPeriod: 20, bbPeriod: 20, bbMult: 2, squeezePct: 6, rsiPeriod: 14, rsiOversold: 25, adxMaxForReversion: 26, atrPeriod: 14, atrMult: 2.2 },
-      steady:       { adxPeriod: 14, adxMin: 28, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 10, obvEps: 0.001, volPeriod: 24, bbPeriod: 24, bbMult: 2, squeezePct: 5, rsiPeriod: 14, rsiOversold: 20, adxMaxForReversion: 22, atrPeriod: 14, atrMult: 2.5 },
-    },
-  },
-  {
     // S9 波动率压缩蓄势突破：用布林带宽（stdev/价格）度量波动收缩，
     // 带宽 ≤ squeezePct 视为「弹簧压紧」，随后价格突破唐奇安通道顺势进场。
     // 与唐奇安/肯特纳的正交点：它只在「低波动后的第一根扩张」出手，不在常态波动里追突破。
@@ -278,6 +253,31 @@ export const STRATEGIES = Object.freeze([
       aggressive:   { rsiPeriod: 14, oversold: 30, adxPeriod: 14, adxMax: 30, atrPeriod: 14, atrMult: 2.0 },
       balanced:     { rsiPeriod: 14, oversold: 25, adxPeriod: 14, adxMax: 26, atrPeriod: 14, atrMult: 2.2 },
       steady:       { rsiPeriod: 14, oversold: 20, adxPeriod: 14, adxMax: 22, atrPeriod: 14, atrMult: 2.5 },
+    },
+  },
+  {
+    // 多因子组合策略 = 4 个趋势子策略投票制：
+    // donchian 突破 / macd 动量 / dual-ma 金叉 / keltner 突破，各有 +1多/-1空/0 弃权。
+    // 同方向票数 ≥ voteThreshold（默认 2）且净胜 ≥ voteMinNet（默认 1）才开仓。
+    // 取代旧的"四重硬 AND"（门槛过高、长时间零信号）——投票制收益追平、回撤减半、更稳定。
+    id: 'multi-factor-trend',
+    name: '多因子趋势组合',
+    family: '多因子组合',
+    market: '趋势行情里综合多个趋势策略的信号：唐奇安突破 / MACD 动量 / 双均线金叉 / 肯特纳突破各自投票，达到票数阈值才开仓。不再要求所有条件同时满足，兼容震荡与慢趋势，降低单一指标滞后或假突破的影响。',
+    logic: [
+      '跨类别投票（2026-12-02 重构）：趋势(donchian突破)/动量(MACD)/量能(OBV斜率)/波动(布林带宽压缩后突破)/反转(RSI极端拐头) 五类各 1 票，+1多/-1空/0弃权',
+      '开仓：同方向票数 ≥ voteThreshold（默认 2）且同向票 - 反向票 ≥ voteMinNet（默认 1）且同向票来自 ≥ crossFamilyMin（默认 2）个不同类别——避免 4 个同源趋势因子退化成单边票',
+      'ADX 门槛 adxMin（三档 23~28）用于趋势/动量票；反转票要求 ADX≤adxMaxForReversion 只在无趋势时生效；波动票要求带宽≤squeezePct 压缩后突破',
+      '止损 = 档位 stopLossPct；止盈 = 档位 takeProfitPct',
+    ],
+    indicators: ['donchian', 'macd', 'adx', 'rsi', 'obv', 'volume', 'bollinger', 'atr', 'candles'],
+    tiers: {
+      // ADX 门槛 2026-12-01 整体上移到甜点区 23→28（原十档 22~31）。
+      // 210 天 BTC/ETH 回测显示 adx<22 时方向正确率仅 39%、止损笔数是甜点区的近 2 倍；
+      // 反向做更亏（−39.6%）证明不是方向反了，是弱趋势假信号太多，唯有提高门槛有效。
+      aggressive:   { adxPeriod: 14, adxMin: 23, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 5, obvEps: 0.001, volPeriod: 20, bbPeriod: 20, bbMult: 2, squeezePct: 8, rsiPeriod: 14, rsiOversold: 30, adxMaxForReversion: 30, atrPeriod: 14, atrMult: 2.0 },
+      balanced:     { adxPeriod: 14, adxMin: 26, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 8, obvEps: 0.001, volPeriod: 20, bbPeriod: 20, bbMult: 2, squeezePct: 6, rsiPeriod: 14, rsiOversold: 25, adxMaxForReversion: 26, atrPeriod: 14, atrMult: 2.2 },
+      steady:       { adxPeriod: 14, adxMin: 28, voteThreshold: 2, voteMinNet: 1, crossFamilyMin: 2, voteDonchianN: 25, macdFast: 12, macdSlow: 26, macdSignal: 9, obvSlopeN: 10, obvEps: 0.001, volPeriod: 24, bbPeriod: 24, bbMult: 2, squeezePct: 5, rsiPeriod: 14, rsiOversold: 20, adxMaxForReversion: 22, atrPeriod: 14, atrMult: 2.5 },
     },
   },
 ]);
