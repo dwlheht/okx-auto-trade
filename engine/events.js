@@ -25,7 +25,9 @@ export const LOGGABLE_EVENTS = new Set([
   'exposure_mismatch',     // 台账与实盘敞口不符
   'budget_missing',        // 取不到预算（fail-closed 拒单）
   // ③ 程序错误事件
-  'order_error',           // 下单失败
+  'order_error',                     // 下单失败
+  'order_blocked_by_venue',          // 下单被交易所门槛拦下（期权未激活等，非程序故障）
+  'close_blocked_by_venue',          // 平仓被交易所门槛拦下（非程序故障）
   'close_error',           // 平仓失败
   'trade_loop_error',      // 交易循环异常
   'watch_loop_error',      // 盯盘循环异常

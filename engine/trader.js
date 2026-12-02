@@ -20,6 +20,7 @@ import { decide, closePlan, normalizePosSide } from './position.js';
 import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
 import { contractSpec, lastPrice } from './strategy.js';
+
 import { aiGateSync } from './ai.js';
 import {
   orderGuardOf, readCooldowns, writeCooldowns, checkCooldown, markCooldown,
@@ -29,6 +30,13 @@ import {
   safetyConfigOf, readSafetyState, writeSafetyState, readTripMarker, setTripMarker,
   evaluateBudget, evaluateConsistency, classifyExposureCoverage, evaluateStrategyFit, decideTick,
 } from './safety.js';
+
+// 交易所侧门槛类错误（不是程序故障，不该触发熔断）：
+//   51198 = 期权合约未在网页/App 期权链激活（外部操作，插件无法代做）；
+//   50016 = ordType 与 instId 不匹配（历史上期权市价被拒，现已强制限价）。
+// 这类错误每轮都会出现（只要合约没激活），若计入 errors 会在 errorTrip(3) 轮后误熔断。
+const VENUE_GATE_RE = /\b(51198|50016)\b/;
+export function isVenueGateError(err) { return VENUE_GATE_RE.test(String(err || '')); }
 
 // 把 CLI orders 返回（可能是 [..] / {data:[..]} / [{data:[..]}]）拍平成行数组。
 function flattenOrders(data) {
@@ -543,6 +551,14 @@ export function tradeOnce(config, { limiter } = {}) {
     }
     const res = trade.place(config, plan.order.instType, { ...plan.order, clOrdId });
     if (!res.ok) {
+      if (isVenueGateError(res.error)) {
+        summary.venueBlocked = (summary.venueBlocked || 0) + 1;
+        emit(config, 'close_blocked_by_venue', {
+          instId: entry.instId, error: res.error,
+          note: '交易所门槛（期权未激活），非程序故障，不计熔断；下一轮会重试',
+        });
+        return;
+      }
       summary.errors++;
       emit(config, 'close_error', { instId: entry.instId, argv: res.argv, error: res.error });
       alert(config, 'critical', `平仓失败 ${entry.instId}: ${res.error}`, { instId: entry.instId });
@@ -768,6 +784,15 @@ export function tradeOnce(config, { limiter } = {}) {
     }
     const res = trade.place(config, s.instType, orderFields);
     if (!res.ok) {
+      // 交易所门槛（未激活/ordType 限制）≠ 程序故障：只记 warning，不计熔断错误。
+      if (isVenueGateError(res.error)) {
+        summary.venueBlocked = (summary.venueBlocked || 0) + 1;
+        emit(config, 'order_blocked_by_venue', {
+          instId: s.instId, instType: s.instType, error: res.error,
+          note: '交易所门槛（期权需先在网页/App 期权链激活该合约），非程序故障，不计熔断',
+        });
+        continue;
+      }
       summary.errors++;
       emit(config, 'order_error', { instId: s.instId, argv: res.argv, error: res.error });
       alert(config, 'critical', `下单失败 ${s.instId}: ${res.error}`, { instId: s.instId });

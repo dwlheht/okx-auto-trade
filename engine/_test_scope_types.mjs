@@ -7,6 +7,7 @@ import {
   isAllowedInstType, isManualInstType, normalizeScopeTypes, allowedInstTypes,
 } from './config.js';
 import { manualPlaceArgs, placeOrderArgs, trade } from './okx.js';
+import { isVenueGateError } from './trader.js';
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => {
@@ -161,6 +162,16 @@ console.log('[6] 期权仓位换算：权利金折 USDT，不套 computeSize');
     positionPct: 40, riskPerTradePct: 1, maxMargin: 1, lotSz: 1, minSz: 1,
   });
   ok('预算买不起 1 张时拒绝', tooSmall.sz === null, JSON.stringify(tooSmall));
+}
+
+console.log('[7] 交易所门槛错误识别（不应触发熔断）');
+{
+  ok('51198 是门槛', isVenueGateError('Error: Visit the options trading page... Code: 51198'));
+  ok('50016 是门槛', isVenueGateError("Error: instId and ordType don't match Code: 50016"));
+  ok('51121 不是门槛', !isVenueGateError('Order quantity must be a multiple of the lot size. Code: 51121'));
+  ok('50101 不是门槛', !isVenueGateError('APIKey does not match current environment. Code: 50101'));
+  ok('空串不是门槛', !isVenueGateError(''));
+  ok('null 不是门槛', !isVenueGateError(null));
 }
 
 console.log(`\n${fail ? 'FAIL' : 'OK'} pass=${pass} fail=${fail}`);
