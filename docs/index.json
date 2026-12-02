@@ -116,7 +116,7 @@
           "changelog": "期权纳入自动买卖（仅买方）：交易范围四类型可勾选（含 OPTION）；期权只能买方、限价单带 px、无 posSide/无杠杆、持仓走 option positions 对账、张数用 computeOptionSize、合约只认手动关注。",
           "source": {
             "type": "git",
-            "commit": "59f3d16",
+            "commit": "64da784",
             "date": "2026-12-02"
           }
         },
