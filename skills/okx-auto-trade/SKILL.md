@@ -4,7 +4,7 @@ description: "Use when the user asks to build, configure, run, or debug OKX auto
 license: MIT
 metadata:
   author: local
-  version: "2.12.9"
+  version: "2.12.10"
   agent:
     requires:
       bins: ["okx"]
@@ -37,7 +37,7 @@ metadata:
 7. **盯盘货币**在配置页「自定义盯盘货币」勾选格里增删（一格一个货币，点一下即落盘 `POST /api/watch/toggle`；**候选只保留 BTC/ETH 永续两个**，手动添加时类型可选 `SWAP/FUTURES/SPOT/OPTION`）。**盯盘里类型在交易范围内的会一并纳入自动买卖扫描**（`tradeTargetsOf()` = `scope.sectors ∪ 盯盘合约`）；`OPTION` 勾选「交易范围」后参与自动买卖（仅买方限价），另有手动买方按钮。盯盘展示清单 = `watch.symbols ∪ 已确认交易标的`。「保存配置」不会重写 `watch.symbols`。看板「管理我的关注」卡片默认折叠；**配置页的交易范围卡反过来常显、不折叠**，勾选格是紧凑网格、手动添加行收窄，别把它拉成整行长条。
 8. **行情首页**（`GET /api/market` / 设置界面「盯盘看板」）有 **四个页签：永续 / 交割 / 现货 / 期权**，每页「主流」+「★ 我的关注 · 本类型」两段，全部带涨跌%（默认 **今日涨跌** `(last-sodUtc8)/sodUtc8`，`sodUtc8` = 北京时间今日 00:00 开盘，**与 OKX App 行情列表一致**；设置页可切 **24h** 口径 `(last-open24h)/open24h`，配置项 `watch.changeBasis`，非法值回落 `today`；纯函数在 `engine/config.js` 的 `changeBasisOf`/`changePct`，界面与悬浮窗共用）。切换页签只改展示、不改配置。**永续页「主流」**固定展示 **10 个不同主流币种**的 USDT 永续：BTC / ETH / SOL / XRP / BNB / DOGE / ADA / LINK / AVAX / TRX（`ui/server.js` 的 `MAINSTREAM_CONTRACT`，只用于展示，绝不写入 `scope.sectors`）。**交割页「主流」**不写死合约（到期日会过期）：`futuresMainIds()`（`engine/config.js`）从当前行情里筛 BTC/ETH 币本位交割、排序取前 6，自动跟随实际合约。**期权页不列主流**（同一到期日上百个行权价，没有主流意义），只能在「关注的交易货币」里手动添加完整 instId（如 `ETH-USD-261225-2000-C`）后在本页「我的关注」查看；期权显示的是**权利金、以标的币计价**（`0.007` = 0.007 ETH/张，不是 USDT），页签提示会写明。**现货页仅行情**；SPOT 能否交易由「交易范围」卡决定（勾选后只做多、买入按 USDT 金额），不勾选时写进 `scope.sectors` 会被 400 拒绝。**期权行情来源**：OKX 批量 `market tickers` 不含期权，浮层/盯盘对期权走**单标的 `market ticker`** 按需补齐（每轮上限 3~4 个，只在关注里出现期权时才发请求）。类型判定统一走 `engine/config.js` 的 `instTypeOfId()`（期权 `-C/-P` 必须排在交割 `-YYMMDD` 之前，否则会被误判成现货——2026-12-02 浮层期权「无行情」就是这个根因）。表格下方跟一张 **K 线坐标图**（`GET /api/chart?instId=&bar=`，`market candles` 120 根，周期只允许 `15m/1H/4H/1D`）：默认画当前页第一行，点任意一行切过去；图表也只读，不产生信号。
 9. **策略只能从策略库选**：`engine/strategies.js` 提供 11 策略 × 3 档位（2026-12-01 由 10 档精简，老档位 id 自动归并兼容；2026-12-02 新增 3 策略、多因子改跨类别投票、行情扩四态）。十一策略：`donchian-breakout`（唐奇安突破）/ `ema-trend-pullback`（EMA 趋势回调）/ `macd-momentum`（MACD 动量 + ADX）/ `bollinger-reversion`（布林带均值回归，`ADX >= adxMax` 不做逆势）/ `dual-ma-cross`（双均线金叉死叉 + ADX 门槛）/ `volume-breakout`（量能突破，量能是硬条件）/ `keltner-breakout`（肯特纳通道突破 + ADX）/ `multi-factor-trend`（跨类别五因子投票：趋势/动量/量能OBV/波动带宽/反转RSI 各一票，同向票 + 净胜票 + 跨类别数 ≥ crossFamilyMin 三者达标才开仓）/ `volatility-squeeze`（波动率压缩后突破，带宽≤squeezePct）/ `volume-energy`（量比+OBV 斜率共振，急变族）/ `rsi-extreme`（RSI 极端拐头反转，ADX≤adxMax 才允许）。三档位：`aggressive/balanced/steady`（激进→保守，严格单调收紧；老 id `extreme/growth/plus`→`aggressive`、`even`→`balanced`、`cautious/conservative/ultra`→`steady`）。行情分四态（trend/range/squeeze/volatile，ADX+ATR% 分位判定，`engine/regime.js`）。不要手改 `strategy.rules` 阈值，也不要在未选策略/档位时臆测默认值——未选时 `tradeOnce` 落 `no_strategy` 事件、零信号零下单。
-10. **风控由档位给出**：选定档位后八项风控（`positionPct/leverage/stopLossPct/takeProfitPct/riskPerTradePct/maxDrawdownPct/maxOrdersPerMinute/circuitBreaker`）自动填入，允许手动微调；`circuitBreaker` 必须为 `true` 才允许真实下单。`maxOrderSize/maxTotalPosition` 留空即由 `positionPct × leverage` 按真实 `totalEq` 派生。
+10. **风控由档位给出**：选定档位后八项风控（`positionPct/leverage/stopLossPct/takeProfitPct/riskPerTradePct/maxDrawdownPct/maxOrdersPerMinute/circuitBreaker`）自动填入，允许手动微调；`circuitBreaker` 必须为 `true` 才允许真实下单。三档 `riskPerTradePct` 统一 **6%**（2026-12-03）。`maxOrderSize/maxTotalPosition` 留空即由 `positionPct × leverage` 按额度闸 `budgetUsd` 派生（不是账户全部权益）。
 11. 点选策略/档位 ≠ 启用：仍需「实盘」页清单全绿 + 填好程序可支配总金额，启动交易循环还要二次确认。
 12. **账户只填 UID，不填 profile 名**：`account.uid` 填 OKX 账户 UID（6-32 位纯数字），用界面「绑定并校验」或 `bind --uid <UID>` 让插件调官方 `okx account config` 读回这把 key 的真实 `uid` 逐字比对。一致才写 `account.uid + verifiedAt` 并回填 `mainUid/perm/label` 与真实权限摘要；不一致拒绝且配置不改。只填未校验 ⇒ `preflight` 阻断、`canTrade=false`。**不要替用户猜 UID，也不要把 UID 当凭据存到别处**。
 13. **私有鉴权失败先诊断再动手**（`engine/authfix.js`）：跑 `auth`（只读）拿到分类，不要直接把错误贴给用户。**只有 `50101 API Key 与环境不匹配` 这一类可以自动修**——它只改 `config.mode` 一个字段、改完立刻重发一次 `account balance` 验证，`enabled`/`dryRun` 绝不动。口令错（50105）、IP 白名单（50110）、时钟偏差（50102）、全角字符进不了 header、Key 失效（50111/50113）、权限不足（50114）这些**只能给建议、绝不能替用户改凭据或去 OKX 后台**。自动修要显式 `auth --fix` 或界面按钮，不要偷偷写盘。
@@ -98,7 +98,7 @@ node engine/cli.js --config config.json trade
 - `volume-breakout` 量能突破：收盘价 > 前 `entryN` 根最高 **且** 成交量 > `volMult × 均量(volPeriod)` → 多；反向做空。**缩量突破一律不做**（量能是硬条件，不是加分项）。
 - `keltner-breakout` 肯特纳通道突破：收盘价 > `EMA(kcPeriod) + kcMult × ATR(kcPeriod)` 且 `ADX ≥ adxMin` → 多；跌破下轨 → 空。通道宽随 ATR 自适应，比固定 N 根更早捕捉启动。
 - `multi-factor-trend` 多因子趋势组合：三条件**同时成立**才开仓（缺一不可，宁缺毋滥）——(1) 方向：收盘价 > 前 `entryN` 根最高（多）/ < 前 `entryN` 根最低（空），即唐奇安突破方向；(2) 动量：MACD `dif/dea` 方向与开仓方向一致**且** MACD 柱较上一根扩张；(3) 量能：成交量 > `volMult × 均量(volPeriod)`；再加 `ADX ≥ adxMin` 排除纯震荡。专为压掉单指标滞后/假突破的亏损而设计。
-- 以上策略的止损距离都是 `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`；张数由 `engine/sizing.js` 取「单笔风险 / 仓位×杠杆 / 硬上限 / 程序可支配总额」四重预算最小值按 `lotSz` 向下取整，不足 `minSz` 不下单。
+- 以上策略的止损距离都是 `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`；张数由 `engine/sizing.js` 取「单笔风险 / 仓位×杠杆 / 硬上限 / 程序可支配总额」四重预算最小值按 `lotSz` 向下取整，不足 `minSz` 不下单。**单笔风险的风险基数 = 程序额度闸 `engine.budgetUsd`，不是账户全部 USDT**（2026-12-03 起）：程序只动用分配给自己的额度，单笔金额受额度约束。
 
 ## 行情适配提示（`engine/regime.js`，只提示不干预）
 

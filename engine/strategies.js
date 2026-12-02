@@ -332,12 +332,15 @@ const RISK_PRESETS = {
   //   （extreme −74、cautious −5、conservative −3、ultra −3）。统一到最优带后十档全正，
   //   且收益严格随风险档递增（extreme 132 / aggressive 129 … ultra 7 USDT，210 天）。
   // 档位之间的差异只在「资金强度 + 落袋节奏」：
-  //   越激进 → 仓位/杠杆/单笔风险越大、部分止盈越晚且落袋越少（让利润跑）；
-  //   越保守 → 仓位/杠杆/单笔风险越小、部分止盈越早且落袋越多（先换现金）。
+  //   越激进 → 仓位/杠杆越大、部分止盈越晚且落袋越少（让利润跑）；
+  //   越保守 → 仓位/杠杆越小、部分止盈越早且落袋越多（先换现金）。
+  //   单笔风险% 三档统一 6%（2026-12-03 用户要求）：原 9/6/3 按账户全部 USDT 计算，
+  //   一笔就吃掉大额保证金（demo 实测 9% → 单笔 737 USDT，两笔顶满 1000 预算）。
+  //   统一 6% 降低单笔占用；档位差异仍由仓位/杠杆/部分止盈节奏体现。
   // partialTakePct 必须小于 takeProfitPct，否则永远等不到触发；_test_strategy 有断言。
-  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 9.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
+  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
   balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 5.5, partialTakeFrac: 0.45 },
-  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 3.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
+  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
 };
 
 // 历史说明（1.8.1 起的旧设计，已被上面的统一 SL/TP 取代，保留注释便于追溯）：

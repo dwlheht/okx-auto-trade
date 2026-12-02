@@ -49,12 +49,14 @@ t('11 个策略 × 3 档 = 33 行 matrix 且含风控字段', () => {
     assert.ok(Number.isFinite(r.riskPerTradePct), 'riskPerTradePct');
   }
 });
-t('riskPreset 三档全部单调收紧（仓位/杠杆/风险都递减）', () => {
+t('riskPreset 三档单调收紧（仓位/杠杆递减，单笔风险统一6%不递增）', () => {
   const ps = TIER_IDS.map((t) => riskPreset(t));
   for (let i = 1; i < ps.length; i++) {
     assert.ok(ps[i].positionPct < ps[i - 1].positionPct, `positionPct 档位 ${i} 未收紧`);
     assert.ok(ps[i].leverage < ps[i - 1].leverage, `leverage 档位 ${i} 未收紧`);
-    assert.ok(ps[i].riskPerTradePct < ps[i - 1].riskPerTradePct, `riskPerTradePct 档位 ${i} 未收紧`);
+    // 单笔风险 2026-12-03 起三档统一 6%（用户要求），只要求不递增即可。
+    assert.ok(ps[i].riskPerTradePct <= ps[i - 1].riskPerTradePct, `riskPerTradePct 档位 ${i} 不应递增`);
+    assert.equal(ps[i].riskPerTradePct, 6, `riskPerTradePct 档位 ${i} 应为统一的 6%`);
     // 止损/止盈各档统一：实测（210 天 15m × 5 币网格扫描）策略有效止损区间由行情周期决定，
     // 与档位无关（3.0~3.2%），线性拉大反而让六个档落进亏损区。档位差异改由
     // 仓位/杠杆/单笔风险/落袋节奏体现。

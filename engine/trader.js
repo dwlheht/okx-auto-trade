@@ -15,7 +15,7 @@ import { trade, account } from './okx.js';
 import { emit, alert } from './events.js';
 import { makeRateLimiter } from './util.js';
 import { noteAuthFailure } from './authfix.js';
-import { budgetOf, budgetCheck, readLedger, writeLedger, reconcile, makeClOrdId, programExposureFromFills, programExposureMargin } from './budget.js';
+import { budgetOf, budgetCheck, sizingEquityOf, readLedger, writeLedger, reconcile, makeClOrdId, programExposureFromFills, programExposureMargin } from './budget.js';
 import { decide, closePlan, normalizePosSide } from './position.js';
 import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
@@ -478,11 +478,17 @@ export function tradeOnce(config, { limiter } = {}) {
   else if (!posRes.ok) summary.authDiag = noteAuthFailure(config, posRes, { where: 'trader:positions' });
   else if (ledger.error) summary.authDiag = { kind: 'ledger', note: ledger.error };
 
-  // 1) 策略扫描（只读）。把「程序已用名义 / 剩余可用保证金」透传下去，
-  //    这样仓位换算阶段就会按剩余额度收窄，而不是算出一个注定被预算闸拒掉的张数。
+  // 1) 策略扫描（只读）。单笔金额的风险基数按额度闸（budgetUsd）算，而不是账户全部 USDT：
+  //    程序只应动用分配给它的额度，账户里其它资金不算进风险基数（2026-12-03 用户要求）。
+  //    原实现用账户 USDT（demo 实测 4980）当基数，单笔风险 9% → 一笔就吃掉 737 保证金、
+  //    两笔顶满 1000 额度闸。改用 budgetUsd 后单笔风险 = budget × riskPerTradePct，
+  //    张数真正受额度约束，不再出现「一笔用光大半额度」。
+  //    budget 缺失时回退账户权益（budget_missing 会让预算闸 fail-closed 拒单，不会真下单）。
+  //    同时把「程序已用名义 / 剩余可用保证金」透传下去，按剩余额度收窄张数。
   const remainBudgetMargin = bud.ok ? Math.max(0, bud.budget - rec.margin) : undefined;
+  const sizingEquity = sizingEquityOf(bud.ok ? bud.budget : null, eq.ok ? eq.equity : null);
   const detailed = scanDetailed(config, targets, {
-    equity: eq.ok ? eq.equity : null,
+    equity: sizingEquity,
     currentNotional: rec.notional,
     maxMargin: remainBudgetMargin,
   });

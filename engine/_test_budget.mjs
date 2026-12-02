@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEFAULT_LEDGER, budgetOf, budgetCheck, ledgerPath, readLedger, writeLedger,
+  DEFAULT_LEDGER, budgetOf, budgetCheck, sizingEquityOf, ledgerPath, readLedger, writeLedger,
   reconcile, makeClOrdId, netOwnFromFills, programExposureFromFills, programExposureMargin, applyCloseToLedger, PROGRAM_CL_ORD_PREFIX,
   LEDGER_GRACE_MS,
 } from './budget.js';
@@ -464,6 +464,25 @@ console.log('[10] applyCloseToLedger：手动平仓部分成交只缩减台账�
   // 异常输入不崩
   ok('空台账不崩', applyCloseToLedger([], e1, 5).kept.length === 0);
   ok('undefined filledSz 当 0 → 不减', applyCloseToLedger(all, e1, undefined).kept.length === 2);
+}
+
+console.log('[11] 单笔风险基数按额度闸 budgetUsd（2026-12-03 用户要求）');
+{
+  // 风险基数必须是程序额度闸，不是账户全部 USDT。
+  ok('有 budget → 用 budget（不用账户 4980）', sizingEquityOf(1000, 4980.61) === 1000);
+  ok('budget=80 实盘 → 用 80', sizingEquityOf(80, 20000) === 80);
+  ok('budget 为数字字符串 → 用其数值', sizingEquityOf('1000', 4980) === 1000);
+  ok('budget 缺失 → 回退账户权益', sizingEquityOf(null, 4980.61) === 4980.61);
+  ok('budget 为 0 → 回退账户权益（预算闸会 fail-closed 拒单）', sizingEquityOf(0, 3000) === 3000);
+  ok('budget 为负 → 回退账户权益', sizingEquityOf(-5, 3000) === 3000);
+  ok('budget 为待补充文本 → 回退账户权益', sizingEquityOf('[待补充]', 3000) === 3000);
+  ok('budget 为 NaN → 回退账户权益', sizingEquityOf(NaN, 3000) === 3000);
+
+  // 端到端：按额度闸 1000 × 6% 风险算出的单笔保证金 ≈ 99，远小于旧口径（账户 4980 × 9% → 737）。
+  const common = { price: 1672.01, ctVal: 0.1, positionPct: 40, leverage: 19, riskPerTradePct: 6, stopLossPct: 3.2, maxOrderSize: null, maxTotalPosition: null, currentNotional: 0, maxMargin: 1000, lotSz: 0.01, minSz: 0.01 };
+  const r = computeSize({ ...common, equityUsd: sizingEquityOf(1000, 4980.61) });
+  ok('按额度闸算单笔保证金 < 150（旧口径 737）', r.sz != null && r.margin < 150, `margin=${r?.margin}`);
+  ok('该单笔由 riskPerTrade 约束决定', r.binding === 'riskPerTrade', `binding=${r.binding}`);
 }
 
 rmSync(TMP, { recursive: true, force: true });

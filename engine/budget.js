@@ -36,6 +36,16 @@ export function budgetOf(config) {
   };
 }
 
+// 单笔金额的风险基数：优先用程序额度闸 budgetUsd，而不是账户全部 USDT。
+// 程序只应动用分配给自己的额度；账户里其它资金不计入单笔风险。
+// budget 缺失时回退账户权益（此时 budget_missing 会让预算闸 fail-closed 拒单，不会真下单）。
+// 抽成纯函数便于回归测试（2026-12-03 用户要求：单笔金额按额度闸计算）。
+export function sizingEquityOf(budget, accountEquity) {
+  const b = Number(budget);
+  if (Number.isFinite(b) && b > 0) return b;
+  return Number(accountEquity);
+}
+
 // 单笔登记前的预算判定：已用保证金 + 本单保证金 不能超过总额。
 export function budgetCheck({ budgetUsd, usedMargin, needMargin }) {
   const budget = Number(budgetUsd);
