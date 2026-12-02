@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
   loadConfig, preflight, flattenInstruments, inspectInstruments,
-  watchSymbols, allowedInstTypes, ALLOWED_INST_TYPES,
+  watchSymbols, allowedInstTypes, normalizeScopeTypes, ALLOWED_INST_TYPES, MANUAL_INST_TYPES, isManualInstType,
   isValidInstId, WATCHABLE_INST_TYPES, isPending, defaultConfig, resolveTdMode,
   changeBasisOf, changePct, refreshMsOf, REFRESH_MIN_MS, REFRESH_DEFAULT_MS,
   aiOf,
@@ -372,6 +372,7 @@ function pfView(pf) {
     pending: pf.pending,
     instruments: pf.instruments,
     tradeTargets: pf.tradeTargets,
+    allowedInstTypes: pf.allowedInstTypes,
   };
 }
 
@@ -876,21 +877,47 @@ function manualOrder(config, body) {
   const szRaw = body?.sz;
   const sz = Number(szRaw);
   if (!instId || !isValidInstId(instId)) return { ok: false, error: 'instId 不合法' };
-  if (!ALLOWED_INST_TYPES.includes(instType)) {
-    return { ok: false, error: `买卖仅支持 ${ALLOWED_INST_TYPES.join('/')}，拒绝 ${instType}` };
+  // 手动买卖额外允许期权（仅买方）；自动交易的 ALLOWED_INST_TYPES 仍是 SWAP/FUTURES/SPOT。
+  if (!isManualInstType(instType)) {
+    return { ok: false, error: `买卖仅支持 ${MANUAL_INST_TYPES.join('/')}，拒绝 ${instType}` };
   }
   if (!['buy', 'sell'].includes(side)) return { ok: false, error: 'side 必须是 buy 或 sell' };
+  // 期权只开放买方：卖方风险无限，绝不开放（用户 2026-12-02 授权范围明确限定买方）。
+  if (instType === 'OPTION' && side !== 'buy') {
+    return { ok: false, error: '期权手动买卖仅支持买方（buy）：卖方风险无限，不开放' };
+  }
   if (!Number.isFinite(sz) || sz <= 0) return { ok: false, error: 'sz 必须是正数（币数量 / 合约张数）' };
   if (body?.confirm !== true) return { ok: false, error: '手动买卖会真实下单，需要显式确认' };
 
   const isSpot = instType === 'SPOT';
-  // 现货现金账户：tdMode=cash，无 posSide；合约：按 side 定 long/short，tdMode 用配置档位。
+  const isOption = instType === 'OPTION';
+  // 现货现金账户：tdMode=cash，无 posSide；期权：tdMode 用配置档位(isolated/cross)、无 posSide；
+  // 合约：按 side 定 long/short，tdMode 用配置档位。
   const mgnMode = resolveTdMode(config);
   const order = {
     instId, instType, side, ordType: 'market', sz,
     tdMode: isSpot ? 'cash' : mgnMode,
-    ...(isSpot ? {} : { posSide: side === 'buy' ? 'long' : 'short' }),
+    ...(isSpot || isOption ? {} : { posSide: side === 'buy' ? 'long' : 'short' }),
   };
+  // 现货买入按 USDT 金额下单（实测币数量无论多大都报 51020）；界面买入时输入的 sz 即 USDT 金额。
+  // 现货卖出仍按币数量（base_ccy 实测正常），因为卖出要精确扣减持仓。
+  if (isSpot && side === 'buy') { order.tgtCcy = 'quote_ccy'; order.szQuote = sz; }
+  // 期权不支持市价单（demo 实测 50016「instId and ordType don't match」），必须限价。
+  // 价格优先用调用方传的 px（前端取行情最新价），否则自己拉 ticker 的 last/ask/bid。
+  if (isOption) {
+    let px = Number(body?.px);
+    if (!(px > 0)) {
+      const tk = market.ticker(config, instId);
+      let td = Array.isArray(tk?.data) ? tk.data[0] : tk?.data;
+      if (Array.isArray(td?.data)) td = td.data[0];
+      px = Number(td?.last) || Number(td?.askPx) || Number(td?.bidPx) || 0;
+    }
+    if (!(px > 0)) {
+      return { ok: false, error: '期权只支持限价单：取不到最新价，请稍后重试或填写价格' };
+    }
+    order.ordType = 'limit';
+    order.px = px;
+  }
   const pf = preflight(config);
   const clOrdId = makeClOrdId(Math.floor(Math.random() * 1000));
   if (!pf.canTrade) {
@@ -901,7 +928,8 @@ function manualOrder(config, body) {
     });
     return { ok: false, error: '自动买卖门禁未通过，未真实下单：\n' + pf.blockers.join('\n') };
   }
-  const res = trade.place(config, instType, { ...order, clOrdId });
+  // 走 placeManual：唯一允许 OPTION 的下单入口。自动策略用的 trade.place 仍只认 ALLOWED。
+  const res = trade.placeManual(config, instType, { ...order, clOrdId });
   if (!res.ok) {
     emit(config, 'manual_order_error', { ...order, clOrdId, argv: res.argv, error: res.error });
     return { ok: false, error: `下单失败：${res.error}` };
@@ -909,7 +937,10 @@ function manualOrder(config, body) {
   const ord = Array.isArray(res.data) ? res.data[0] : res.data;
   emit(config, 'manual_order_placed', {
     ...order, clOrdId, ordId: ord?.ordId || null,
-    reason: '看板行情行手动买卖', note: '用户手动单，不写入程序台账，程序不代管其风控/平仓',
+    reason: '看板行情行手动买卖',
+    note: isOption
+      ? '用户手动期权买方单：不写入程序台账，程序不代管其风控/平仓'
+      : '用户手动单，不写入程序台账，程序不代管其风控/平仓',
   });
   return { ok: true, instId, instType, side, sz, ordId: ord?.ordId || null, clOrdId };
 }
@@ -1225,6 +1256,27 @@ function setScopeItem(body) {
   writeScope(c, list);
   saveConfig(c);
   return { ok: true, on, current: scopeEntries(readConfig()) };
+}
+
+// 交易范围「类型」配置：永续 SWAP / 交割 FUTURES / 现货 SPOT 各自是否纳入自动买卖。
+// 期权 OPTION 固定只读（不进自动），这里不暴露开关；手动买卖另走 /api/order/manual。
+// 入参 types 是 ALLOWED_INST_TYPES 的子集，空数组表示「三种都关闭」——但那样自动买卖
+// 必然零目标（零下单），所以拒绝空数组，至少保留一种，避免用户误操作把程序搞停。
+export function setScopeTypes(body) {
+  const want = normalizeScopeTypes(body?.types);
+  const c = structuredClone(readConfig());
+  // 引擎读取时会与 ALLOWED_INST_TYPES 取交集，这里写什么都不会扩权；但写入前仍做一次校验。
+  c.scope = { ...(c.scope || {}), allowedInstTypes: want };
+  // 收窄范围后，原本在范围内但现在被排除的标的会从 tradeTargets 里消失；
+  // 不自动删 scope.sectors（保留用户清单），由 preflight 的 excluded 提示用户清理。
+  saveConfig(c);
+  const after = readConfig();
+  return {
+    ok: true,
+    allowedInstTypes: allowedInstTypes(after),
+    current: scopeEntries(after),
+    excluded: inspectInstruments(after).excluded,
+  };
 }
 
 // 策略库 + 档位（界面「点选」数据源）。全部来自 engine/strategies.js，
@@ -2068,6 +2120,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/scope/toggle') {
         try { return send(res, 200, setScopeItem(body)); }
+        catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/scope/types') {
+        try { return send(res, 200, setScopeTypes(body)); }
         catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }
       if (p === '/api/watch/toggle') {

@@ -292,7 +292,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
         <option value="today">今日（北京 00:00 起）</option>
         <option value="24h">滚动 24h</option>
       </select>
-      · <span id="mktNoteHint">3 秒刷新</span> · 只读；SWAP/FUTURES 纳入自动买卖。
+      · <span id="mktNoteHint">3 秒刷新</span> · 只读；纳入交易范围的类型参与自动买卖。
     </div>
   </div>
 
@@ -364,7 +364,23 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   </div>
 
   <div class="card">
-    <h2>关注的交易货币 <span class="hint" id="focusScopeHint">勾选即关注 · 合约纳入自动买卖 · 现货/期权只读</span></h2>
+    <h2>交易范围 <span class="hint">永续 / 交割 / 现货可自动买卖，期权仅手动买方</span></h2>
+    <div class="row" style="gap:18px;flex-wrap:wrap;margin-bottom:8px">
+      <label class="ck"><input type="checkbox" id="f_scopeType_SWAP" onchange="toggleScopeType('SWAP',this.checked)"><span>永续 SWAP · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeType_FUTURES" onchange="toggleScopeType('FUTURES',this.checked)"><span>交割 FUTURES · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeType_SPOT" onchange="toggleScopeType('SPOT',this.checked)"><span>现货 SPOT · 自动买卖（只做多）</span></label>
+    </div>
+    <div class="note" id="scopeTypeNote"></div>
+    <div style="margin-top:10px;padding:10px 12px;border:1px dashed #2a2f38;border-radius:8px;font:12px/1.7 var(--mono);opacity:.88">
+      <b>期权 OPTION</b>：只读行情 + <b>看板手动买方</b>（不进自动买卖）。<br>
+      期权是反向合约（币本位），1 张权利金以标的币计价（如 0.187 ETH），权利金走势与标的趋势无关，
+      现有趋势策略不适用，因此不纳入自动循环；卖方风险无限、绝不开放。
+    </div>
+    <div class="msg" id="scopeTypeMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>关注的交易货币 <span class="hint" id="focusScopeHint">勾选即关注 · 纳入交易范围的类型会参与自动买卖</span></h2>
     <div class="sg compact" id="focusGrid"></div>
     <div class="add-row">
       <div class="add-id"><label>手动添加标的 instId（点输入框看当前环境实时候选）</label>
@@ -381,7 +397,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     </div>
     <div class="msg" id="focusMsg"></div>
     <div class="note" id="focusCandidateHint" style="margin-top:4px">候选按当前运行模式实时拉取（实盘/模拟盘标的不同）；交割期货格式为 BTC-USD-到期日，请从候选中选，勿手输已到期合约。</div>
-    <div class="note" style="margin-top:8px" id="focusNote">勾选即关注；SWAP/FUTURES 同时纳入自动买卖；现货/期权只读；都空 = 零下单。</div>
+    <div class="note" style="margin-top:8px" id="focusNote">勾选即关注；纳入交易范围的类型会参与自动买卖；现货只做多、期权只读可手动买入；都空 = 零下单。</div>
   </div>
 
   <div class="card">
@@ -842,7 +858,7 @@ const RISK_KEYS = ['positionPct','leverage','stopLossPct','takeProfitPct',
   'riskPerTradePct','maxDrawdownPct','maxOrdersPerMinute','circuitBreaker'];
 
 // ---------- 勾选格通用渲染 ----------
-// 「关注的交易货币」是一份统一清单：勾选即关注，合约同时纳入自动买卖，现货/期权只读。
+// 「关注的交易货币」是一份统一清单：勾选即关注；纳入交易范围的类型参与自动买卖；期权只读、可手动买方。
 // 一格一标的，点一下即落盘（不用点保存）。
 const TYPE_TAG = { SWAP:'永续', FUTURES:'交割', SPOT:'现货', OPTION:'期权' };
 const TYPE_NAME = TYPE_TAG;   // 图表副标题也用同一套中文名
@@ -866,6 +882,9 @@ function renderCkGrid(boxId, presets, sel, fnName){
       <span class="id">${esc(item.instId)}</span>
       ${priceHtml}
       <span class="tp">${esc(TYPE_TAG[item.instType]||item.instType)}</span>
+      ${String(item.instType).toUpperCase()==='OPTION' && on
+        ? `<button class="ghost" style="padding:1px 6px;font-size:11px" title="期权手动买方（不写程序台账）" onclick="event.stopPropagation();manualOrder('${esc(item.instId)}','OPTION','buy')">买入</button>`
+        : ''}
     </div>`;
   }).join('') || '<div class="note">没有候选标的，请手动添加。</div>';
 }
@@ -892,8 +911,61 @@ function priceMap(){
 let FOCUS_CAT = null;   // /api/symbols 返回
 let FOCUS_SEL = [];     // 当前已勾选 [{instId, instType, sector}]
 
+// 自动买卖允许的类型：来自配置 scope.allowedInstTypes（与 engine 的 allowedInstTypes 一致：
+// 与 ALLOWED_INST_TYPES 取交集，空则回落全部）。期权永远不在里面（只读+手动买方）。
+const ALLOWED_TYPES = ['SWAP','FUTURES','SPOT'];
+function autoTypes(){
+  const cfg = (CUR && CUR.scope && Array.isArray(CUR.scope.allowedInstTypes))
+    ? CUR.scope.allowedInstTypes : ALLOWED_TYPES;
+  const set = cfg.map(t=>String(t||'').toUpperCase()).filter(t=>ALLOWED_TYPES.includes(t));
+  return set.length ? set : [...ALLOWED_TYPES];
+}
+
 function scopeKey(x){ return String(x.instId||'').toUpperCase(); }
-function isTradeable(instType){ return ['SWAP','FUTURES'].includes(String(instType||'').toUpperCase()); }
+function isTradeable(instType){ return autoTypes().includes(String(instType||'').toUpperCase()); }
+
+// 交易范围：三种可自动买卖类型的勾选状态与说明。
+function paintScopeTypes(){
+  const cur = autoTypes();
+  const set = (id, on)=>{
+    const el = document.getElementById(id);
+    if(el && el.checked !== on) el.checked = on;
+  };
+  set('f_scopeType_SWAP', cur.includes('SWAP'));
+  set('f_scopeType_FUTURES', cur.includes('FUTURES'));
+  set('f_scopeType_SPOT', cur.includes('SPOT'));
+  const note = document.getElementById('scopeTypeNote');
+  if(note){
+    const names = { SWAP:'永续', FUTURES:'交割', SPOT:'现货(只做多)' };
+    note.innerHTML = cur.length
+      ? `当前自动买卖包含：<b>${cur.map(t=>names[t]||t).join(' / ')}</b>。取消全部勾选会被拒绝 —— 自动买卖必须有目标。`
+      : '未选任何类型：自动买卖零目标（零下单）。';
+  }
+}
+// 勾选/取消一种交易类型 → 写 scope.allowedInstTypes（保存配置 + 重建运行副本）。
+async function toggleScopeType(type, on){
+  const want = on===true || on==='true';
+  const cur = new Set(autoTypes());
+  const next = [...cur];
+  if(want){ if(!cur.has(type)) next.push(type); }
+  else { const i = next.indexOf(type); if(i>=0) next.splice(i,1); }
+  const msg = document.getElementById('scopeTypeMsg');
+  try{
+    const r = await post('/api/scope/types',{types:next});
+    if(Array.isArray(r.allowedInstTypes) && CUR){
+      CUR = { ...CUR, scope: { ...(CUR.scope||{}), allowedInstTypes: r.allowedInstTypes } };
+    }
+    paintScopeTypes();
+    FORM_DIRTY = false;
+    renderFocus();
+    msg.className='msg show ok';
+    msg.textContent = '交易范围已更新：' + (r.allowedInstTypes||[]).join(' / ');
+  }catch(e){
+    // 失败时把勾选状态恢复到真实配置
+    paintScopeTypes();
+    msg.className='msg show err'; msg.textContent='更新失败: '+e.message;
+  }
+}
 
 // 合并 watch 与 scope 两份数据为唯一清单（去重，watch 优先）
 function setFocusFromConfig(c){
@@ -942,10 +1014,11 @@ function renderFocus(){
   if(note){
     const trades = FOCUS_SEL.filter(s=>isTradeable(s.instType));
     note.innerHTML = FOCUS_SEL.length
-      ? `已关注 <b>${FOCUS_SEL.length}</b> 个标的，其中 <b>${trades.length}</b> 个合约纳入自动买卖：` +
+      ? `已关注 <b>${FOCUS_SEL.length}</b> 个标的，其中 <b>${trades.length}</b> 个纳入自动买卖：` +
         FOCUS_SEL.map(s=>`<code>${esc(s.instId)}</code>`).join(' ')
       : `当前<b>一个标的都没勾</b>：不轮询、不下单（零下单）。`;
   }
+  paintScopeTypes();
 }
 
 // 勾选 / 取消勾选：合约同步写 watch + scope，现货/期权只写 watch
@@ -964,7 +1037,8 @@ async function toggleFocus(instId, instType, on){
     await loadMarket();
     await loadChecklist();
     msg.className='msg show ok';
-    msg.textContent = want ? `已关注：${instId}`+(isTradeable(instType)?'（纳入自动买卖）':'（只读）')
+    const tag = isTradeable(instType) ? '（纳入自动买卖）' : (String(instType).toUpperCase()==='OPTION' ? '（只读 · 可手动买方）' : '（只读）');
+    msg.textContent = want ? `已关注：${instId}`+tag
                           : `已取消：${instId}`+(isTradeable(instType)?'（已移出自动买卖）':'');
   }catch(e){
     msg.className='msg show err'; msg.textContent='操作失败: '+e.message;
@@ -1018,7 +1092,7 @@ async function addFocusManual(){
     await loadMarket();
     await loadChecklist();
     msg.className='msg show ok';
-    msg.textContent = `已关注：${instId}`+(isTradeable(instType)?'（纳入自动买卖）':'（只读）');
+    msg.textContent = `已关注：${instId}`+(isTradeable(instType)?'（纳入自动买卖）':(String(instType).toUpperCase()==='OPTION'?'（只读 · 可手动买方）':'（只读）'));
   }catch(e){ msg.className='msg show err'; msg.textContent='添加失败: '+e.message; }
 }
 
@@ -1030,11 +1104,15 @@ async function removeSymbol(instId){
 }
 
 // 看板行情行的手动买卖：弹出数量输入 + 方向/金额确认，确认后真实下单。
-// 现货=买/卖币（现金账户），合约=开多/开空。手动单不写程序台账、程序不代管其风控。
+// 现货=买/卖币（现金账户），合约=开多/开空，期权=仅买入（买方，1 张权利金以标的币计）。
+// 手动单不写程序台账、程序不代管其风控。
 function manualOrder(instId, instType, side){
-  const isSpot = String(instType).toUpperCase()==='SPOT';
+  const type = String(instType).toUpperCase();
+  const isSpot = type==='SPOT';
+  const isOption = type==='OPTION';
   const isBuy = side==='buy';
-  const label = isSpot ? (isBuy?'买入币':'卖出币') : (isBuy?'开多':'开空');
+  if(isOption && !isBuy){ pageAlert('期权仅支持买方买入：卖方风险无限，不开放。', false); return; }
+  const label = isOption ? '买入期权' : (isSpot ? (isBuy?'买入币':'卖出币') : (isBuy?'开多':'开空'));
   // 从已加载行情里取最新价，用于预计金额展示
   let last = null;
   if(MKT){ const d=MKT[MKT_KIND]||{}; for(const row of [...(d.mainstream||[]),...(d.favorites||[])]){ if(String(row.instId).toUpperCase()===String(instId).toUpperCase()){ last=Number(row.last); break; } } }
@@ -1047,28 +1125,51 @@ function manualOrder(instId, instType, side){
   title.textContent = `${label} · ${instId}`;
   const hint = document.createElement('div');
   hint.style.cssText = 'font:12px/1.6 var(--mono);opacity:.75;margin-bottom:12px';
-  hint.textContent = isSpot
-    ? '现货现金账户：数量 = 币的数量（不能做空/不加杠杆）。真实下单，请谨慎。'
-    : '合约：数量 = 张数，按当前档位杠杆真实下单（开多/开空）。请谨慎。';
+  hint.textContent = isOption
+    ? '期权买方：数量 = 张数。权利金以标的币计价（如 0.187 ETH/张），买入即付权利金、最大亏损=权利金。真实下单，请谨慎。'
+    : (isSpot
+      ? (isBuy
+        ? '现货现金账户：数量 = 下单的 USDT 金额（统一账户现货买入按金额成交），不加杠杆、不能做空。真实下单，请谨慎。'
+        : '现货现金账户：数量 = 卖出的币数量（不能做空/不加杠杆）。真实下单，请谨慎。')
+      : '合约：数量 = 张数，按当前档位杠杆真实下单（开多/开空）。请谨慎。');
   const row = document.createElement('div');
   row.style.cssText = 'display:flex;gap:8px;align-items:center;margin-bottom:10px';
   const inp = document.createElement('input');
-  inp.type = 'number'; inp.min = '0'; inp.step = 'any'; inp.placeholder = isSpot?'币数量':'张数';
+  inp.type = 'number'; inp.min = '0'; inp.step = 'any'; inp.placeholder = (isSpot?(isBuy?'USDT 金额':'币数量'):'张数');
   inp.style.cssText = 'flex:1;padding:8px 10px;border-radius:6px;border:1px solid #2a2f38;background:#171a20;color:#e6e8eb;font:14px var(--mono)';
   const unit = document.createElement('span');
   unit.style.cssText = 'font:12px var(--mono);opacity:.7';
-  unit.textContent = isSpot ? '币' : '张';
+  unit.textContent = isSpot ? (isBuy?'USDT':'币') : '张';
   row.appendChild(inp); row.appendChild(unit);
+  // 期权只支持限价单，且行情接口可能拿不到最新价（合约临近到期/沙盒未提供）→ 允许手填价格。
+  let pxInp = null;
+  let pxRow = null;
+  if(isOption){
+    const prow = document.createElement('div');
+    prow.style.cssText = 'display:flex;gap:8px;align-items:center;margin-bottom:10px';
+    const plabel = document.createElement('span');
+    plabel.style.cssText = 'font:12px var(--mono);opacity:.7;white-space:nowrap';
+    plabel.textContent = '限价（标的币/张）';
+    pxInp = document.createElement('input');
+    pxInp.type='number'; pxInp.min='0'; pxInp.step='any';
+    pxInp.value = (Number.isFinite(last) && last>0) ? String(last) : '';
+    pxInp.placeholder = '如 0.187';
+    pxInp.style.cssText = 'flex:1;padding:8px 10px;border-radius:6px;border:1px solid #2a2f38;background:#171a20;color:#e6e8eb;font:14px var(--mono)';
+    prow.appendChild(plabel); prow.appendChild(pxInp);
+    pxRow = prow;
+  }
   const est = document.createElement('div');
   est.style.cssText = 'font:12px/1.6 var(--mono);opacity:.7;margin-bottom:16px;min-height:20px';
-  const updEst = ()=>{ const n=Number(inp.value); est.textContent = (Number.isFinite(n)&&n>0&&Number.isFinite(last)) ? `预计金额 ≈ ${(n*last).toLocaleString('en-US',{maximumFractionDigits:2})} USDT` : ''; };
+  const updEst = ()=>{ const n=Number(inp.value); est.textContent = (Number.isFinite(n)&&n>0&&Number.isFinite(last)) ? (isOption ? `预计权利金 ≈ ${(n*last).toFixed(6)} 标的币/张（以标的币计价）` : (isSpot&&isBuy ? `预计到手 ≈ ${(n/last).toFixed(6)} 币（按现价 ${last} 估算）` : `预计金额 ≈ ${(n*last).toLocaleString('en-US',{maximumFractionDigits:2})} USDT`)) : ''; };
   inp.oninput = updEst;
   const btns = document.createElement('div');
   btns.style.cssText = 'display:flex;gap:10px;justify-content:flex-end';
   const no = document.createElement('button'); no.className='ghost'; no.textContent='取消';
   const yes = document.createElement('button'); yes.className='danger'; yes.textContent=`确认${label}`;
   btns.appendChild(no); btns.appendChild(yes);
-  box.appendChild(title); box.appendChild(hint); box.appendChild(row); box.appendChild(est); box.appendChild(btns);
+  box.appendChild(title); box.appendChild(hint); box.appendChild(row);
+  if(pxRow) box.appendChild(pxRow);
+  box.appendChild(est); box.appendChild(btns);
   overlay.appendChild(box); document.body.appendChild(overlay);
   const close = ()=>{ if(overlay.parentNode) overlay.parentNode.removeChild(overlay); };
   no.onclick = close;
@@ -1078,10 +1179,12 @@ function manualOrder(instId, instType, side){
     if(!Number.isFinite(sz)||sz<=0){ pageAlert('请输入有效数量（>0）', false); return; }
     close();
     let r;
-    try{ r = await post('/api/order/manual', {instId, instType, side, sz, confirm:true}); }
+    // 期权只支持限价单：把行情最新价一起带上（后端取不到时自行拉 ticker）。
+    const extra = isOption ? { px: (pxInp && Number(pxInp.value) > 0 ? Number(pxInp.value) : undefined) } : {};
+    try{ r = await post('/api/order/manual', {instId, instType, side, sz, ...extra, confirm:true}); }
     catch(e){ pageAlert(`下单失败：${e.message}`, false); return; }
     pageAlert(r.ok
-      ? `${label} ${instId} 已下单\n数量 ${sz} ${isSpot?'币':'张'}\n委托号 ${r.ordId||'—'}\n\n提示：手动单不写入程序台账，程序不会代管其止盈止损与平仓。`
+      ? `${label} ${instId} 已下单\n数量 ${sz} ${(isSpot&&isBuy)?'USDT':(isSpot?'币':'张')}\n委托号 ${r.ordId||'—'}\n\n提示：手动单不写入程序台账，程序不会代管其止盈止损与平仓。`
       : `下单失败：\n${r.error}`, r.ok);
     if(r.ok){ loadPositions && loadPositions(); }
   };
@@ -1413,8 +1516,8 @@ function paintEngineToggles(){
 // 按用户要求去掉动态提示；此函数保留为空操作，避免动到调用点与勾选框渲染。
 function paintFocusScope(){
   const el = document.getElementById('focusScopeHint');
-  if(!el) return;
-  el.textContent = '勾选即关注 · 合约纳入自动买卖 · 现货/期权只读';
+  if(el) el.textContent = '勾选即关注 · 纳入交易范围的类型会参与自动买卖 · 期权只读可手动买方';
+  paintScopeTypes();
 }
 // 两份配置的对比摘要 + 两个盘各自的运行状态。
 function paintProfileInfo(){

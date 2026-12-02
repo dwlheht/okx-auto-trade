@@ -91,7 +91,7 @@ function printStatus(pf, opts = {}) {
 
   say(`已确认交易标的数（scope.sectors）: ${pf.instruments.length}`);
   say(`自定义盯盘货币数: ${pf.watchList.length}`);
-  say(`实际交易目标数（两者合并，仅 SWAP/FUTURES）: ${pf.tradeTargets.length}`);
+  say(`实际交易目标数（两者合并，按交易范围 SWAP/FUTURES/SPOT）: ${pf.tradeTargets.length}`);
 
   // 账户绑定（UID）
   {
@@ -122,7 +122,7 @@ function printStatus(pf, opts = {}) {
     for (const i of pf.excludedInstruments) console.log(`  - [${i.sector}] ${i.instId} (${i.instType}) ${i.reason}`);
   }
   if (pf.watchList.length) {
-    say('自定义盯盘货币（其中 SWAP/FUTURES 已并入上面的交易目标；SPOT/OPTION 只读）:');
+    say('自定义盯盘货币（其中类型在交易范围内的已并入上面的交易目标；OPTION 只读）:');
     for (const i of pf.watchList) say(`  - ${i.instId} (${i.instType}) [${i.sector}]`);
   }
 }

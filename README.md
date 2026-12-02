@@ -200,15 +200,27 @@ node engine/cli.js --config config.json trade        # 常驻自动买卖
 
 ## 交易范围与盯盘货币
 
-- **可交易类型：`SWAP`（永续）、`FUTURES`（交割）、`SPOT`（现货）**。`OPTION` 只读、永不进 `tradeTargets`、不产生委托。
-  - `config.js`：`ALLOWED_INST_TYPES = ['SWAP','FUTURES','SPOT']`；`inspectInstruments()` 把越界标的放进 `excludedInstruments`，`preflight()` 有越界项即 `canTrade=false`。
-  - `SPOT` 的特殊限制（写死）：**只做多、不调 leverage、`tdMode=cash`、不传 `posSide`/`reduceOnly`**；`sell` 信号一律跳过。现货持仓不在 `account positions` 里，由 `account balance` 的现金余额构造 pseudo positionRow 参与对账。
-  - `risk.js`：信号类型不在白名单 → 直接拒单（`scope_rejected`）。
+设置页「配置」页有独立的「交易范围」卡，**四种类型各自是什么、能不能自动买卖，一眼看清**：
+
+| 类型 | 代码 | 自动买卖 | 手动买卖 | 说明 |
+| --- | --- | --- | --- | --- |
+| 永续合约 | `SWAP` | ✅ 可勾选 | ✅ | 双向持仓，按档位杠杆 |
+| 交割期货 | `FUTURES` | ✅ 可勾选 | ✅ | 币本位反向合约（`BTC-USD-到期日`），按档位杠杆 |
+| 现货 | `SPOT` | ✅ 可勾选 | ✅ | **只做多**；不加杠杆（`tdMode=cash`）；不传 `posSide`/`reduceOnly` |
+| 期权 | `OPTION` | ❌ 永不进自动策略 | ✅ 仅买方 | 行情只读；手动买入限价单；卖方风险无限，**绝不开放** |
+
+- **「交易范围」卡**：三个勾选框（永续 / 交割 / 现货）控制哪些类型纳入自动买卖，勾完立刻落盘（`POST /api/scope/types`），下一轮扫描即生效。**至少保留一种**，否则自动买卖零目标；`OPTION` 不接受勾选。
+  - `config.js`：`ALLOWED_INST_TYPES = ['SWAP','FUTURES','SPOT']`（自动）；`MANUAL_INST_TYPES = [...ALLOWED,'OPTION']`（手动，仅期权买方）；`normalizeScopeTypes()` 统一校验，服务端不信任前端。
+  - `inspectInstruments()` 把越界标的放进 `excludedInstruments`，`preflight()` 有越界项即 `canTrade=false`；`riskCheck` 再按类型白名单拒一次（`scope_rejected`）。
+- **现货的两个硬限制（写死，不可配置）**：
+  1. **只做多**：`sell` 信号一律跳过（`strategy.js`「现货只做多」）。
+  2. **买入按 USDT 金额下单**：OKX 统一账户现货市价买入必须 `--tgtCcy quote_ccy`（传币数量即使金额远超最小额也会报 `51020`，2026-12-02 demo 实测），所以界面「买入币」的数量单位是 **USDT**；卖出仍按币数量（base_ccy 实测正常），平仓用**真实余额币数**（不用台账估算值，避免残留 dust）。
+- **期权的边界**：只做买方（`side=buy`），限价单（期权不支持市价单，实测 `50016`），`tdMode=isolated/cross`（不能 cash）、无 `posSide`、无杠杆、**不写入程序台账**、程序不代管其止盈止损与平仓。实际下单还受 OKX 侧门槛：需先在网页/App 的期权链点击激活该合约（实测 `51198`），插件会把该错误原样提示。
 - **关注清单是统一一份、勾选式**（「配置」页「关注的交易货币」卡）：一格一个标的，点一下勾上、再点一下取消，**勾完立刻落盘**（`POST /api/watch/toggle` + `POST /api/scope/toggle`）。
-  - 勾上的 `SWAP`/`FUTURES`/`SPOT` 一律纳入自动买卖（现货只做多）；`OPTION` 只读。
-  - 候选默认 5 币：`BTC/ETH/SOL/DOGE/OKB-USDT-SWAP`；需要别的用「手动添加」，类型下拉只有 `SWAP`/`FUTURES`/`SPOT`。
+  - 勾上的标的若类型在「交易范围」内 → 纳入自动买卖；`OPTION` 只进关注（只读行情），已勾选的期权行会显示「买入」按钮走手动买方。
+  - 候选默认 5 币：`BTC/ETH/SOL/DOGE/OKB-USDT-SWAP`；需要别的用「手动添加」，类型下拉 `SWAP`/`FUTURES`/`SPOT`/`OPTION`，候选列表从当前环境实时拉取（`/api/available-instruments`）。
   - **全部取消 ⇒ 交易目标为空 ⇒ 零订阅、零下单**，这条硬门禁不变。
-  - 服务端 `setScopeItem()` 两道校验：`isValidInstId` 正则 + `ALLOWED_INST_TYPES`；上限 50 个；POST 需 `x-okx-ui: 1`。
+  - 服务端 `setScopeItem()` 两道校验：`isValidInstId` 正则 + `isAllowedInstType`；上限 50 个；POST 需 `x-okx-ui: 1`。
   - 勾选即时写盘，所以「保存配置」**不会重写** `scope.sectors` / `watch.symbols`（`buildConfigFromForm()` 保留服务端当前值）。
 - **交易目标是两处并集**：`tradeTargetsOf()` = `scope.sectors ∪ watch.symbols`（类型属于 SWAP/FUTURES/SPOT 的，按 instId 去重）。
 - **刷新间隔**：`watch.refreshMs` 默认 **3000 ms**、下限 **2000 ms**（看板 / 悬浮窗 / ticker 缓存共用）；`watch.intervalMs` 控制盯盘轮询，默认 1000 ms、下限 1000 ms。

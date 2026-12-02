@@ -444,7 +444,17 @@ export function tradeOnce(config, { limiter } = {}) {
   // 平掉一条「程序自己的」反向仓位（reduceOnly，绝不可能反手开新仓）。
   // 成功就从台账摘掉它并释放对应额度；用户手工仓永远不在台账里，所以不可能被这里选中。
   const closeOwn = (entry, clOrdId) => {
-    const plan = closePlan(entry, entry.instType, config);
+    // 现货平仓必须用「真实余额币数」：台账 sz 是下单时的估算，市价按 USDT 金额成交后
+    // 实际到手币数会有微小差异（含手续费/滑点），用估算值会平不干净、残留 dust。
+    // 余额行来自本轮 spotPositionsOf（同一轮内不会被别的动作改动），找不到就退回台账值。
+    let closeEntry = entry;
+    if (String(entry.instType).toUpperCase() === 'SPOT' && spotRes && spotRes.ok) {
+      const liveSpot = (spotRes.rows || []).find(
+        (r) => String(r.instId).toUpperCase() === String(entry.instId).toUpperCase(),
+      );
+      if (liveSpot && Number(liveSpot.pos) > 0) closeEntry = { ...entry, sz: Number(liveSpot.pos) };
+    }
+    const plan = closePlan(closeEntry, closeEntry.instType, config);
     if (!plan.ok) {
       emit(config, 'close_rejected', { instId: entry.instId, reason: plan.reason });
       return;
@@ -673,7 +683,14 @@ export function tradeOnce(config, { limiter } = {}) {
 
     // 4) 真实组单 + 官方 CLI 下单（带止损止盈 + clOrdId 程序标记）
     const clOrdId = makeClOrdId(seq++);
-    const res = trade.place(config, s.instType, { ...s, clOrdId });
+    // 现货买入按 USDT 金额下单（实测：币数量在统一账户会报 51020）。
+    // 卖出仍走币数量，见 placeOrderArgs 注释。
+    const orderFields = { ...s, clOrdId };
+    if (isSpot && String(s.side).toLowerCase() === 'buy') {
+      const quoteSz = Number(s.notional) > 0 ? Number(Number(s.notional).toFixed(6)) : 0;
+      if (quoteSz > 0) { orderFields.tgtCcy = 'quote_ccy'; orderFields.szQuote = quoteSz; }
+    }
+    const res = trade.place(config, s.instType, orderFields);
     if (!res.ok) {
       summary.errors++;
       emit(config, 'order_error', { instId: s.instId, argv: res.argv, error: res.error });
@@ -699,7 +716,17 @@ export function tradeOnce(config, { limiter } = {}) {
     }
 
     // 5) 记账：这笔单占用的额度从此刻起只属于程序
-    const recSz = Math.abs(Number(s.sz) || 0);
+    // 现货买单是按 USDT 金额成交的，实际到手币数与下单前估算的 s.sz 有微小差异；
+    // 台账记「实际成交币数」，部分止盈/展示才准（平仓另用余额兜底，见 closeOwn）。
+    let spotFilledSz = 0;
+    if (isSpot && ord?.ordId) {
+      const det = trade.get(config, s.instType, s.instId, ord.ordId);
+      let dd = Array.isArray(det.data) ? det.data[0] : det.data;
+      if (Array.isArray(dd?.data)) dd = dd.data[0];
+      const fill = Number(dd?.accFillSz);
+      if (Number.isFinite(fill) && fill > 0) spotFilledSz = fill;
+    }
+    const recSz = spotFilledSz > 0 ? spotFilledSz : Math.abs(Number(s.sz) || 0);
     const recMargin = Math.abs(Number(s.margin) || 0);
     const recNotional = Math.abs(Number(s.notional) || 0);
     if (recSz > 0) {

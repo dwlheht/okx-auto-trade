@@ -53,8 +53,12 @@
 
 - 可交易类型只有三种：`SWAP`（永续）、`FUTURES`（交割）、`SPOT`（现货）。
   - `SPOT` 限制：**只做多、不加杠杆（不调 leverage）、`tdMode=cash`、不传 `posSide`/`reduceOnly`**；`sell` 信号一律跳过。
-  - `OPTION` 仍然**只读**，永不进 `tradeTargets`、不产生委托。
-  - `config.js` 的 `ALLOWED_INST_TYPES = ['SWAP','FUTURES','SPOT']`；往里加 `OPTION` 或其它类型必须被拒。
+    - 现货**买入必须按 USDT 金额下单**（`--sz <金额> --tgtCcy quote_ccy`）：统一账户用币数量即使金额远超最小额也报 `51020`（2026-12-02 demo 实测）。卖出按币数量，平仓用真实余额币数。
+  - `OPTION` **不进自动策略**：永不进 `tradeTargets`、不产生自动委托。
+    - **2026-12-02 用户明确授权**：期权开放**手动买方**（`trade.placeManual` 唯一入口）——只允许 `side=buy`、限价单（期权不支持市价，实测 `50016`）、`tdMode=isolated/cross`（不能 cash）、无 `posSide`、无杠杆、不写程序台账、程序不代管 TP/SL。卖方一律拒。
+    - 实际下单还受 OKX 侧「需先在网页/App 期权链点击激活」门槛（实测 `51198`），插件原样提示，不得伪造成功。
+  - `config.js` 的 `ALLOWED_INST_TYPES = ['SWAP','FUTURES','SPOT']`（自动），`MANUAL_INST_TYPES` = 上述三种 + `OPTION`（手动，仅买方）；往 `ALLOWED_INST_TYPES` 里加 `OPTION` 或其它类型必须被拒。
+  - 自动买卖还要在 `scope.allowedInstTypes` 里保留该类型才算数（设置页「交易范围」卡，`POST /api/scope/types`）；至少保留一种，否则零目标。
 - `tradeTargets` 为空 ⇒ 零订阅、零下单。
 - 风控任一项非数值 ⇒ `riskCheck` fail-closed 拒单。
 - 凭据只在 `~/.okx/config.toml`，`config.json` 永不存 `api_key`/`secret_key`/`passphrase`。

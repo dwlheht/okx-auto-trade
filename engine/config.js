@@ -12,6 +12,11 @@ export const PENDING = '[待补充';
 // 下单层（okx.js）、风控层（risk.js）、扫单层（trader.js）会各自再拦一次。
 // OPTION 始终排除（只读）。注意：放宽交易范围不改变资金上限硬约束（budgetUsd）。
 export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'FUTURES', 'SPOT']);
+// 手动买卖额外允许期权（用户 2026-12-02 明确授权）：期权只做买方、不设杠杆、绝不进自动策略循环。
+// 期权是反向合约（币本位），1 张权利金以标的币计价（如 0.187 ETH），权利金走势与标的趋势无关，
+// 现有趋势策略不适用，因此只开放「手动买方」测试，不纳入自动买卖。
+// 这条与 ALLOWED_INST_TYPES 严格分离：结构性的自动交易白名单仍是 SWAP/FUTURES/SPOT。
+export const MANUAL_INST_TYPES = Object.freeze([...ALLOWED_INST_TYPES, 'OPTION']);
 // 盯盘列表允许看所有类型参考价（含 OPTION 只读）。
 export const WATCHABLE_INST_TYPES = Object.freeze(['SPOT', 'SWAP', 'FUTURES', 'OPTION']);
 // instId 白名单：仅字母数字与 . _ -，不含空格/引号/shell 元字符（与 okx.js 的 SAFE_ARG 对齐）。
@@ -19,6 +24,11 @@ export const VALID_INST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
 
 export function isAllowedInstType(t) {
   return ALLOWED_INST_TYPES.includes(String(t || '').toUpperCase());
+}
+// 手动买卖可用类型（含期权买方）。注意：这**不是**自动交易白名单，
+// 自动策略/风控/扫单层用的仍是 isAllowedInstType（不含 OPTION）。
+export function isManualInstType(t) {
+  return MANUAL_INST_TYPES.includes(String(t || '').toUpperCase());
 }
 // 保证金模式：默认逐仓 isolated；配置显式写 cross 才用全仓。
 // 任何非法/缺失值一律回退 isolated（fail-safe，风险隔离优先）。
@@ -327,6 +337,20 @@ export function allowedInstTypes(config) {
   const out = ALLOWED_INST_TYPES.filter((t) =>
     set.some((x) => String(x).toUpperCase() === t));
   return out.length ? out : [...ALLOWED_INST_TYPES];
+}
+
+// 界面「交易范围」提交的类型清单 → 规范化 + 校验（纯函数，便于离线单测）。
+// 规则：每项必须在 ALLOWED_INST_TYPES 内（期权不进自动买卖，只能手动）；
+//       去重、大写；空数组拒绝（自动买卖零目标 = 零下单，属误操作）。
+export function normalizeScopeTypes(raw) {
+  if (!Array.isArray(raw)) throw new Error('types 必须是数组，如 ["SWAP","FUTURES"]');
+  const want = [...new Set(raw.map((t) => String(t || '').toUpperCase()).filter(Boolean))];
+  const bad = want.filter((t) => !ALLOWED_INST_TYPES.includes(t));
+  if (bad.length) {
+    throw new Error(`交易类型仅限 ${ALLOWED_INST_TYPES.join('/')}，拒绝 ${bad.join('/')}（期权不进自动买卖，只能手动）`);
+  }
+  if (want.length === 0) throw new Error('至少要保留一种交易类型，否则自动买卖零目标（零下单）');
+  return want;
 }
 
 // 涨跌% 基准：'today' = 北京时间今日 00:00 开盘（OKX 字段 sodUtc8，与 App 行情列表一致，默认）；

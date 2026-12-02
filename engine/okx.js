@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
-import { isAllowedInstType, ALLOWED_INST_TYPES } from './config.js';
+import { isAllowedInstType, isManualInstType, ALLOWED_INST_TYPES, MANUAL_INST_TYPES } from './config.js';
 
 // Windows 上 npm 全局包装器同时生成三个文件：okx（bash 脚本）、okx.cmd、okx.ps1。
 // 直接写 'okx' 交给 cmd.exe 时，有的环境会命中那个无扩展名的 bash 脚本，
@@ -229,6 +229,7 @@ export const account = {
 
 // 下单层白名单检查：即便上游被绕过，这里也绝不放行期权委托。
 // 现货 SPOT 已按用户 2026-11-29 要求纳入（仅做多，现金账户）。
+// 注意：这是**自动交易**白名单；手动买卖走 manualTradeModule（额外允许期权买方）。
 export function assertTradeableInstType(instType) {
   if (!isAllowedInstType(instType)) {
     throw new Error(`交易范围限制：仅允许 ${ALLOWED_INST_TYPES.join('/')}，拒绝类型 ${JSON.stringify(instType)}`);
@@ -248,6 +249,21 @@ function tradeModule(instType) {
   }
 }
 
+// 手动买卖专用路由：额外允许 OPTION（仅买方，用户 2026-12-02 授权）。
+// 与 tradeModule 严格分离——自动策略路径永远走不到这里，期权不会进自动循环。
+function manualTradeModule(instType) {
+  if (!isManualInstType(instType)) {
+    throw new Error(`手动买卖仅支持 ${MANUAL_INST_TYPES.join('/')}，拒绝类型 ${JSON.stringify(instType)}`);
+  }
+  switch (String(instType).toUpperCase()) {
+    case 'SWAP': return 'swap';
+    case 'FUTURES': return 'futures';
+    case 'SPOT': return 'spot';
+    case 'OPTION': return 'option';
+    default: throw new Error(`无法路由的手动交易类型: ${instType}`);
+  }
+}
+
 // 压一个「键 + 值」到 argv。值以 '-' 开头时必须用 `--key=-1` 形式：
 // 官方 CLI 用 commander 解析，`--tpOrdPx -1` 会把 -1 当成另一个选项而报
 // "Option '--tpOrdPx' argument is ambiguous"，整单被拒（历史 bug：3 个信号 0 成交）。
@@ -263,12 +279,21 @@ export function placeOrderArgs(instType, o) {
   const mod = tradeModule(instType);
   const a = [mod, 'place', '--instId', o.instId, '--side', o.side, '--ordType', o.ordType || 'market'];
   const isSpot = String(instType).toUpperCase() === 'SPOT';
-  if (o.sz != null) pushOpt(a, 'sz', o.sz);
+  // 现货：统一账户下**市价买入必须按 USDT 金额下单**（--tgtCcy quote_ccy）。
+  // 2026-12-02 demo 实测：用币数量（base_ccy）下单，即使金额远超最小额也报
+  // 51020「Your order should meet or exceed the minimum order amount」；
+  // 同样一张单改成 --sz <USDT金额> --tgtCcy quote_ccy 立即成交。
+  // 卖出仍用币数量（base_ccy 实测正常），因为卖出要精确减掉持仓。
+  const spotQuote = isSpot && o.tgtCcy === 'quote_ccy' && o.szQuote != null;
+  if (spotQuote) pushOpt(a, 'sz', o.szQuote);
+  else if (o.sz != null) pushOpt(a, 'sz', o.sz);
   if (o.px != null) pushOpt(a, 'px', o.px);
   // 现货 CLI 不支持 --posSide；现金账户固定 --tdMode cash（不传 cross/isolated，那是保证金交易）。
   if (!isSpot && o.posSide) a.push('--posSide', o.posSide);
-  if (isSpot) a.push('--tdMode', 'cash');
-  else if (o.tdMode) a.push('--tdMode', o.tdMode);
+  if (isSpot) {
+    a.push('--tdMode', 'cash');
+    if (spotQuote) a.push('--tgtCcy', 'quote_ccy');
+  } else if (o.tdMode) a.push('--tdMode', o.tdMode);
   // 程序自己的委托标记：交易所侧能认出「这单是自动程序下的」，
   // 对账时也用它区分程序仓位与用户手工仓位（用户手工单没有这个前缀）。
   if (o.clOrdId) pushOpt(a, 'clOrdId', o.clOrdId);
@@ -276,6 +301,42 @@ export function placeOrderArgs(instType, o) {
   // 这样即使张数算多了也只是减到 0，绝不会变成反向持仓。
   // 现货 CLI 不支持 --reduceOnly：平仓 sz 取台账币数量，cash 账户超卖会被交易所拒绝（不会开空）。
   if (o.reduceOnly && !isSpot) a.push('--reduceOnly');
+  if (o.tpTriggerPx != null) pushOpt(a, 'tpTriggerPx', o.tpTriggerPx);
+  if (o.tpOrdPx != null) pushOpt(a, 'tpOrdPx', o.tpOrdPx);
+  if (o.slTriggerPx != null) pushOpt(a, 'slTriggerPx', o.slTriggerPx);
+  if (o.slOrdPx != null) pushOpt(a, 'slOrdPx', o.slOrdPx);
+  return a;
+}
+
+// 手动买卖组单：与 placeOrderArgs 的区别是额外支持 OPTION。
+// 期权：无 --posSide、无 --lever、tdMode 必须是 isolated/cross（不能 cash），
+// 且**只允许买方**（side=buy）——卖方风险无限，绝不开放。
+// 现货：无 posSide、tdMode=cash、无 reduceOnly（同 placeOrderArgs）。
+export function manualPlaceArgs(instType, o) {
+  const mod = manualTradeModule(instType);
+  const t = String(instType).toUpperCase();
+  const isSpot = t === 'SPOT';
+  const isOption = t === 'OPTION';
+  if (isOption && String(o.side).toLowerCase() !== 'buy') {
+    throw new Error('期权手动买卖仅支持买方（buy）：卖方风险无限，不开放');
+  }
+  const a = [mod, 'place', '--instId', o.instId, '--side', o.side, '--ordType', o.ordType || 'market'];
+  // 现货买入必须按 USDT 金额（--tgtCcy quote_ccy）下单，理由见 placeOrderArgs。
+  const spotQuote = isSpot && o.tgtCcy === 'quote_ccy' && o.szQuote != null;
+  if (spotQuote) pushOpt(a, 'sz', o.szQuote);
+  else if (o.sz != null) pushOpt(a, 'sz', o.sz);
+  if (o.px != null) pushOpt(a, 'px', o.px);
+  if (!isSpot && !isOption) {
+    // 合约按方向推导持仓方向；调用方显式给了 posSide 就用它（自动路径总会传）。
+    const posSide = o.posSide || (String(o.side).toLowerCase() === 'buy' ? 'long' : 'short');
+    if (posSide) a.push('--posSide', posSide);
+  }
+  if (isSpot) {
+    a.push('--tdMode', 'cash');
+    if (spotQuote) a.push('--tgtCcy', 'quote_ccy');
+  } else if (o.tdMode) a.push('--tdMode', o.tdMode);
+  if (o.clOrdId) pushOpt(a, 'clOrdId', o.clOrdId);
+  // 期权手动单不设程序托管的止盈止损（用户手工单，程序不代管），也不传 reduceOnly。
   if (o.tpTriggerPx != null) pushOpt(a, 'tpTriggerPx', o.tpTriggerPx);
   if (o.tpOrdPx != null) pushOpt(a, 'tpOrdPx', o.tpOrdPx);
   if (o.slTriggerPx != null) pushOpt(a, 'slTriggerPx', o.slTriggerPx);
@@ -322,6 +383,9 @@ export function algoAmendArgs(instType, instId, algoId, { tpTriggerPx, slTrigger
 
 export const trade = {
   place: guardTrade((c, instType, order) => okx(c, placeOrderArgs(instType, order))),
+  // 手动买卖（用户主动点「买入/卖出」）：额外支持期权买方。
+  // 自动策略绝不会调用这个入口，保证期权不进自动循环。
+  placeManual: guardTrade((c, instType, order) => okx(c, manualPlaceArgs(instType, order))),
   cancel: guardTrade((c, instType, instId, ordId) =>
     okx(c, [tradeModule(instType), 'cancel', instId, '--ordId', ordId])),
   get: guardTrade((c, instType, instId, ordId) =>

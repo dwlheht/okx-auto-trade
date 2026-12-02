@@ -4,7 +4,7 @@ description: "Use when the user asks to build, configure, run, or debug OKX auto
 license: MIT
 metadata:
   author: local
-  version: "2.9.7"
+  version: "2.10.0"
   agent:
     requires:
       bins: ["okx"]
@@ -23,19 +23,19 @@ metadata:
 
 **版本号规则**（`docs/VERSIONING.md`，单一事实源是 `package.json` 的 `version`）：三段式 `<主>.<次>.<修>`，两个小数点分隔、纯数字、不带 `v` 前缀。**大版本更新改第一段**（不兼容变更，次/修归零）、**功能更新改中间段**（向后兼容的新能力，修归零）、**bug 修复改最后一段**。只递增不回退，不用日期当版本。改版本只改 `package.json`，界面页脚/`engine/version.js` 的 `VERSION`/skill 元数据都由它派生；`engine/_test_version.mjs` 会强制校验一致性。
 
-用户已确认两项边界（不是 `[待补充]`）：**交易范围仅限期货+合约**（OKX `SWAP` 永续 / `FUTURES` 交割，排除 SPOT/OPTION）；**盯盘货币可自定义增删**，且**盯盘里的 SWAP/FUTURES 也纳入交易**（SPOT/OPTION 只读）。
+用户已确认的边界（不是 `[待补充]`）：**交易范围四类型可配置**——永续 `SWAP` / 交割 `FUTURES` / 现货 `SPOT` 三类在设置页「交易范围」卡各自勾选是否纳入自动买卖（`scope.allowedInstTypes`，默认三类全开，可收窄）；**期权 `OPTION` 永不进自动策略**，只开放**手动买方**（2026-12-02 用户授权，仅限买入、限价单、不设杠杆、不写台账）。**盯盘货币可自定义增删**，交易目标 = `scope.sectors ∪ 盯盘里类型在交易范围内的`。
 
 ## 硬规则（先读）
 
-1. 任何 `[待补充:……]` 未确认 ⇒ 不对任何标的真实下单；**交易目标**（`scope.sectors ∪ 盯盘里类型为 SWAP/FUTURES 的`）为空 ⇒ 零订阅、零下单。
-2. **交易范围硬约束**：仅 `SWAP`/`FUTURES`；越界标的在 `config.js` 被排除、`preflight` 有越界即 `canTrade=false`、`risk.js`/`trader.js` 拒单、`okx.js` 不回落到 spot、`ui/server.js` 写入时 400 拒绝。不要试图在配置里扩权。
+1. 任何 `[待补充:……]` 未确认 ⇒ 不对任何标的真实下单；**交易目标**（`scope.sectors ∪ 盯盘里类型在交易范围内的`）为空 ⇒ 零订阅、零下单。
+2. **交易范围硬约束**：自动买卖仅限 `SWAP`/`FUTURES`/`SPOT` 三种（`ALLOWED_INST_TYPES`），且还要在 `scope.allowedInstTypes` 里保留才算数；越界标的在 `config.js` 被排除、`preflight` 有越界即 `canTrade=false`、`risk.js`/`trader.js` 拒单、`ui/server.js` 写入时 400 拒绝。`OPTION` 绝不进自动策略（`trade.place` 只认 `ALLOWED`）；只有 `trade.placeManual`（界面手动买入按钮）额外放行期权**买方**，卖方一律拒。不要试图在配置里扩权。
 3. 默认运行模式是**模拟盘**（`engine.dryRun=true`），`engine.enabled` 默认 `true`：插件启动即自动开盯盘循环（只读）；`mode` 未填 `demo`/`live` 时仍停在门禁外。自动买卖循环不会随启动自开，需在「实盘」页手动开始，或显式设 `engine.autoStartTrade=true` 且门禁全绿 + 已设 `engine.budgetUsd`。
 3.1 **程序可支配总金额**（`engine.budgetUsd`）是自动买卖的硬额度：按**保证金占用**累计计，超了就拒单；**没填 ⇒ 自动买卖一律不下单**（fail-closed，`budgetOf()` 返回 `ok:false`，`startLoop('trade')`/`autoStartLoops()` 都拦住）。它**只约束程序自己**：用户手工仓位既不计入额度、也不会被程序平掉或改动。程序委托统一带 `okxa…` 前缀 `clOrdId`，自有仓位记 `data/program_positions.json` 台账（`engine/budget.js`），每轮 `reconcile()` 对账后才算 `currentNotional`——绝不把用户手工仓算进 `maxTotalPosition` 判断。
 4. 风控边界（单笔/总仓位/止损/回撤/频率/熔断）任一为 `[待补充]` ⇒ `riskCheck` fail-closed 拒单。
 5. 官方 CLI 的鉴权/签名/限频由 `@okx_ai/okx-trade-cli` 负责，不手写 OKX V5 签名。
 6. CLI 子命令用**空格**（`okx market ticker`、`okx swap place`、`okx futures place`），不要改成连字符。
-7. **盯盘货币**在配置页「自定义盯盘货币」勾选格里增删（一格一个货币，点一下即落盘 `POST /api/watch/toggle`；**候选只保留 BTC/ETH 永续两个**，手动添加时类型可选 `SWAP/FUTURES/SPOT/OPTION`）。**盯盘里的 SWAP/FUTURES 会一并纳入自动买卖扫描**（`tradeTargetsOf()` = `scope.sectors ∪ 盯盘合约`）；SPOT/OPTION 只读、不产生委托。盯盘展示清单 = `watch.symbols ∪ 已确认交易标的`。「保存配置」不会重写 `watch.symbols`。看板「管理我的关注」卡片默认折叠；**配置页的交易范围卡反过来常显、不折叠**，勾选格是紧凑网格、手动添加行收窄，别把它拉成整行长条。
-8. **行情首页**（`GET /api/market` / 设置界面「盯盘看板」）有「合约 / 现货」切换 + 每页「主流 / 我的关注」+ 涨跌%（默认 **今日涨跌** `(last-sodUtc8)/sodUtc8`，`sodUtc8` = 北京时间今日 00:00 开盘，**与 OKX App 行情列表一致**；设置页可切 **24h** 口径 `(last-open24h)/open24h`，配置项 `watch.changeBasis`，非法值回落 `today`；纯函数在 `engine/config.js` 的 `changeBasisOf`/`changePct`，界面与悬浮窗共用）。合约页「主流」固定展示 **10 个不同主流币种**的 USDT 永续：BTC / ETH / SOL / XRP / BNB / DOGE / ADA / LINK / AVAX / TRX（共 10 行，**不含交割期货**）；这份清单由 `ui/server.js` 的 `MAINSTREAM_CONTRACT` 定义，**只用于行情展示，绝不写入 `scope.sectors`、不产生信号与委托**。**现货页只是只读看行情，绝不表示可以交易现货**；把 SPOT 写进 `scope.sectors` 依旧被 400 拒绝，交易范围仍锁定 SWAP/FUTURES。表格下方跟一张 **K 线坐标图**（`GET /api/chart?instId=&bar=`，`market candles` 120 根，周期只允许 `15m/1H/4H/1D`）：默认画当前页第一行，点任意一行切过去；图表也只读，不产生信号。要判断趋势就跟这张图对齐着看，别凭想象。
+7. **盯盘货币**在配置页「自定义盯盘货币」勾选格里增删（一格一个货币，点一下即落盘 `POST /api/watch/toggle`；**候选只保留 BTC/ETH 永续两个**，手动添加时类型可选 `SWAP/FUTURES/SPOT/OPTION`）。**盯盘里类型在交易范围内的会一并纳入自动买卖扫描**（`tradeTargetsOf()` = `scope.sectors ∪ 盯盘合约`）；`OPTION` 只进关注、不产生自动委托（可手动买方）。盯盘展示清单 = `watch.symbols ∪ 已确认交易标的`。「保存配置」不会重写 `watch.symbols`。看板「管理我的关注」卡片默认折叠；**配置页的交易范围卡反过来常显、不折叠**，勾选格是紧凑网格、手动添加行收窄，别把它拉成整行长条。
+8. **行情首页**（`GET /api/market` / 设置界面「盯盘看板」）有「合约 / 现货」切换 + 每页「主流 / 我的关注」+ 涨跌%（默认 **今日涨跌** `(last-sodUtc8)/sodUtc8`，`sodUtc8` = 北京时间今日 00:00 开盘，**与 OKX App 行情列表一致**；设置页可切 **24h** 口径 `(last-open24h)/open24h`，配置项 `watch.changeBasis`，非法值回落 `today`；纯函数在 `engine/config.js` 的 `changeBasisOf`/`changePct`，界面与悬浮窗共用）。合约页「主流」固定展示 **10 个不同主流币种**的 USDT 永续：BTC / ETH / SOL / XRP / BNB / DOGE / ADA / LINK / AVAX / TRX（共 10 行，**不含交割期货**）；这份清单由 `ui/server.js` 的 `MAINSTREAM_CONTRACT` 定义，**只用于行情展示，绝不写入 `scope.sectors`、不产生信号与委托**。**现货页展示行情**；现货能否交易由「交易范围」卡决定：勾选 SPOT 后现货才纳入自动买卖（只做多、买入按 USDT 金额），不勾选时把 SPOT 写进 `scope.sectors` 会被 400 拒绝。表格下方跟一张 **K 线坐标图**（`GET /api/chart?instId=&bar=`，`market candles` 120 根，周期只允许 `15m/1H/4H/1D`）：默认画当前页第一行，点任意一行切过去；图表也只读，不产生信号。要判断趋势就跟这张图对齐着看，别凭想象。
 9. **策略只能从策略库选**：`engine/strategies.js` 提供 11 策略 × 3 档位（2026-12-01 由 10 档精简，老档位 id 自动归并兼容；2026-12-02 新增 3 策略、多因子改跨类别投票、行情扩四态）。十一策略：`donchian-breakout`（唐奇安突破）/ `ema-trend-pullback`（EMA 趋势回调）/ `macd-momentum`（MACD 动量 + ADX）/ `bollinger-reversion`（布林带均值回归，`ADX >= adxMax` 不做逆势）/ `dual-ma-cross`（双均线金叉死叉 + ADX 门槛）/ `volume-breakout`（量能突破，量能是硬条件）/ `keltner-breakout`（肯特纳通道突破 + ADX）/ `multi-factor-trend`（跨类别五因子投票：趋势/动量/量能OBV/波动带宽/反转RSI 各一票，同向票 + 净胜票 + 跨类别数 ≥ crossFamilyMin 三者达标才开仓）/ `volatility-squeeze`（波动率压缩后突破，带宽≤squeezePct）/ `volume-energy`（量比+OBV 斜率共振，急变族）/ `rsi-extreme`（RSI 极端拐头反转，ADX≤adxMax 才允许）。三档位：`aggressive/balanced/steady`（激进→保守，严格单调收紧；老 id `extreme/growth/plus`→`aggressive`、`even`→`balanced`、`cautious/conservative/ultra`→`steady`）。行情分四态（trend/range/squeeze/volatile，ADX+ATR% 分位判定，`engine/regime.js`）。不要手改 `strategy.rules` 阈值，也不要在未选策略/档位时臆测默认值——未选时 `tradeOnce` 落 `no_strategy` 事件、零信号零下单。
 10. **风控由档位给出**：选定档位后八项风控（`positionPct/leverage/stopLossPct/takeProfitPct/riskPerTradePct/maxDrawdownPct/maxOrdersPerMinute/circuitBreaker`）自动填入，允许手动微调；`circuitBreaker` 必须为 `true` 才允许真实下单。`maxOrderSize/maxTotalPosition` 留空即由 `positionPct × leverage` 按真实 `totalEq` 派生。
 11. 点选策略/档位 ≠ 启用：仍需「实盘」页清单全绿 + 填好程序可支配总金额，启动交易循环还要二次确认。
@@ -81,7 +81,7 @@ node engine/cli.js --config config.json trade
 - `account.uid`: OKX 账户 UID（6-32 位纯数字）；`account.verifiedAt` 非空才算绑定成功，`mainUid/perm/label/permissions` 由官方 CLI 读回后自动回填。
 - `scope.sectors`: `{ "板块名": [ { instId, instType } ] }`，`instType` **只接受** `SWAP|FUTURES`；示例 `BTC-USDT-SWAP`（永续）、`BTC-USD-261127`（交割）。越界类型会被排除/拒写。**设置界面是勾选式**（候选只留 BTC/ETH 永续且默认勾着，其余手动勾或填 instId 添加，`POST /api/scope/toggle` 即时落盘）；与盯盘合约一起为空 ⇒ 零订阅零下单。
 - `watch.intervalMs`: 轮询间隔，**默认 1000 ms**，`watch.js`/`trader.js` 都把下限 clamp 在 1000 ms。配置页「基本」卡把它和 `mode`/账户 UID/`bar` 压在同一行，窄屏 <1000px 才换行。
-- `watch.symbols`: `[{ instId, instType, sector? }]`，用户自定义盯盘货币；`instType` 允许 `SPOT|SWAP|FUTURES|OPTION`。**其中的 SWAP/FUTURES 会进交易目标**（用户已确认），SPOT/OPTION 只读、不进交易目标。**设置界面也是勾选式**（候选只留 BTC/ETH 永续，`POST /api/watch/toggle` 即时落盘，上限 100）；「保存配置」不重写这一段。
+- `watch.symbols`: `[{ instId, instType, sector? }]`，用户自定义盯盘货币；`instType` 允许 `SPOT|SWAP|FUTURES|OPTION`。**其中的 SWAP/FUTURES/SPOT 只要在 `scope.allowedInstTypes` 内就进交易目标**（用户已确认），OPTION 只读、不进自动交易目标。**设置界面也是勾选式**（候选只留 BTC/ETH 永续，`POST /api/watch/toggle` 即时落盘，上限 100）；「保存配置」不重写这一段。
 - `strategy.strategyId` / `strategy.tier`: 策略与档位 id，只能取策略库里的值（`node engine/cli.js matrix` 可查）。`strategy.rules` 字段保留但不再参与判定（旧版手填阈值的遗留）。
 - `strategy.bar`: 判定周期，默认 `1H`。判定一律用**已收盘** K 线，缺 60 根以上自动 skip。
 - `risk`: 八项数值（由档位自动填入，可微调）；任一为 `[待补充]` 则 fail-closed 拒单。
@@ -113,7 +113,7 @@ node engine/cli.js --config config.json trade
 
 ## 自动买卖流程
 
-信号（`engine/strategy.js`，按所选策略在已收盘 K 线上算）→ 扫单层丢弃越界类型 → 风控前置（`engine/risk.js`，fail-closed）→ 门禁（`engine/config.js` preflight）→ 组单（`engine/okx.js` 只路由 swap/futures，不回落 spot）→ 官方 CLI 下单 → 按 ordId 查单/对账 → 事件落库。撤改单、滑点上限、失败重试次数属 `[待补充:策略规则]` / `[待补充:风控边界]`。
+信号（`engine/strategy.js`，按所选策略在已收盘 K 线上算）→ 扫单层丢弃越界类型 → 风控前置（`engine/risk.js`，fail-closed）→ 门禁（`engine/config.js` preflight）→ 组单（`engine/okx.js` 只路由 swap/futures/spot，不回落其它类型）→ 官方 CLI 下单 → 按 ordId 查单/对账 → 事件落库。撤改单、滑点上限、失败重试次数属 `[待补充:策略规则]` / `[待补充:风控边界]`。
 
 ## 官方资料
 
