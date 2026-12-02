@@ -1,4 +1,16 @@
 <!-- 本文件由 scripts/readme-variants.mjs 从 README.full.md 自动生成，请勿直接编辑；改文档请改 README.full.md 后重跑脚本。 -->
+<div align="center">
+
+# ⚠️ 作者声明
+
+### 我不是程序员，不会编程，全部用的免费大模型写的
+
+# 🔥 随缘更新，随缘更新，随缘更新！
+
+</div>
+
+---
+
 # OKX自动交易（DeepSeek Harness）
 
 ![市场卡片图标](assets/icon-180.png)

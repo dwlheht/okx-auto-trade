@@ -12,6 +12,9 @@ export const PENDING = '[待补充';
 // 下单层（okx.js）、风控层（risk.js）、扫单层（trader.js）会各自再拦一次。
 // OPTION 始终排除（只读）。注意：放宽交易范围不改变资金上限硬约束（budgetUsd）。
 export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'FUTURES', 'SPOT']);
+// 手动买卖额外允许期权（用户 2026-12-02 授权）：期权只做买方、不设杠杆、不进自动策略循环。
+// 期权是反向合约（币本位），权利金走势与标的趋势无关，趋势策略不适用，因此只开放手动下单测试。
+export const MANUAL_INST_TYPES = Object.freeze([...ALLOWED_INST_TYPES, 'OPTION']);
 // 盯盘列表允许看所有类型参考价（含 OPTION 只读）。
 export const WATCHABLE_INST_TYPES = Object.freeze(['SPOT', 'SWAP', 'FUTURES', 'OPTION']);
 // instId 白名单：仅字母数字与 . _ -，不含空格/引号/shell 元字符（与 okx.js 的 SAFE_ARG 对齐）。

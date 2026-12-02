@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   slimReadme, isSlimReadme,
   STRATEGY_SECTION, KEEP_BOUNDARY, BOUNDARY_HEADING,
-  FULL_FILE, SLIM_FILE, GENERATED_NOTE,
+  FULL_FILE, SLIM_FILE, GENERATED_NOTE, AUTHOR_NOTICE_MARKERS,
 } from '../scripts/readme-variants.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,6 +110,25 @@ t('完整版源文件存在时，裁剪结果与仓库 README.md 一致', () => 
   const actual = readFileSync(join(ROOT, SLIM_FILE), 'utf8');
   assert.equal(actual, expected,
     `${SLIM_FILE} 与 ${FULL_FILE} 不一致：改文档后请重跑 node scripts/readme-variants.mjs`);
+});
+
+// 用户 2026-12-02 要求：README 开头必须有作者声明，且「每次更新都要带上」。
+// 这里锁死在两个文件上，任何一次改文档漏掉声明都会让发版流程失败。
+t('README 开头必须带作者声明（每次更新都要带上）', () => {
+  for (const f of [SLIM_FILE, FULL_FILE]) {
+    const p = join(ROOT, f);
+    if (!existsSync(p)) continue; // 完整版在 GitHub 克隆里不存在，跳过
+    const text = readFileSync(p, 'utf8');
+    for (const marker of AUTHOR_NOTICE_MARKERS) {
+      assert.ok(text.includes(marker),
+        `${f} 缺少作者声明片段「${marker}」；` +
+        '这是用户要求每次更新都带上的声明，不要删');
+    }
+    // 声明必须在文件靠前的位置（前 20 行内），不能被挤到文末
+    const head = text.split('\n').slice(0, 20).join('\n');
+    assert.ok(head.includes(AUTHOR_NOTICE_MARKERS[0]),
+      `${f} 的作者声明不在开头（应在前 20 行内）`);
+  }
 });
 
 console.log(`\n[test:readme] ${pass} passed, ${fail} failed`);

@@ -75,6 +75,17 @@ export function isSlimReadme(text) {
 /** 缺省版顶部加一行 HTML 注释，提醒这是生成物（GitHub 渲染时不可见）。 */
 export const GENERATED_NOTE = '<!-- 本文件由 scripts/readme-variants.mjs 从 README.full.md 自动生成，请勿直接编辑；改文档请改 README.full.md 后重跑脚本。 -->';
 
+/**
+ * 用户 2026-12-02 要求：README 开头必须有作者声明，**每次更新都要带上**。
+ * 声明写在 README.full.md 顶部（缺省版由本脚本生成时自动继承），
+ * `engine/_test_readme.mjs` 会逐条断言这些片段存在且位于前 20 行内，
+ * 漏掉就让测试失败、发版流程走不下去。
+ */
+export const AUTHOR_NOTICE_MARKERS = [
+  '我不是程序员，不会编程，全部用的免费大模型写的',
+  '随缘更新，随缘更新，随缘更新',
+];
+
 function main() {
   const argv = process.argv.slice(2);
   const outDirIdx = argv.indexOf('--out-dir');
