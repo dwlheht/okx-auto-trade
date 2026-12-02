@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.11",
+          "publishTimestamp": 1796237550,
+          "changelog": "平仓显示即时收敛：手动平仓后「我的仓位」与悬浮窗不再等约15秒才消失——后端只在真实成交确认全平时记录内存补丁(TTL 30s)、过滤滞后成交缓存造成的幽灵敞口补显示；前端平仓成功后立即乐观隐藏该行。部分成交不处理，安全边界不动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "7e92a180ab0ee4dbe6a8cf00aba966add74ef6cf"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.10",
           "publishTimestamp": 1796234687,
           "changelog": "资金计算修复：单笔金额的风险基数改用额度闸 budgetUsd（不再用账户全部 USDT），三档单笔风险统一 6%，单笔占用大幅下降、不再一笔用光大半额度。",
