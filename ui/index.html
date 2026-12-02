@@ -322,12 +322,12 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
 
   <div class="card">
     <h2>我的仓位 <span class="hint">实时持仓 · 每秒刷新</span></h2>
-    <table><thead><tr><th>盘别</th><th>标的</th><th style="text-align:right">方向</th>
+    <table><thead><tr><th>标的</th><th style="text-align:right">方向</th>
       <th style="text-align:right">倍数</th><th style="text-align:right">保证金</th>
       <th style="text-align:right">开仓价</th>
       <th style="text-align:right">最新价</th><th style="text-align:right">浮盈</th>
       <th style="text-align:center">操作</th></tr></thead>
-      <tbody id="positionRows"><tr><td colspan="9">—</td></tr></tbody></table>
+      <tbody id="positionRows"><tr><td colspan="8">—</td></tr></tbody></table>
   </div>
 </section>
 
@@ -1360,7 +1360,7 @@ async function loadPositions(){
     try{ r = await api('/api/my-positions'); }
     catch(e){
       // 后端接口尚未生效（面板未重启）时的降级提示，避免直接报错白屏。
-      box.innerHTML = '<tr><td colspan="9" class="note">程序仓位读取失败：面板需重启后生效（会短暂中断交易循环）。</td></tr>';
+      box.innerHTML = '<tr><td colspan="8" class="note">程序仓位读取失败：面板需重启后生效（会短暂中断交易循环）。</td></tr>';
       return;
     }
     // 过滤浮点残差仓位（平仓后 ~1e-15 的残留张数，既不可平也会显示成 7.105427357601002e-15）
@@ -1372,7 +1372,7 @@ async function loadPositions(){
     const after = PROG_POS.map(p=>p.instId).join(',');
     const poolChanged = before !== after;
     if(!list.length){
-      box.innerHTML = '<tr><td colspan="9" class="note">（空 · 当前无持仓）</td></tr>';
+      box.innerHTML = '<tr><td colspan="8" class="note">（空 · 当前无持仓）</td></tr>';
       if(poolChanged) await syncChart();
       return;
     }
@@ -1412,13 +1412,13 @@ async function loadPositions(){
         ? ` <span class="mini" style="color:#8a90a0" title="${p.openedAt?('开仓 '+esc(p.openedAt.slice(11,19))):'独立开仓批次'} · SL ${p.slTriggerPx??'—'} / TP ${p.tpTriggerPx??'—'}">#${p.partIndex}/${p.partCount}</span>`
         : '';
       const modeKey = (p.mode === 'demo') ? 'demo' : 'live';
-      const modeHtml = modeKey === 'demo'
-        ? '<span class="chg" style="color:#4a9eff;font-size:12px">模拟盘</span>'
-        : '<span class="chg" style="color:#f6465d;font-size:12px">实盘</span>';
+      // 盘别不再单列：改用币种颜色区分（实盘红 #f6465d / 模拟盘蓝 #4a9eff），
+      // title 里仍写明盘别，鼠标悬停可读，颜色即盘别一眼可辨。
+      const modeColor = modeKey === 'demo' ? '#4a9eff' : '#f6465d';
+      const modeTxt = modeKey === 'demo' ? '模拟盘' : '实盘';
       return `<tr class="mktrow${CHART.instId===p.instId?' on':''}" data-inst="${esc(p.instId)}"
         onclick="pickChart('${esc(p.instId)}','SWAP')">
-        <td>${modeHtml}</td>
-        <td class="mono" style="white-space:nowrap" title="${esc(p.instId)}">${instShortHtml(p.instId)}${p.recovered?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
+        <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${p.recovered?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
         <td style="text-align:right;white-space:nowrap"><span class="chg ${sideCls}">${side}</span></td>
         <td style="text-align:right;white-space:nowrap">${levHtml}</td>
         <td style="text-align:right;white-space:nowrap">${marginHtml}</td>
@@ -1433,7 +1433,7 @@ async function loadPositions(){
     // 仓位币种集合变了 → 重选折线图标的（只换标的，不额外拉行情）
     if(poolChanged) await syncChart();
   }catch(e){
-    box.innerHTML = `<tr><td colspan="9" class="note">持仓读取失败: ${esc(e.message)}（下一轮重试）</td></tr>`;
+    box.innerHTML = `<tr><td colspan="8" class="note">持仓读取失败: ${esc(e.message)}（下一轮重试）</td></tr>`;
   }
 }
 

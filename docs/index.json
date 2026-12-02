@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.9",
+          "publishTimestamp": 1796230665,
+          "changelog": "界面显示优化：我的仓位删盘别列、改用币种颜色区分实盘红/模拟盘蓝；悬浮窗两盘总盈亏字体左对齐；显示行情后加北京时间。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "HEAD"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.8",
           "publishTimestamp": 1796229692,
           "changelog": "时间与盯盘表格优化：日志与盯盘时间统一用北京时间（+08:00 偏移、可解析、排序不变）；时间戳去掉「更新」字样；去掉永续「只读」文案；盯盘表格改紧凑布局靠左、右侧预留空白列。",

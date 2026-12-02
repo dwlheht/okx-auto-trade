@@ -123,6 +123,23 @@ window.__ModuleLoader__.load({
       return [...list].sort((a, b) => rank(a.instId) - rank(b.instId));
     }
 
+    // 控制栏「显示行情」后附北京时间（UTC+8）：独立组件自己每秒刷新，
+    // 不把 clock state 挂到 FloatWidget 上，避免时钟更新触发整块浮层重渲染。
+    function BeijingClock() {
+      const [text, setText] = React.useState('');
+      React.useEffect(() => {
+        const fmt = () => {
+          const d = new Date(Date.now() + 8 * 3600 * 1000);
+          const p = (n) => String(n).padStart(2, '0');
+          return p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds());
+        };
+        setText(fmt());
+        const id = setInterval(() => setText(fmt()), 1000);
+        return () => clearInterval(id);
+      }, []);
+      return h('span', { style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: .7, marginLeft: 6 } }, text);
+    }
+
     function FloatWidget() {
       const [on, setOn] = React.useState(false);       // 开关是否打开
       const [rows, setRows] = React.useState([]);       // 统一行（关注 ∪ 持仓，每行含行情 + 持仓字段，已按自定义顺序）
@@ -450,9 +467,9 @@ window.__ModuleLoader__.load({
                 style: { padding: '1px 6px', background: bg, borderRadius: 3, color: accent, fontSize: 10, fontWeight: 700, whiteSpace: 'nowrap' },
               }, label),
               h('span', { style: { fontSize: 11, opacity: .8 } }, `· ${list.length}`)),
-            h('span', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+            h('span', { style: { display: 'flex', gap: 8, alignItems: 'center', width: 132, flexShrink: 0, justifyContent: 'flex-start' } },
               h('span', {
-                style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: u.has ? 1 : .55 },
+                style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: u.has ? 1 : .55, textAlign: 'left' },
                 title: zh ? '本盘全部持仓未实现总盈亏' : 'Total unrealized PnL of this board',
               },
                 (zh ? '总盈亏 ' : 'UPL '),
@@ -527,8 +544,9 @@ window.__ModuleLoader__.load({
         style: { ...boardStyle, padding: '6px 8px', marginBottom: 8,
           display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between' },
       },
-        h('span', { style: { fontSize: 11, opacity: .75, whiteSpace: 'nowrap' } },
-          zh ? '显示行情' : 'Show boards'),
+        h('span', { style: { fontSize: 11, opacity: .75, whiteSpace: 'nowrap', display: 'flex', alignItems: 'center' } },
+          zh ? '显示行情' : 'Show boards',
+          h(BeijingClock)),
         h('span', { style: { display: 'flex', gap: 6 } }, ['live', 'demo'].map(ctrlBtn)),
       );
       // 按显示偏好渲染板块（纯 UI），与后台交易是否运行无关。
