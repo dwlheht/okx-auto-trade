@@ -290,11 +290,6 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       <th style="text-align:right" id="chgHead1">今日涨跌</th><th style="text-align:right">24h 高 / 低</th></tr></thead>
       <tbody id="mainRows"><tr><td colspan="5"><span class="spin"></span> 读取中</td></tr></tbody></table>
 
-    <div class="sub-h" style="margin-top:12px">我的关注 · 本类型 <span class="badge" id="favCount"></span></div>
-    <table><thead><tr><th>标的</th><th>类型</th><th style="text-align:right">最新价</th>
-      <th style="text-align:right" id="chgHead2">今日涨跌</th><th style="text-align:right">24h 高 / 低</th></tr></thead>
-      <tbody id="favRows"><tr><td colspan="5" class="note">（读取中）</td></tr></tbody></table>
-
     <div class="mkt-note">
       涨跌% 基准：
       <select id="chgBasis" onchange="saveChangeBasis(this.value)" style="padding:3px 8px;border-radius:6px">
@@ -322,11 +317,12 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
 
   <div class="card">
     <h2>我的仓位 <span class="hint">实时持仓 · 每秒刷新</span></h2>
-    <table><thead><tr><th>盘别</th><th>标的</th><th style="text-align:right">方向 / 倍数</th>
+    <table><thead><tr><th>盘别</th><th>标的</th><th style="text-align:right">方向</th>
+      <th style="text-align:right">倍数</th><th style="text-align:right">保证金</th>
       <th style="text-align:right">开仓价</th>
       <th style="text-align:right">最新价</th><th style="text-align:right">浮盈</th>
       <th style="text-align:center">操作</th></tr></thead>
-      <tbody id="positionRows"><tr><td colspan="7">—</td></tr></tbody></table>
+      <tbody id="positionRows"><tr><td colspan="9">—</td></tr></tbody></table>
   </div>
 </section>
 
@@ -1346,7 +1342,7 @@ async function loadPositions(){
     try{ r = await api('/api/my-positions'); }
     catch(e){
       // 后端接口尚未生效（面板未重启）时的降级提示，避免直接报错白屏。
-      box.innerHTML = '<tr><td colspan="7" class="note">程序仓位读取失败：面板需重启后生效（会短暂中断交易循环）。</td></tr>';
+      box.innerHTML = '<tr><td colspan="9" class="note">程序仓位读取失败：面板需重启后生效（会短暂中断交易循环）。</td></tr>';
       return;
     }
     // 过滤浮点残差仓位（平仓后 ~1e-15 的残留张数，既不可平也会显示成 7.105427357601002e-15）
@@ -1358,7 +1354,7 @@ async function loadPositions(){
     const after = PROG_POS.map(p=>p.instId).join(',');
     const poolChanged = before !== after;
     if(!list.length){
-      box.innerHTML = '<tr><td colspan="7" class="note">（空 · 当前无持仓）</td></tr>';
+      box.innerHTML = '<tr><td colspan="9" class="note">（空 · 当前无持仓）</td></tr>';
       if(poolChanged) await syncChart();
       return;
     }
@@ -1376,12 +1372,18 @@ async function loadPositions(){
       const uplHtml = Number.isFinite(upl)
         ? `<span class="chg ${upl>0?'up':(upl<0?'down':'flat')}">${upl>0?'+':''}${upl.toFixed(2)}</span>`
         : '<span class="mini">—</span>';
-      // 倍数：台账 notional/margin = 实际下单杠杆（如 20x）；比账户默认 lever 更准确。
+      // 倍数：优先用交易所实仓 lever（后端已补），退回 notional/margin 自算。
+      // 历史 recovered 台账 margin/notional 都是 0，只靠台账算不出倍数。
       const notional = Number(p.notional), margin = Number(p.margin);
-      const lev = (Number.isFinite(notional) && Number.isFinite(margin) && margin>0)
-        ? notional/margin : null;
+      const leverage = Number(p.lever);
+      const lev = (Number.isFinite(leverage) && leverage>0)
+        ? leverage
+        : ((Number.isFinite(notional) && Number.isFinite(margin) && margin>0) ? notional/margin : null);
       const levHtml = (lev!=null && Number.isFinite(lev))
         ? `<span class="num">${lev.toFixed(lev<10?1:0)}x</span>` : '<span class="mini">—</span>';
+      // 保证金：交易所实仓 margin（USDT）；0/缺失显示 —。
+      const marginHtml = (Number.isFinite(margin) && margin>0)
+        ? `<span class="num mono">${margin.toFixed(margin<10?3:2)}</span>` : '<span class="mini">—</span>';
       const avg = Number(p.avgPx);
       const avgHtml = Number.isFinite(avg) && avg>0
         ? `<span class="num mono">${avg.toFixed(avg<10?4:2)}</span>` : '<span class="mini">—</span>';
@@ -1399,7 +1401,9 @@ async function loadPositions(){
         onclick="pickChart('${esc(p.instId)}','SWAP')">
         <td>${modeHtml}</td>
         <td class="mono" style="white-space:nowrap" title="${esc(p.instId)}">${instShortHtml(p.instId)}${p.recovered?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
-        <td style="text-align:right;white-space:nowrap"><span class="chg ${sideCls}">${side}</span> <span class="mini" style="opacity:.75">${(lev!=null&&Number.isFinite(lev))?lev.toFixed(lev<10?1:0)+'x':'—'}</span></td>
+        <td style="text-align:right;white-space:nowrap"><span class="chg ${sideCls}">${side}</span></td>
+        <td style="text-align:right;white-space:nowrap">${levHtml}</td>
+        <td style="text-align:right;white-space:nowrap">${marginHtml}</td>
         <td style="text-align:right;white-space:nowrap">${avgHtml}</td>
         <td style="text-align:right;white-space:nowrap">${pxHtml}</td>
         <td style="text-align:right;white-space:nowrap">${uplHtml}</td>
@@ -1411,7 +1415,7 @@ async function loadPositions(){
     // 仓位币种集合变了 → 重选折线图标的（只换标的，不额外拉行情）
     if(poolChanged) await syncChart();
   }catch(e){
-    box.innerHTML = `<tr><td colspan="7" class="note">持仓读取失败: ${esc(e.message)}（下一轮重试）</td></tr>`;
+    box.innerHTML = `<tr><td colspan="9" class="note">持仓读取失败: ${esc(e.message)}（下一轮重试）</td></tr>`;
   }
 }
 
@@ -1932,15 +1936,10 @@ function renderMarket(){
   document.getElementById('mainCount').textContent = d.mainstream.length+' 个';
   const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无主流清单）';
   document.getElementById('mainRows').innerHTML = mktTableHtml(d.mainstream,false,mainEmpty,5);
-  const favEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无关注标的 · 在下方「关注的交易货币」里勾选）';
-  const favEl = document.getElementById('favRows');
-  if(favEl) favEl.innerHTML = mktTableHtml(d.favorites,false,favEmpty,5);
-  const favCountEl = document.getElementById('favCount');
-  if(favCountEl) favCountEl.textContent = (d.favorites||[]).length+' 个';
   // 涨跌基准：表头与下拉都跟着后端返回的 changeBasis 走，避免标题与数值口径不一致
   const basis = (d.mainstream[0]||{}).changeBasis || (d.favorites[0]||{}).changeBasis || 'today';
   const basisLabel = basis==='24h' ? '24h 涨跌' : '今日涨跌';
-  ['chgHead1','chgHead2','chgHead3'].forEach(id=>{ const el=document.getElementById(id); if(el) el.textContent=basisLabel; });
+  { const el=document.getElementById('chgHead1'); if(el) el.textContent=basisLabel; }
   const sel = document.getElementById('chgBasis');
   if(sel && sel.value!==basis) sel.value = basis;
   highlightRows();   // 表格重建后恢复「当前图表标的」的高亮

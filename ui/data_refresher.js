@@ -101,6 +101,8 @@ function refresh() {
           avgPx: extractNumber(p.avgPx),
           notionalUsd: extractNumber(p.notionalUsd ?? p.notionalVal),
           margin: extractNumber(p.margin),
+          // 交易所权威杠杆：倍数优先用它（台账旧条目 margin/notional 都是 0，算不出）。
+          lever: extractNumber(p.lever),
         }));
     }
   } catch { /* 保留上一轮 */ }

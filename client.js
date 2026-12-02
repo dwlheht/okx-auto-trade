@@ -260,7 +260,7 @@ window.__ModuleLoader__.load({
       const onPointerMove = (e) => {
         const d = drag.current;
         if (!d) return;
-        const x = Math.max(0, Math.min(window.innerWidth - 394, e.clientX - d.dx));
+        const x = Math.max(0, Math.min(window.innerWidth - 470, e.clientX - d.dx));
         const y = Math.max(0, Math.min(window.innerHeight - 40, e.clientY - d.dy));
         setPos({ x, y });
       };
@@ -277,7 +277,7 @@ window.__ModuleLoader__.load({
         top: pos.y,
         ...(pos.x === null ? { right: 16 } : { left: pos.x, right: 'auto' }),
         zIndex: 60,
-        width: 394,
+        width: 470,
         color: '#e8eaf0',
         font: `12px/1.5 ${FONT_FAMILY}`,
         userSelect: 'none',
@@ -393,6 +393,10 @@ window.__ModuleLoader__.load({
         // 同币种多空并存时展开成两行，每行只带自己那一条，所以这里不会再出现「双向」。
         const posColor = !holding ? '#e8eaf0' : isLong ? '#f0a020' : '#4a9eff';
         const avgText = pp.length >= 1 ? pp[0].avgPx : null;
+        // 保证金：交易所实仓 margin（USDT），多空并存时累加；台账旧条目没有则显示 —。
+        const margin = pp.reduce((a, p) => a + (Number(p.margin) || 0), 0);
+        const hasMargin = pp.some((p) => Number(p.margin) > 0);
+        const marginText = hasMargin ? margin.toFixed(margin < 10 ? 3 : 2) : '—';
         const upl = pp.reduce((a, p) => a + (Number(p.upl) || 0), 0);
         const uplColor = !holding ? '#5a6270' : (upl >= 0 ? '#f6465d' : '#2ebd85');
         const isOpt = /-[CP]$/.test(String(r.instId || ''));
@@ -410,19 +414,20 @@ window.__ModuleLoader__.load({
           title: tooltip,
           style: {
             display: 'grid',
-            gridTemplateColumns: '116px 64px 64px 52px 52px',
-            gap: 6,
-            padding: '3px 10px', alignItems: 'center', cursor: 'grab',
+            gridTemplateColumns: '120px 58px 58px 50px 58px 52px',
+            gap: 8,
+            padding: '4px 10px', alignItems: 'center', cursor: 'grab',
             fontFamily: FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
           },
         },
           h('span', {
             style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400 },
           }, dispName(r.instId)),
-          h('span', { style: { textAlign: 'right', opacity: .7, minWidth: 48 } }, pxFmt(avgText)),
-          h('span', { style: { textAlign: 'right', minWidth: 48 } }, fmt(r.last)),
-          h('span', { style: { textAlign: 'right', color, minWidth: 52 } }, pct(r.changePct)),
-          h('span', { style: { textAlign: 'right', color: uplColor, minWidth: 52 } }, holding ? (upl >= 0 ? '+' : '') + upl.toFixed(2) : '—')
+          h('span', { style: { textAlign: 'right', opacity: .7 } }, pxFmt(avgText)),
+          h('span', { style: { textAlign: 'right' } }, fmt(r.last)),
+          h('span', { style: { textAlign: 'right', color } }, pct(r.changePct)),
+          h('span', { style: { textAlign: 'right', color: hasMargin ? '#c8ced8' : '#5a6270' } }, marginText),
+          h('span', { style: { textAlign: 'right', color: uplColor } }, holding ? (upl >= 0 ? '+' : '') + upl.toFixed(2) : '—')
         );
       };
 
@@ -468,8 +473,20 @@ window.__ModuleLoader__.load({
                 : null),
           ),
           isFirst
-            ? h('div', { style: { padding: '3px 10px 0', opacity: .55, fontSize: 10 } },
-                zh ? '拖动行可排序 · 橙=持多 蓝=持空' : 'drag rows · orange=long blue=short')
+            ? h('div', {
+                title: zh ? '拖动行可排序 · 橙=持多 蓝=持空' : 'drag rows · orange=long blue=short',
+                style: {
+                  display: 'grid', gridTemplateColumns: '120px 58px 58px 50px 58px 52px',
+                  gap: 8, padding: '4px 10px', opacity: .5, fontSize: 10,
+                },
+              },
+                h('span', {}, zh ? '标的' : 'Symbol'),
+                h('span', { style: { textAlign: 'right' } }, zh ? '开仓' : 'Avg'),
+                h('span', { style: { textAlign: 'right' } }, zh ? '最新' : 'Last'),
+                h('span', { style: { textAlign: 'right' } }, zh ? '涨跌' : 'Chg'),
+                h('span', { style: { textAlign: 'right' } }, zh ? '保证金' : 'Margin'),
+                h('span', { style: { textAlign: 'right' } }, zh ? '浮盈' : 'UPL')
+              )
             : null,
           h('div', { style: { padding: '4px 0 6px' } },
             list.length === 0

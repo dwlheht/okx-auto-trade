@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.12.4",
+          "publishTimestamp": 1796215988,
+          "changelog": "盯盘看板删除重复关注表（关注统一到配置页）；我的仓位表拆出倍数/保证金独立列并改用交易所实仓真实值；悬浮窗新增保证金列（6 列）并优化窗口宽度与间距。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "HEAD"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.12.3",
           "publishTimestamp": 1796213377,
           "changelog": "交易范围卡四勾选框改为永续/现货/交割/期权顺序并排成2×2两行；统一实盘与模拟盘交易范围为 SWAP/FUTURES/OPTION（策略已完全一致）；更新插件市场文字说明（四类均可自动买卖、悬浮窗支持四类）。",

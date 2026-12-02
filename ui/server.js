@@ -557,7 +557,7 @@ function marketHome(config) {
       // 期权有 800+ 合约，不能列「主流」（会拖垮页面）；只显示关注里的，并给提示。
       mainstream: [],
       favorites: rowsOf(favGroup('OPTION'), config, idx),
-      hint: '期权合约太多，不列主流；请在「关注的交易货币」里手动添加期权合约后在此查看。',
+      hint: '期权合约太多，不列主流；请在「关注的交易货币」里手动添加期权合约后，可在悬浮窗与折线图查看行情。',
     },
     // 兼容旧前端：contract = 非现货（永续+交割+期权）、spot = 现货。
     contract: {
@@ -683,6 +683,12 @@ function programPositions(config, snap) {
       const d = Math.abs(Number(r.pos) - Math.abs(Number(e.sz) || 0));
       if (d < bestDiff) { bestDiff = d; best = r; }
     }
+    // 倍数/保证金优先用交易所实仓快照（快照由 data_refresher 从 account.positions 拉，
+    // 有真实 notionalUsd/margin/lever）；台账里的 margin/notional 只有新单才写，
+    // 历史 recovered 条目全是 0 —— 光看台账会导致「方向/倍数」永远显示「—」。
+    const pxNotional = best ? (best.notionalUsd ?? best.notional ?? null) : null;
+    const pxMargin = best ? (best.margin ?? null) : null;
+    const pxLever = best ? Number(best.lever) : null;
     positions.push({
       instId,
       posSide,
@@ -690,8 +696,9 @@ function programPositions(config, snap) {
       exchangePos: best ? best.pos : null,   // 交易所合并持仓（比台账条目更权威）
       upl: best ? best.upl : null,
       avgPx: best ? (best.avgPx ?? null) : null,
-      notional: e.notional ?? null,
-      margin: e.margin ?? null,
+      notional: (Number(pxNotional) > 0 ? pxNotional : (e.notional ?? null)),
+      margin: (Number(pxMargin) > 0 ? pxMargin : (e.margin ?? null)),
+      lever: (Number.isFinite(pxLever) && pxLever > 0 ? pxLever : null),
       recovered: !!e.recovered,
       // 程序仓判定：程序下单必带 clOrdId；缺 clOrdId 的是「人工仓补记」（recovered），
       // 前端浮窗按 source 过滤，只显示 program。
