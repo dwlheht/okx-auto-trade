@@ -40,7 +40,6 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 {
   git ls-files
-  git ls-files --others --exclude-standard
 } | sed 's|^\./||' \
   | grep -v -E '^(data/|node_modules/|\.git/)' \
   | grep -v -E '^(config\.json|config\.profiles\.json|README\.full\.md)$' \
@@ -56,6 +55,7 @@ COUNT=0
 # 原因：本仓库可能有并行开发（历史 2.5.0 坏包事故 = 打包时把未完成的半成品带进包，
 # 包内 strategy.js 引用了包里不存在的模块，安装即 ERR_MODULE_NOT_FOUND）。
 # 用 `git archive HEAD` 把已提交快照解出来，未提交/未跟踪的改动天然进不了包。
+mkdir -p "$WORK/pkg"
 git archive --format=tar HEAD | tar -x -C "$WORK/pkg" 2>/dev/null
 if [ ! -f "$WORK/pkg/package.json" ]; then
   echo "[pack] git archive 失败，无法从 HEAD 取快照，中止" >&2
@@ -69,22 +69,19 @@ while IFS= read -r rel; do
   KEEP="$WORK/keep.txt"
   printf '%s\n' "$rel" >> "$KEEP"
 done < "$WORK/manifest.txt"
-# 清单里可能有上一版 zip 的历史遗留文件（HEAD 里没有），从当前工作区补（仅这些）
+# 清单里若出现 HEAD 中不存在的文件（上一版 zip 的历史遗留），跳过并提示。
+# 绝不从工作区补——工作区可能有并行开发的未提交改动，补进去就是 2.5.0 那种坏包。
 while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   [ -f "$WORK/pkg/$rel" ] && continue
-  if [ -f "$rel" ]; then
-    mkdir -p "$WORK/pkg/$(dirname "$rel")"
-    cp "$rel" "$WORK/pkg/$rel"
-    echo "[pack] 补入历史遗留文件（HEAD 中不存在）: $rel" >&2
-  fi
+  echo "[pack] 跳过 HEAD 中不存在的文件（不从工作区补）: $rel" >&2
 done < "$WORK/manifest.txt"
 
 # 删掉 HEAD 里存在但清单外的东西（config.json、data/、凭据等）
 ( cd "$WORK/pkg" && find . -type f | sed 's|^\./||' ) | while IFS= read -r rel; do
   grep -qxF "$rel" "$WORK/manifest.txt" || rm -f "$WORK/pkg/$rel"
 done
-find "$WORK/pkg" -type d -empty -delete 2>/dev/null || true
+find "$WORK/pkg" -type d -empty -print0 2>/dev/null | xargs -0 -r rmdir 2>/dev/null || true
 
 COUNT=$(cd "$WORK/pkg" && find . -type f | wc -l)
 
@@ -92,7 +89,11 @@ echo "[pack] 收集 $COUNT 个文件"
 
 # 3) 打包
 OUT="$DL_DIR/okx-auto-trade-$VERSION.zip"
-( cd "$WORK/pkg" && zip -qr "$OUT" . )
+# 先在临时目录生成再 mv：zip -qr 对已存在的同名 zip 是「追加」而非「覆盖」，
+# 直接对目标路径打包会让上一次的内容残留（踩过一次：改好的包仍带旧文件）。
+TMP_ZIP="$WORK/out.zip"
+( cd "$WORK/pkg" && zip -qr "$TMP_ZIP" . )
+mv -f "$TMP_ZIP" "$OUT"
 chmod 644 "$OUT"
 echo "[pack] 已生成 $OUT（$(stat -c %s "$OUT") 字节）"
 
