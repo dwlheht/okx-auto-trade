@@ -44,6 +44,7 @@ import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
 import { mergeEventsByTime } from '../engine/event_merge.js';
+import { markClosedNow, isRecentlyClosed } from '../engine/close_converge.js';
 import { isTripped as safetyIsTripped, readTripMarker, setTripMarker } from '../engine/safety.js';
 import { regimeOf, regimeSummary } from '../engine/regime.js';
 import {
@@ -640,6 +641,16 @@ function visiblePos(p) {
   return Number.isFinite(sz) && sz >= MIN_VISIBLE_SZ;
 }
 
+// 手动平仓「即时收敛补丁」内存态（engine/close_converge.js 的纯函数由此驱动）。
+// 只记录后端回查真实成交、确认全平(remainSz===0)的 key；TTL 到期自动失效，
+// 让正常数据链接管。不落盘、不参与风控/预算闸。重启即清空。
+const closeConvergeStore = new Map();
+// config 里带 profile/mode（runConfigOf 已设），用它区分实盘/模拟盘的补丁。
+function convergeModeOf(config) {
+  const m = String(config?.profile || config?.mode || '').toLowerCase();
+  return m === 'live' || m === 'demo' ? m : 'live';
+}
+
 function programPositions(config, snap) {
   const s = snap || readSnapshot();
   const led = readLedger(config);
@@ -711,9 +722,14 @@ function programPositions(config, snap) {
   // 补显示「台账漏记、但成交确认仍是程序敞口」的仓位（2026-11-26 事故：SOL 空 17.87 张）。
   // 这些仓因为 bug 没进台账，之前「我的仓位」完全看不到——这里从独立敞口补回来。
   const shownKeys = new Set(positions.map((p) => `${p.instId}|${p.posSide}`));
+  const convergeMode = convergeModeOf(config);
   for (const ex of exposure.positions) {
     const key = `${ex.instId}|${ex.posSide}`;
     if (shownKeys.has(key)) continue;   // 台账已显示的不再重复
+    // 手动平仓即时收敛补丁：刚全平(remainSz===0)的 key 在 TTL 内不再从滞后成交缓存补显示，
+    // 否则会把刚平掉的仓"复活"≈15 秒。TTL 到期自动失效，正常数据链接管；
+    // 只作用于补显示分支，不影响主循环——重新开仓（台账有新条目）照常显示。
+    if (isRecentlyClosed(closeConvergeStore, Date.now(), convergeMode, ex.instId, ex.posSide)) continue;
     // 从实盘行取开仓均价/盈亏/名义/保证金（拿不到就留空，不猜）
     const cands = liveRows.filter((r) => `${r.instId}|${r.posSide}` === key);
     let best = null, bestDiff = Infinity;
@@ -905,6 +921,12 @@ function closeMyPosition(config, body) {
   const w = writeLedger(config, kept);
   if (!w.ok) {
     alert(config, 'critical', `平仓成功后更新台账失败（请手动核对）：${instId} ${posSide} — ${w.error}`);
+  }
+  // 即时收敛补丁：只有真实成交确认「全平」(remainSz===0) 才记录。
+  // 让「我的仓位」/悬浮窗立即不再从滞后成交缓存里把刚平掉的仓补显示出来（原来要等≈15s）。
+  // 部分成交(remainSz>0) 不记录——那笔仓真实还在，必须继续显示。
+  if (closed.fullClose && w.ok) {
+    markClosedNow(closeConvergeStore, Date.now(), convergeModeOf(config), instId, posSide);
   }
   return { ok: true, instId, posSide, sz: filledSz, remainSz, ordId: ord?.ordId || null, ledgerUpdated: w.ok };
 }

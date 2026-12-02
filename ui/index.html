@@ -1417,6 +1417,7 @@ async function loadPositions(){
       const modeColor = modeKey === 'demo' ? '#4a9eff' : '#f6465d';
       const modeTxt = modeKey === 'demo' ? '模拟盘' : '实盘';
       return `<tr class="mktrow${CHART.instId===p.instId?' on':''}" data-inst="${esc(p.instId)}"
+        data-posside="${esc(p.posSide)}" data-mode="${modeKey}"
         onclick="pickChart('${esc(p.instId)}','SWAP')">
         <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${p.recovered?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
         <td style="text-align:right;white-space:nowrap"><span class="chg ${sideCls}">${side}</span></td>
@@ -1446,7 +1447,23 @@ async function closePosition(instId, posSide, mode){
     try{
       const r = await post('/api/position/close', { instId, posSide, mode: modeKey, confirm:true });
       if(r && r.ok){
-        pageAlert(`平仓已提交：${instId} ${sideTxt} ${r.sz??''} 张\n订单号 ${r.ordId||'—'}\n台账已更新：${r.ledgerUpdated?'是':'否（请核对）'}`, true);
+        // 即时收敛：后端回查成交确认全平(remainSz===0)时，先从界面乐观隐藏这一行，
+        // 不必等后台成交缓存刷新（≈15s）。全平依据后端真实成交张数，不靠猜。
+        // 部分平(remainSz>0) 保留该行——那笔仓真实还在。
+        if(Number(r.remainSz) === 0){
+          try{
+            const box = document.getElementById('positionRows');
+            if(box){
+              const row = Array.from(box.querySelectorAll('tr')).find(t =>
+                t.dataset.inst === instId && t.dataset.posside === posSide && t.dataset.mode === modeKey);
+              if(row) row.remove();
+              if(!box.querySelector('tr')) box.innerHTML = '<tr><td colspan="8" class="note">（空 · 当前无持仓）</td></tr>';
+            }
+            PROG_POS = PROG_POS.filter(p =>
+              !(p.instId === instId && String(p.posSide).toLowerCase() === posSide));
+          }catch(e){ /* 乐观隐藏失败不影响后续对账刷新 */ }
+        }
+        pageAlert(`平仓已提交：${instId} ${sideTxt} ${r.sz??''} 张\n订单号 ${r.ordId||'—'}\n台账已更新：${r.ledgerUpdated?'是':'否（请核对）'}${Number(r.remainSz)===0?'（已全平，仓位已移除）':''}`, true);
       }else{
         pageAlert(`平仓失败：${(r&&r.error)||'未知原因'}`, false);
       }
