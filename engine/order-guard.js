@@ -94,21 +94,37 @@ export function markCooldown(state, instId, posSide, now = Date.now()) {
   return state;
 }
 
-// 措施2 判定：下单前紧邻查询——有未完成挂单或最近已有程序开仓成交 → 拒绝。
+// 措施2 判定：下单前紧邻查询——有同方向的未完成挂单或最近已有程序开仓成交 → 拒绝。
 // openOrders: trade.orders 的行数组；recentFills: trade.fills 的行数组（需调用方已按 instId 查询）。
 // recentOpenWindowMs: 只看最近多久的开仓成交（与冷却窗口一致）。
 // 返回 { blocked, reason }。任一接口数据异常（非数组）时 fail-closed。
+//
+// 2026-12-03 用户要求：手动挂单只暂停「同币种同方向」的自动开单，反方向与其它币种不受影响。
+// 挂单方向判定优先级：posSide（long/short）> side（buy/sell）；两者都取不到时按「方向不明」
+// 保守拦（fail-closed），避免一条看不懂方向的挂单被放行、与自动单对冲。
 export function checkRecentActivity({ openOrders, recentFills, instId, posSide, recentOpenWindowMs, now = Date.now() }) {
   const side = String(posSide || 'net').toLowerCase();
   const openSide = side === 'short' ? 'sell' : 'buy';
 
-  // 未完成挂单：有该币的 live 委托就拒（不区分方向，避免同币对冲重复）。
+  // 未完成挂单：只拦与本次开仓「同方向」的 live 委托。
+  //  - 自动开多（openSide=buy）：只被同向 buy 挂单拦，反向 sell 挂单放行；
+  //  - 自动开空（openSide=sell）：只被同向 sell 挂单拦，反向 buy 挂单放行；
+  //  - 方向字段缺失的挂单无法判定 → 按同向保守拦（fail-closed，不与自动单对冲）。
   if (Array.isArray(openOrders)) {
     const live = openOrders.filter((o) => o && String(o.state || '').toLowerCase() === 'live');
-    if (live.length) {
+    const sameSide = live.filter((o) => {
+      const ps = String(o.posSide || '').toLowerCase();
+      if (ps === 'long') return openSide === 'buy';
+      if (ps === 'short') return openSide === 'sell';
+      const od = String(o.side || '').toLowerCase();
+      if (od === 'buy') return openSide === 'buy';
+      if (od === 'sell') return openSide === 'sell';
+      return true;  // 方向字段都取不到 → 保守当作同向拦
+    });
+    if (sameSide.length) {
       return {
         blocked: true,
-        reason: `下单前查询：${instId} 有 ${live.length} 笔未完成挂单 → 跳过本次开仓，避免重复委托`,
+        reason: `下单前查询：${instId} 有 ${sameSide.length} 笔同方向(${openSide})未完成挂单 → 跳过本次开仓，避免同币种同方向重复`,
       };
     }
   } else if (openOrders != null) {

@@ -39,7 +39,7 @@ import {
 } from '../engine/authfix.js';
 import { VERSION } from '../engine/version.js';
 import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
-import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange } from '../engine/budget.js';
+import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange, manualPositionsOf } from '../engine/budget.js';
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
@@ -834,11 +834,24 @@ function programPositions(config, snap) {
         });
       });
     }
-    return { ok: true, positions: split.filter(visiblePos) };
+    return { ok: true, positions: split.filter(visiblePos), manual: manualOf(split, s) };
   } catch {
     // 分仓失败就退回合并显示，不影响主流程
-    return { ok: true, positions: positions.filter(visiblePos) };
+    return { ok: true, positions: positions.filter(visiblePos), manual: manualOf(positions, s) };
   }
+}
+
+// 从交易所全仓里挑出手动仓：程序仓张数按 instId|posSide 汇总，超出的才算手动。
+// 宁可少算手动仓，也不能把程序仓标成手动（显示口径，不参与风控/预算）。
+function manualOf(progPositions, snap) {
+  const pm = {};
+  for (const p of (Array.isArray(progPositions) ? progPositions : [])) {
+    const k = `${String(p?.instId || '').toUpperCase()}|${String(p?.posSide || '').toLowerCase()}`;
+    pm[k] = (Number(pm[k]) || 0) + Math.abs(Number(p?.pos) || 0);
+  }
+  const live = cachedPositions(null, snap);
+  const rows = (live && Array.isArray(live.positions)) ? live.positions : [];
+  return manualPositionsOf(rows, pm);
 }
 
 
@@ -866,6 +879,7 @@ function dualProgramPositions() {
     const has = Object.keys(snap || {}).length > 0;
     const pos = programPositions(cfg, has ? snap : readSnapshot());
     (pos.positions || []).forEach((x) => { x.mode = id; });
+    (pos.manual || []).forEach((x) => { x.mode = id; });
     out[id] = { ...pos, loop: loopAlive('trade:' + id), ledger: cfg.engine.programLedger };
   }
   return out;
@@ -2094,8 +2108,12 @@ const server = http.createServer(async (req, res) => {
           const merged = []
             .concat((d.live.positions || []).map((x) => ({ ...x, mode: 'live' })))
             .concat((d.demo.positions || []).map((x) => ({ ...x, mode: 'demo' })));
+          // 手动仓：程序仓之外的交易所持仓，按盘带上，供前端「手动仓」区块显示。
+          const manual = []
+            .concat((d.live.manual || []).map((x) => ({ ...x, mode: 'live' })))
+            .concat((d.demo.manual || []).map((x) => ({ ...x, mode: 'demo' })));
           const errs = [d.live.error, d.demo.error].filter(Boolean);
-          return send(res, 200, { ok: errs.length === 0, positions: merged, errors: errs });
+          return send(res, 200, { ok: errs.length === 0, positions: merged, manual, errors: errs });
         } catch (e) {
           return send(res, 400, { ok: false, error: e.message, positions: [] });
         }
@@ -2138,6 +2156,8 @@ const server = http.createServer(async (req, res) => {
           const demoPos = programPositions(cfgDemo, hasDemo ? snapDemo : readSnapshot());
           (livePos.positions || []).forEach((x) => { x.mode = 'live'; });
           (demoPos.positions || []).forEach((x) => { x.mode = 'demo'; });
+          (livePos.manual || []).forEach((x) => { x.mode = 'live'; });
+          (demoPos.manual || []).forEach((x) => { x.mode = 'demo'; });
           return send(res, 200, {
             ok: true,
             live: { ...livePos, loop: !!loops['trade:live'], ledger: cfgLive.engine.programLedger },

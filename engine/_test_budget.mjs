@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import {
   DEFAULT_LEDGER, budgetOf, budgetCheck, sizingEquityOf, ledgerPath, readLedger, writeLedger,
   reconcile, makeClOrdId, netOwnFromFills, programExposureFromFills, programExposureMargin, applyCloseToLedger, exposureMatchesExchange, PROGRAM_CL_ORD_PREFIX,
-  LEDGER_GRACE_MS,
+  LEDGER_GRACE_MS, manualSizeOf, manualPositionsOf,
 } from './budget.js';
 import { computeSize } from './sizing.js';
 import { placeOrderArgs } from './okx.js';
@@ -500,6 +500,33 @@ console.log('[12] 补显示交叉验证 exposureMatchesExchange（2026-12-03 手
   ok('净额为 0 → 拒', exposureMatchesExchange(0, 1.8).ok === false);
   ok('大仓 100 vs 102（2% 容差内）→ 可信', exposureMatchesExchange(100, 102).ok === true);
   ok('大仓 100 vs 103（超 2%）→ 拒', exposureMatchesExchange(100, 103).ok === false);
+}
+
+console.log('[手动仓识别 manualSizeOf / manualPositionsOf（2026-12-03 分仓显示）]');
+{
+  ok('纯程序仓：实仓=程序 → 手动 0', manualSizeOf(2.55, 2.55) === 0);
+  ok('实仓略大于程序(容差内) → 手动 0', manualSizeOf(2.55, 2.54) === 0);
+  ok('程序比实仓大(数据滞后) → 手动 0', manualSizeOf(2.55, 3.0) === 0);
+  ok('实仓明显大于程序 → 手动 = 差额', Math.abs(manualSizeOf(1.8, 1.13) - 0.67) < 1e-9, String(manualSizeOf(1.8, 1.13)));
+  ok('纯手动仓：程序 0 → 手动 = 实仓', manualSizeOf(3.2, 0) === 3.2);
+  ok('无实仓 → 手动 0', manualSizeOf(0, 0) === 0);
+  const rows = [
+    { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '1.8', avgPx: '3000', upl: '5', margin: '10', notionalUsd: '5400', lever: '5' },
+    { instId: 'BTC-USDT-SWAP', posSide: 'long', pos: '2.55', avgPx: '60000', upl: '3', margin: '30', notionalUsd: '153000', lever: '3' },
+    { instId: 'SOL-USDT-SWAP', posSide: 'short', pos: '0.5', avgPx: '150', upl: '-1', margin: '4', notionalUsd: '75', lever: '2' },
+  ];
+  const programMap = { 'ETH-USDT-SWAP|long': 1.13, 'BTC-USDT-SWAP|long': 2.55, 'SOL-USDT-SWAP|short': 0 };
+  const manual = manualPositionsOf(rows, programMap);
+  ok('混合实仓 → 只挑出 ETH 手动 0.67 + SOL 手动 0.5 共 2 行', manual.length === 2, JSON.stringify(manual.map((p) => p.instId)));
+  ok('ETH 手动张数 = 0.67', Math.abs(Number(manual.find((p) => p.instId === 'ETH-USDT-SWAP').pos) - 0.67) < 1e-9);
+  ok('BTC 纯程序仓不出现在手动列表', !manual.some((p) => p.instId === 'BTC-USDT-SWAP'));
+  ok('SOL 纯手动仓整仓标 manual', Math.abs(Number(manual.find((p) => p.instId === 'SOL-USDT-SWAP').pos) - 0.5) < 1e-9);
+  ok('手动行 source=manual', manual.every((p) => p.source === 'manual'));
+  ok('手动行保留 avgPx/upl/margin', manual[0].avgPx === '3000' && manual[0].upl === '5' && manual[0].margin === '10');
+  ok('程序仓方向不同不会误抵', (() => {
+    const m = manualPositionsOf([{ instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '2.0' }], { 'ETH-USDT-SWAP|short': 2.0 });
+    return m.length === 1 && Number(m[0].pos) === 2.0;
+  })());
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

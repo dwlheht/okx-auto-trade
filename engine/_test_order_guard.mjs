@@ -61,6 +61,31 @@ console.log('[4] 措施2：下单前查询挂单 + 最近成交');
   ok('有未完成挂单 → 拦截', checkRecentActivity({ ...base, openOrders: liveOrder, recentFills: [] }).blocked === true);
   const filledOrder = [{ state: 'filled', ordId: 'x1' }];
   ok('只有已成交挂单 → 放行', checkRecentActivity({ ...base, openOrders: filledOrder, recentFills: [] }).blocked === false);
+
+  // 2026-12-03 同币种同方向挂单判定（手动挂单只暂停同方向自动开单）
+  ok('开多 + 同向 buy 挂单 → 拦截',
+    checkRecentActivity({ ...base, openOrders: [{ state: 'live', side: 'buy', ordId: 'm1' }], recentFills: [] }).blocked === true);
+  ok('开多 + 反向 sell 挂单 → 放行',
+    checkRecentActivity({ ...base, openOrders: [{ state: 'live', side: 'sell', ordId: 'm2' }], recentFills: [] }).blocked === false);
+  ok('开多 + 同向 long(posSide) 挂单 → 拦截',
+    checkRecentActivity({ ...base, openOrders: [{ state: 'live', posSide: 'long', ordId: 'm3' }], recentFills: [] }).blocked === true);
+  ok('开多 + 反向 short(posSide) 挂单 → 放行',
+    checkRecentActivity({ ...base, openOrders: [{ state: 'live', posSide: 'short', ordId: 'm4' }], recentFills: [] }).blocked === false);
+  const shortBase2 = { ...base, posSide: 'short' };
+  ok('开空 + 同向 sell 挂单 → 拦截',
+    checkRecentActivity({ ...shortBase2, openOrders: [{ state: 'live', side: 'sell', ordId: 'm5' }], recentFills: [] }).blocked === true);
+  ok('开空 + 反向 buy 挂单 → 放行',
+    checkRecentActivity({ ...shortBase2, openOrders: [{ state: 'live', side: 'buy', ordId: 'm6' }], recentFills: [] }).blocked === false);
+  ok('混合挂单：只有反向 + 已成交 → 放行',
+    checkRecentActivity({ ...base, openOrders: [
+      { state: 'live', side: 'sell' }, { state: 'filled', side: 'buy' },
+    ], recentFills: [] }).blocked === false);
+  ok('混合挂单：含一笔同向 live → 拦截',
+    checkRecentActivity({ ...base, openOrders: [
+      { state: 'live', side: 'sell' }, { state: 'live', side: 'buy' },
+    ], recentFills: [] }).blocked === true);
+  ok('方向字段全缺的挂单 → 保守拦截(fail-closed)',
+    checkRecentActivity({ ...base, openOrders: [{ state: 'live', ordId: 'm?' }], recentFills: [] }).blocked === true);
   // 最近程序开仓成交
   const progFill = [{ clOrdId: 'okxamxABC', side: 'buy', fillTime: String(now - 60000), posSide: 'long', fillSz: '0.3' }];
   ok('最近程序开仓成交 → 拦截', checkRecentActivity({ ...base, openOrders: [], recentFills: progFill }).blocked === true);

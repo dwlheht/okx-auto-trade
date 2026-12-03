@@ -449,3 +449,55 @@ export function programPositionVisible(entry, fills, exchangeHasPos) {
   if (!Array.isArray(fills) && e.claimed) return true;
   return false;
 }
+
+// 手动仓识别（显示用，2026-12-03 用户要求「我的仓位和悬浮窗分仓显示」）：
+// 交易所某一 instId|posSide 的合并持仓里，减去「程序自有仓」的部分，剩下的才是手动仓。
+// 关键安全原则：宁可少算手动仓，也不能把程序仓误判成手动仓（历史上多次事故都是把
+// 手工仓算进程序仓，反过来更危险的是把程序仓标成手动 → 用户以为程序没仓、误判风险）。
+//   - programSz：程序台账/敞口确认的张数（显示层已有口径）。
+//   - exchangeSz：交易所合并持仓张数。
+//   返回手动仓张数 = max(0, exchangeSz - programSz)，容差内视为纯程序仓（不重复计手动）。
+export function manualSizeOf(exchangeSz, programSz, tolerance = 0.02) {
+  const ex = Math.abs(Number(exchangeSz) || 0);
+  const pg = Math.abs(Number(programSz) || 0);
+  if (!(ex > 0)) return 0;
+  const tol = Math.max(0.02, Math.abs(Number(tolerance) || 0.02));
+  const manual = ex - pg;
+  if (manual <= tol) return 0;  // 差额在容差内 → 视为纯程序仓，不算手动
+  return manual;
+}
+
+// 从交易所全仓快照里挑出「手动仓行」：对每个 instId|posSide，
+// 用 exchangeSz 与该 key 的程序仓张数比对，超出部分标为手动仓。
+// exchangeRows: data_refresher 的 account.positions 行（{instId,posSide,pos,avgPx,upl,margin,notionalUsd,lever}）。
+// programMap: { 'INST|side': 程序仓张数 }（由显示层 programPositions 汇总）。
+// 返回同样结构的行数组，source 固定 'manual'，pos 为手动部分张数。
+export function manualPositionsOf(exchangeRows, programMap) {
+  const rows = Array.isArray(exchangeRows) ? exchangeRows : [];
+  const map = programMap && typeof programMap === 'object' ? programMap : {};
+  const out = [];
+  for (const r of rows) {
+    if (!r || !r.instId) continue;
+    const instId = String(r.instId).toUpperCase();
+    const posSide = String(r.posSide || '').toLowerCase();
+    const key = `${instId}|${posSide}`;
+    const manualSz = manualSizeOf(r.pos, Number(map[key]) || 0);
+    if (!(manualSz > 0)) continue;
+    out.push({
+      instId,
+      posSide,
+      pos: String(manualSz),
+      exchangePos: String(Math.abs(Number(r.pos) || 0)),
+      avgPx: r.avgPx ?? null,
+      upl: r.upl ?? null,
+      margin: r.margin ?? null,
+      notionalUsd: r.notionalUsd ?? r.notional ?? null,
+      lever: r.lever ?? null,
+      source: 'manual',
+      recovered: false,
+      clOrdId: null,
+      ts: null,
+    });
+  }
+  return out;
+}

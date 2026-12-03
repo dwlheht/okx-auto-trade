@@ -148,7 +148,9 @@ window.__ModuleLoader__.load({
       const [pos, setPos] = React.useState({ x: null, y: 96 }); // 右上角为基准；x=null 表示贴右
       const [uplSum, setUplSum] = React.useState({ total: 0, has: false }); // 全部持仓的未实现总盈亏（右上角关闭钮左侧显示）
       const drag = React.useRef(null);        // 标题栏拖动
-      const [dualPos, setDualPos] = React.useState({ live: [], demo: [] }); // 双盘持仓：live=实盘, demo=模拟盘
+      // 双盘持仓：每盘再分 program(程序仓)/manual(手动仓) 两桶，供浮层分仓显示。
+      const emptyBucket = () => ({ program: [], manual: [] });
+      const [dualPos, setDualPos] = React.useState({ live: emptyBucket(), demo: emptyBucket() });
       // 各盘板块「显示/隐藏」偏好（纯 UI：只决定浮层里显不显示该盘行情，不碰交易循环）。
       const [showBoard, setShowBoard] = React.useState(loadBoards);
       // 本次会话内手动点了「隐藏浮层」：只影响显示，不写后端 float.on。
@@ -205,7 +207,10 @@ window.__ModuleLoader__.load({
           const r = await fetch(UI_URL + '/api/positions/dual', { credentials: 'omit' });
           if (!r.ok) return;
           const { live: livePos, demo: demoPos } = await r.json();
-          setDualPos({ live: livePos.positions || [], demo: demoPos.positions || [] });
+          setDualPos({
+            live: { program: livePos.positions || [], manual: livePos.manual || [] },
+            demo: { program: demoPos.positions || [], manual: demoPos.manual || [] },
+          });
         } catch (e) { /* 静默忽略，不打扰主流程 */ }
       }, []);
 
@@ -228,7 +233,12 @@ window.__ModuleLoader__.load({
             setOn(enabled);
             if (enabled) {
               applyQuotes(q, pf);
-              setDualPos(dp ? { live: dp.live.positions || [], demo: dp.demo.positions || [] } : { live: [], demo: [] });
+              setDualPos(dp
+                ? {
+                    live: { program: dp.live.positions || [], manual: dp.live.manual || [] },
+                    demo: { program: dp.demo.positions || [], manual: dp.demo.manual || [] },
+                  }
+                : { live: emptyBucket(), demo: emptyBucket() });
             }
           } catch (e) { /* 面板未启动时不打扰 */ }
           if (alive) timer = setTimeout(tick, FLOAT_REFRESH_MS);
@@ -338,15 +348,22 @@ window.__ModuleLoader__.load({
       // ---- 双盘展示 ----
       // 每个板块 = 原窗口样式复制一份（头部 + 该盘列表）：上=实盘，下=模拟盘。
       // 板块只用文字标识盘别（「实盘」「模拟盘」徽标 + 头部文字），不靠颜色区分数据来源。
-      const boardRows = (modeKey) => {
-        const posList = Array.isArray(dualPos[modeKey]) ? dualPos[modeKey] : [];
+      // bucket: 'program'（程序仓，默认）| 'manual'（手动仓）。每盘板块内再按这两桶分仓显示。
+      const boardRows = (modeKey, bucket = 'program') => {
+        const bucketObj = dualPos[modeKey] || {};
+        const posList = bucket === 'manual'
+          ? (Array.isArray(bucketObj.manual) ? bucketObj.manual : [])
+          : (Array.isArray(bucketObj.program) ? bucketObj.program : []);
         const posMap = {};
         for (const p of posList) {
           if (!p || Number(p.pos) === 0) continue;
-          // 只显示「程序开的仓」：服务端给每条打了 source（program=程序单 / manual=人工仓补记）。
-          // 老版本服务端没有 source 字段时退回用 clOrdId 判断（程序下单必带 clOrdId）。
-          const src = p.source || (p.clOrdId ? 'program' : 'manual');
-          if (src !== 'program') continue;
+          // 兼容旧版数据结构：若后端还没分桶（返回的是平铺数组），按 source/clOrdId 归到程序仓。
+          if (bucket === 'program') {
+            const src = p.source || (p.clOrdId ? 'program' : 'manual');
+            if (src !== 'program') continue;
+          } else if (String(p.source || '').toLowerCase() !== 'manual') {
+            continue;
+          }
           const k = String(p.instId).toUpperCase();
           (posMap[k] = posMap[k] || []).push(p);
         }
@@ -371,14 +388,21 @@ window.__ModuleLoader__.load({
         }
         return sortByOrder(baseRows.concat(extraRows).slice(0, 50), orderRef.current);
       };
-      const boardUpl = (modeKey) => {
-        const l = Array.isArray(dualPos[modeKey]) ? dualPos[modeKey] : [];
+      const boardUpl = (modeKey, bucket = 'program') => {
+        const bucketObj = dualPos[modeKey] || {};
+        const l = bucket === 'manual'
+          ? (Array.isArray(bucketObj.manual) ? bucketObj.manual : [])
+          : (Array.isArray(bucketObj.program) ? bucketObj.program : []);
         let t = 0, has = false;
         for (const p of l) {
           if (!p || Number(p.pos) === 0) continue;
-          // 总盈亏只统计程序仓，人工手动仓不计入。
-          const src = p.source || (p.clOrdId ? 'program' : 'manual');
-          if (src !== 'program') continue;
+          // 每桶只统计自己那类仓的盈亏；程序桶兼容旧数据按 source/clOrdId 判定。
+          if (bucket === 'program') {
+            const src = p.source || (p.clOrdId ? 'program' : 'manual');
+            if (src !== 'program') continue;
+          } else if (String(p.source || '').toLowerCase() !== 'manual') {
+            continue;
+          }
           has = true; t += Number(p.upl) || 0;
         }
         return { total: t, has };
@@ -449,9 +473,23 @@ window.__ModuleLoader__.load({
       };
 
       // 单个板块：原头部样式 + 原列表样式，只把数据换成该盘的那一份。
+      // 2026-12-03 分仓显示：每个盘内部再分「程序仓」「手动仓」两个子区块，各自带小标题。
       const board = (modeKey, label, accent, bg, isFirst) => {
-        const list = boardRows(modeKey);
-        const u = boardUpl(modeKey);
+        const progList = boardRows(modeKey, 'program');
+        const manualList = boardRows(modeKey, 'manual');
+        const progU = boardUpl(modeKey, 'program');
+        const allCount = progList.length + manualList.length;
+        // 子区块小标题：程序仓/手动仓，显示该类笔数与该类总盈亏。
+        const subHead = (txt, tint, cnt, u) => h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '3px 10px', marginTop: 4, borderLeft: '3px solid ' + tint,
+            background: 'rgba(255,255,255,.045)', fontSize: 10, fontWeight: 600, color: tint,
+          },
+        },
+          h('span', {}, txt + ' · ' + cnt),
+          h('span', { style: { fontVariantNumeric: 'tabular-nums', opacity: u.has ? 1 : .5 } },
+            (u.has ? ((u.total >= 0 ? '+' : '') + u.total.toFixed(2)) : '—')));
         return h('div', {
           key: modeKey,
           style: isFirst ? boardStyle : { ...boardStyle, marginTop: 8 },
@@ -466,19 +504,24 @@ window.__ModuleLoader__.load({
               h('span', {
                 style: { padding: '1px 6px', background: bg, borderRadius: 3, color: accent, fontSize: 10, fontWeight: 700, whiteSpace: 'nowrap' },
               }, label),
-              h('span', { style: { fontSize: 11, opacity: .8 } }, `· ${list.length}`)),
+              h('span', { style: { fontSize: 11, opacity: .8 } }, `· ${allCount}`)),
             h('span', { style: { display: 'flex', gap: 8, alignItems: 'center', width: 132, flexShrink: 0, justifyContent: 'flex-start' } },
               h('span', {
-                style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: u.has ? 1 : .55, textAlign: 'left' },
-                title: zh ? '本盘全部持仓未实现总盈亏' : 'Total unrealized PnL of this board',
+                style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: (progU.has || (() => {
+                  const mu = boardUpl(modeKey, 'manual'); return mu.has;
+                })()) ? 1 : .55, textAlign: 'left' },
+                title: zh ? '程序仓 + 手动仓未实现总盈亏' : 'Program + manual unrealized PnL',
               },
                 (zh ? '总盈亏 ' : 'UPL '),
-                u.has
-                  ? h('span', { style: { color: u.total >= 0 ? '#f6465d' : '#2ebd85', fontWeight: 600 } },
-                      (u.total >= 0 ? '+' : '') + u.total.toFixed(2))
-                  : h('span', { style: { opacity: .5 } }, '—')),
-              // 两盘头部右侧都只有「总盈亏」：原来的 × 按钮与占位已删除，
-              // 结构完全对称，右边界自然对齐。
+                (() => {
+                  const mu = boardUpl(modeKey, 'manual');
+                  const has = progU.has || mu.has;
+                  const total = (progU.has ? progU.total : 0) + (mu.has ? mu.total : 0);
+                  return has
+                    ? h('span', { style: { color: total >= 0 ? '#f6465d' : '#2ebd85', fontWeight: 600 } },
+                        (total >= 0 ? '+' : '') + total.toFixed(2))
+                    : h('span', { style: { opacity: .5 } }, '—');
+                })()),
             )   // 关闭右侧 span
           ),    // 关闭头部 div
           isFirst
@@ -497,11 +540,20 @@ window.__ModuleLoader__.load({
                 h('span', { style: { textAlign: 'right' } }, zh ? '浮盈' : 'UPL')
               )
             : null,
-          h('div', { style: { padding: '4px 0 6px' } },
-            list.length === 0
-              ? h('div', { style: { padding: '10px', opacity: .6 } },
+          // 程序仓子区块
+          subHead(zh ? '程序仓' : 'Program', accent, progList.length, progU),
+          h('div', { style: { padding: '2px 0 4px' } },
+            progList.length === 0
+              ? h('div', { style: { padding: '6px 10px', opacity: .55, fontSize: 10 } },
                   zh ? '暂无程序持仓' : 'No program positions')
-              : list.map((r, idx) => rowNode(r, idx, modeKey))),
+              : progList.map((r, idx) => rowNode(r, idx, modeKey))),
+          // 手动仓子区块
+          subHead(zh ? '手动仓' : 'Manual', '#f0a020', manualList.length, boardUpl(modeKey, 'manual')),
+          h('div', { style: { padding: '2px 0 6px' } },
+            manualList.length === 0
+              ? h('div', { style: { padding: '6px 10px', opacity: .55, fontSize: 10 } },
+                  zh ? '暂无手动持仓' : 'No manual positions')
+              : manualList.map((r, idx) => rowNode(r, idx, modeKey))),
         );
       };
 
