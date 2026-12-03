@@ -39,7 +39,7 @@ import {
 } from '../engine/authfix.js';
 import { VERSION } from '../engine/version.js';
 import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
-import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange, manualPositionsOf } from '../engine/budget.js';
+import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange, manualPositionsOf, applyViewOptions } from '../engine/budget.js';
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
@@ -681,6 +681,7 @@ function visiblePos(p) {
   return Number.isFinite(sz) && sz >= MIN_VISIBLE_SZ;
 }
 
+
 // 手动平仓「即时收敛补丁」内存态（engine/close_converge.js 的纯函数由此驱动）。
 // 只记录后端回查真实成交、确认全平(remainSz===0)的 key；TTL 到期自动失效，
 // 让正常数据链接管。不落盘、不参与风控/预算闸。重启即清空。
@@ -834,11 +835,19 @@ function programPositions(config, snap) {
         });
       });
     }
-    return { ok: true, positions: split.filter(visiblePos), manual: manualOf(split, s) };
+    return applyView(config, split.filter(visiblePos), manualOf(split, s));
   } catch {
     // 分仓失败就退回合并显示，不影响主流程
-    return { ok: true, positions: positions.filter(visiblePos), manual: manualOf(positions, s) };
+    return applyView(config, positions.filter(visiblePos), manualOf(positions, s));
   }
+}
+
+// 按 config.view 显示开关收口：程序仓/手动仓分别可开可关；
+// manualCountsAsProgram=true 时先把手动加仓并进程序仓行，再按开关过滤。
+// 实现在 engine/budget.js（纯函数，可单测）。
+function applyView(config, progPositions, manualPositions) {
+  const r = applyViewOptions(config, progPositions, manualPositions);
+  return { ok: true, positions: r.positions, manual: r.manual };
 }
 
 // 从交易所全仓里挑出手动仓：程序仓张数按 instId|posSide 汇总，超出的才算手动。
@@ -853,6 +862,7 @@ function manualOf(progPositions, snap) {
   const rows = (live && Array.isArray(live.positions)) ? live.positions : [];
   return manualPositionsOf(rows, pm);
 }
+
 
 
 // 读某个盘的「运行副本」配置：data/run/<id>.json 才有该盘独立的台账/日志路径。

@@ -469,6 +469,29 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="note" style="margin-top:8px">endpoint 白名单：https:// 或 http://127.0.0.1 / http://localhost（本地模型）。白名单外的地址不会被调用。</div>
   </div>
 
+  <div class="card">
+    <h2>仓位显示 <span class="hint">只影响界面显示，不改风控</span></h2>
+    <div class="note" style="margin-bottom:10px">控制「我的仓位」和悬浮窗里显示哪些仓。默认只显示程序仓（程序自己开的仓位）。</div>
+    <div class="row" style="margin-bottom:8px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input id="f_view_showProgramPositions" type="checkbox"> 显示程序仓
+      </label>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input id="f_view_showManualPositions" type="checkbox"> 显示手动仓
+        <span class="mini">（你在 OKX 网页/App 手动开的仓）</span>
+      </label>
+    </div>
+    <div class="row" style="margin-bottom:6px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input id="f_view_manualCountsAsProgram" type="checkbox"> 手动加仓算进程序仓
+        <span class="mini">（同一币种同一方向的加仓并入程序仓，张数与交易所实仓一致）</span>
+      </label>
+    </div>
+    <div class="note" style="margin-top:6px">这三个开关只改界面显示口径，不参与风控与预算计算。引擎算预算用的始终是程序自己的台账。</div>
+  </div>
+
   <details class="card" id="rawCard">
     <summary>原始配置 <span class="hint">直接编辑 config.json</span></summary>
     <textarea id="f_raw" spellcheck="false" style="min-height:200px;margin-top:12px"></textarea>
@@ -1362,7 +1385,7 @@ async function loadAccountStatus(){
   }catch(e){ /* 静默 */ }
 }
 
-// 我的仓位：只读程序台账里的仓位（人工单不显示）。
+// 我的仓位：只读台账里的仓位（人工单不显示）。
 // 最新价从已加载的 MKT 行情里查，不额外发 CLI 调用，避免拖慢事件循环。
 async function loadPositions(){
   const box = document.getElementById('positionRows');
@@ -1372,7 +1395,7 @@ async function loadPositions(){
     try{ r = await api('/api/my-positions'); }
     catch(e){
       // 后端接口尚未生效（面板未重启）时的降级提示，避免直接报错白屏。
-      box.innerHTML = '<tr><td colspan="8" class="note">程序仓位读取失败：面板需重启后生效（会短暂中断交易循环）。</td></tr>';
+      box.innerHTML = '<tr><td colspan="8" class="note">仓位读取失败：面板需重启后生效（会短暂中断交易循环）。</td></tr>';
       return;
     }
     // 过滤浮点残差仓位（平仓后 ~1e-15 的残留张数，既不可平也会显示成 7.105427357601002e-15）
@@ -1423,30 +1446,35 @@ async function loadPositions(){
       const modeKey = (p.mode === 'demo') ? 'demo' : 'live';
       const modeColor = modeKey === 'demo' ? '#4a9eff' : '#f6465d';
       const modeTxt = modeKey === 'demo' ? '模拟盘' : '实盘';
-      // 只显示程序仓，一律提供平仓按钮（含 ⚠补记的历史程序仓，程序代管）。
+      // 一律提供平仓按钮（含 ⚠补记的历史仓位，程序代管）。
       const actionHtml = `<button class="ghost" style="padding:2px 6px;font-size:11px;color:#f6465d;border-color:#f6465d55"
             onclick="event.stopPropagation();closePosition('${esc(p.instId)}','${esc(p.posSide)}','${modeKey}')">平仓</button>`;
+      // 手动仓只作信息展示：不给平仓按钮（程序不代管你在交易所手动开的仓）。
+      const manualActionHtml = '<span class="mini">手动</span>';
+      const isManual = p.source === 'manual';
+      const srcTag = isManual
+        ? ' <span class="mini" style="color:#4a9eff" title="你在 OKX 网页/App 手动开的仓，程序不代管">手动</span>'
+        : (p.includesManual
+          ? ' <span class="mini" style="color:#f0a020" title="程序仓 + 你的手动加仓（张数已合并）">含手加</span>'
+          : '');
       return `<tr class="mktrow${CHART.instId===p.instId?' on':''}" data-inst="${esc(p.instId)}"
         data-posside="${esc(p.posSide)}" data-mode="${modeKey}"
         onclick="pickChart('${esc(p.instId)}','SWAP')">
-        <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${p.recovered?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
+        <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${srcTag}${p.recovered&&!isManual?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
         <td style="text-align:right;white-space:nowrap"><span class="chg ${sideCls}">${side}</span></td>
         <td style="text-align:right;white-space:nowrap">${levHtml}</td>
         <td style="text-align:right;white-space:nowrap">${marginHtml}</td>
         <td style="text-align:right;white-space:nowrap">${avgHtml}</td>
         <td style="text-align:right;white-space:nowrap">${pxHtml}</td>
         <td style="text-align:right;white-space:nowrap">${uplHtml}</td>
-        <td style="text-align:center">${actionHtml}</td></tr>`;
+        <td style="text-align:center">${isManual?manualActionHtml:actionHtml}</td></tr>`;
     };
-    // 只显示程序仓（实盘/模拟盘两组，⚠补记仓保留），手动仓一律不显示（2026-12-03 用户要求）。
-    const group = (title, color, arr) => {
-      if(!arr.length) return '';
-      return `<tr><td colspan="8" style="padding:4px 8px;margin-top:4px;font-size:11px;font-weight:600;color:${color};background:#ffffff08;border-left:3px solid ${color}">${title} <span class="mini" style="color:#8a90a0;font-weight:400">${arr.length} 笔</span></td></tr>`
-        + arr.map(p => renderRow(p)).join('');
-    };
-    box.innerHTML =
-      group('程序仓 · 实盘', '#f6465d', list.filter(p=>p.mode!=='demo'))
-      + group('程序仓 · 模拟盘', '#4a9eff', list.filter(p=>p.mode==='demo'));
+    // 平铺显示：不再分「程序仓 · 实盘/模拟盘」分组标题（2026-12-03 用户要求取消多余标识），
+    // 实盘/模拟盘靠币种颜色区分（实盘红 / 模拟盘蓝）。
+    // 手动仓由后端按 config.view.showManualPositions 开关决定是否返回，这里直接追加渲染。
+    const manList = ((r && Array.isArray(r.manual)) ? r.manual : [])
+      .filter(p => Math.abs(Number(p.pos) || 0) >= 1e-8);
+    box.innerHTML = list.map(p => renderRow(p)).join('') + manList.map(p => renderRow(p)).join('');
     // 窄容器自适应（设置页侧栏里表格不能横向溢出）
     try{ watchNarrow(box.closest('.card')); }catch(e){}
     // 仓位币种集合变了 → 重选折线图标的（只换标的，不额外拉行情）
@@ -1461,7 +1489,7 @@ async function closePosition(instId, posSide, mode){
   const sideTxt = posSide==='short' ? '空' : '多';
   const modeKey = (mode === 'demo') ? 'demo' : 'live';
   const modeTxt = modeKey === 'demo' ? '模拟盘' : '实盘';
-  pageConfirm(`确认平掉【${modeTxt}】程序仓 ${instId} ${sideTxt}？\n\n将用 reduceOnly 市价单真实平仓（只减仓，绝不会反手开新仓）。\n平仓后该仓位从「我的仓位」移除，预算额度释放。`, async ()=>{
+  pageConfirm(`确认平掉【${modeTxt}】仓位 ${instId} ${sideTxt}？\n\n将用 reduceOnly 市价单真实平仓（只减仓，绝不会反手开新仓）。\n平仓后该仓位从「我的仓位」移除，预算额度释放。`, async ()=>{
     try{
       const r = await post('/api/position/close', { instId, posSide, mode: modeKey, confirm:true });
       if(r && r.ok){
@@ -1541,6 +1569,11 @@ function fillForm(c){
   const aif = g('f_ai_failMode'); if(aif) aif.value = (ai.failMode==='open') ? 'open' : 'closed';
   const aic = g('f_ai_cooldownMs'); if(aic && aic !== document.activeElement) aic.value = typeof ai.cooldownMs==='number' ? ai.cooldownMs : '';
   const ait = g('f_ai_timeoutMs'); if(ait && ait !== document.activeElement) ait.value = typeof ai.timeoutMs==='number' ? ai.timeoutMs : '';
+  // 仓位显示开关（config.view）：默认显示程序仓、不显示手动仓、手动加仓并入程序仓。
+  const vw = c.view || {};
+  const vsp = g('f_view_showProgramPositions'); if(vsp) vsp.checked = vw.showProgramPositions !== false;
+  const vsm = g('f_view_showManualPositions'); if(vsm) vsm.checked = vw.showManualPositions === true;
+  const vma = g('f_view_manualCountsAsProgram'); if(vma) vma.checked = vw.manualCountsAsProgram !== false;
   // 同步开单：开关回显当前生效盘，状态行显示两盘是否都启用（两盘必须一致才真正生效）。
   const tsEl = g('f_sync_enabled');
   if(tsEl) tsEl.checked = c.engine?.tradeSync?.enabled === true;
@@ -1817,6 +1850,14 @@ function buildConfigFromForm(opts={}){
     if(to !== ''){ const n = Number(to); if(Number.isFinite(n) && n > 0) ai.timeoutMs = n; }
     c.ai = ai;
   }
+  // 仓位显示开关（config.view）：纯显示口径，不影响风控。
+  {
+    const vw = { ...(c.view||{}) };
+    vw.showProgramPositions = document.getElementById('f_view_showProgramPositions').checked === true;
+    vw.showManualPositions = document.getElementById('f_view_showManualPositions').checked === true;
+    vw.manualCountsAsProgram = document.getElementById('f_view_manualCountsAsProgram').checked === true;
+    c.view = vw;
+  }
   // 保存时不自动按盘别改 dryRun：dryRun 由用户通过「只演练不真下单」复选框控制，
   // 避免切到模拟盘保存后被强制改成只演练而无法下单。未设置过时默认 true（安全）。
   c.engine = { ...(c.engine||{}), enabled:true, dryRun: c.engine?.dryRun ?? true };
@@ -1938,6 +1979,7 @@ function bindAutoSave(){
     'f_interval','f_refresh','f_bar',
     'f_ai_enabled','f_ai_endpoint','f_ai_model','f_ai_apiKey',
     'f_ai_failMode','f_ai_cooldownMs','f_ai_timeoutMs',
+    'f_view_showProgramPositions','f_view_showManualPositions','f_view_manualCountsAsProgram',
   ];
   for(const id of ids){
     const el = document.getElementById(id);

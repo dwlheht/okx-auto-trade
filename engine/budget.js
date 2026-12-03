@@ -501,3 +501,93 @@ export function manualPositionsOf(exchangeRows, programMap) {
   }
   return out;
 }
+
+// ---------------- 显示口径开关（config.view） ----------------
+// 纯显示层，不参与风控/预算计算（引擎算预算始终走 engine/budget.js 自己的台账口径）。
+//   showProgramPositions：显示程序仓（程序下单的仓位）
+//   showManualPositions：显示手动仓（网页/手动开的仓）
+//   manualCountsAsProgram：手动加仓并入程序仓口径（张数与交易所实仓对得上）
+// 缺省口径：显示程序仓、不显示手动仓、手动加仓并入程序仓。
+export function viewOptionsOf(config) {
+  const v = (config && config.view) || {};
+  return {
+    showProgram: v.showProgramPositions !== false,
+    showManual: v.showManualPositions === true,
+    manualAsProgram: v.manualCountsAsProgram !== false,
+  };
+}
+
+// 手动加仓并入程序仓（manualCountsAsProgram=true 时调用）：
+// 同 instId|posSide 下，交易所合并持仓减去台账程序仓的差额 = 手动加仓部分。
+// 差额并入程序仓行：pos 取交易所实仓全额，notional/margin/upl 按比例放大，
+// 让「程序仓张数」与交易所真实持仓一致（修「我的仓位识别错误」）。
+//
+// 重要边界：只并入「台账里已有同标的同方向程序仓」的那个仓位的手动加仓部分。
+// 台账完全没有该标的 → 那是纯手动仓，不自动变成程序仓（否则「程序仓」名不副实，
+// 也会让用户误以为程序在管这个仓）。纯手动仓仍按 showManualPositions 开关单独列。
+export function mergeManualIntoProgram(progPositions, manualRows) {
+  const mrows = Array.isArray(manualRows) ? manualRows : [];
+  const prog = Array.isArray(progPositions) ? progPositions : [];
+  if (!mrows.length) return prog.slice();
+  const keyOf = (p) => `${String(p?.instId || '').toUpperCase()}|${String(p?.posSide || '').toLowerCase()}`;
+  const progKeys = new Set(prog.map(keyOf));
+  const byKey = new Map();
+  for (const m of mrows) {
+    const k = keyOf(m);
+    if (!progKeys.has(k)) continue;   // 台账没有该标的 → 纯手动仓，不并入
+    byKey.set(k, (byKey.get(k) || 0) + Math.abs(Number(m?.pos) || 0));
+  }
+  const out = [];
+  for (const p of prog) {
+    const k = keyOf(p);
+    const extra = byKey.get(k) || 0;
+    if (!(extra > 0)) { out.push(p); continue; }
+    const ex = Number(p.exchangePos);
+    const own = Math.abs(Number(p.pos) || 0);
+    const hasEx = Number.isFinite(ex) && ex > 0;
+    const total = hasEx ? ex : (own + extra);
+    // 实仓口径 vs 台账口径：
+    //   · 有交易所实仓快照（exchangePos 有效）→ margin/notional/upl 取的就是实仓全额
+    //     （ui/server.js 用 best.margin / best.notionalUsd / best.upl），**不能再乘比例**，
+    //     否则显示的保证金会翻倍（实测 21.99 被放大成 51.63）。
+    //   · 没有实仓快照 → margin/notional/upl 来自台账（只含程序那部分），
+    //     才需要按 实仓/台账 的比例放大到全额。
+    const scale = !hasEx && own > 0 ? total / own : 1;
+    const grow = (val) => {
+      if (val == null) return null;
+      const n = Number(val);
+      if (!Number.isFinite(n) || n === 0) return val;
+      return n * scale;
+    };
+    out.push({
+      ...p,
+      pos: String(total),
+      notional: grow(p.notional),
+      margin: grow(p.margin),
+      upl: grow(p.upl),
+      includesManual: true,
+      manualSz: extra,
+    });
+  }
+  return out;
+}
+
+// 按显示开关收口：manualAsProgram 时先并入手动加仓再过滤；否则程序仓/手动仓分开给。
+// manualAsProgram=true 时，只有「台账已有同标的同方向程序仓」的手动加仓被并入；
+// 纯手动仓（台账完全没有该标的）不并入，仍按 showManualPositions 开关决定是否单列。
+export function applyViewOptions(config, progPositions, manualPositions) {
+  const v = viewOptionsOf(config);
+  const prog = Array.isArray(progPositions) ? progPositions : [];
+  const man = Array.isArray(manualPositions) ? manualPositions : [];
+  if (v.manualAsProgram) {
+    const merged = mergeManualIntoProgram(prog, man);
+    const progKeys = new Set(merged.map((p) => `${String(p?.instId || '').toUpperCase()}|${String(p?.posSide || '').toLowerCase()}`));
+    // 纯手动仓（没有对应程序仓行）单独列出，受 showManual 开关控制。
+    const pureManual = man.filter((m) => !progKeys.has(`${String(m?.instId || '').toUpperCase()}|${String(m?.posSide || '').toLowerCase()}`));
+    return {
+      positions: v.showProgram ? merged : [],
+      manual: v.showManual ? pureManual : [],
+    };
+  }
+  return { positions: v.showProgram ? prog : [], manual: v.showManual ? man : [] };
+}

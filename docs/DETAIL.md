@@ -7,6 +7,26 @@
 - [okx/agent-trade-kit](https://github.com/okx/agent-trade-kit) → 官方 MCP server（`@okx_ai/okx-trade-mcp`）+ CLI（`@okx_ai/okx-trade-cli`），已封装鉴权/签名/限频与现货、永续、交割、期权、网格/DCA 机器人等 170 个工具。
 - [okx/agent-skills](https://github.com/okx/agent-skills) → 官方 agent skills（market / trade / portfolio / bot / earn / smartmoney / sentiment），本插件把对应的 skill 一并放进 `skills/` 供 DSH 装载。
 
+## 功能预览
+
+![悬浮窗：关注行情实时价与涨跌，浏览器内浮层](preview/preview-09.png)
+
+![盯盘看板首页：关注标的实时行情与K线图](preview/preview-03.png)
+
+![我的仓位：实时持仓，每秒刷新](preview/preview-04.png)
+
+![配置：外观、基本、交易范围](preview/preview-05.png)
+
+![配置：关注的交易货币、策略选择](preview/preview-06.png)
+
+![配置：风险档位、风控边界](preview/preview-07.png)
+
+![配置：外部 AI 否决门](preview/preview-08.png)
+
+![实盘：运行模式](preview/preview-01.png)
+
+![事件流水：日志](preview/preview-02.png)
+
 官方提供的是「按需调用的工具」，没有常驻循环。本插件补三块它缺的：
 
 - **盯盘**：按配置间隔轮询 ticker / K 线 / 账户持仓，按告警规则分级告警，事件落 `data/events.jsonl` 可回放。**轮询间隔默认 10000 ms**（`config.json` 的 `watch.intervalMs`，避免高频同步 CLI 打满 CPU）。**关注货币是勾选式的**：看板页「★ 我的关注」列表 + 内嵌「添加关注」表单是唯一入口（配置页原「自定义盯盘货币」板块已合并删除），点选即落盘到 `watch.symbols`；勾进来的标的只要类型在 `scope.allowedInstTypes` 内就一并纳入自动买卖扫描（SPOT 只做多、OPTION 仅买方限价）。

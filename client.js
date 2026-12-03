@@ -208,8 +208,8 @@ window.__ModuleLoader__.load({
           if (!r.ok) return;
           const { live: livePos, demo: demoPos } = await r.json();
           setDualPos({
-            live: { program: livePos.positions || [], manual: [] },
-            demo: { program: demoPos.positions || [], manual: [] },
+            live: { program: livePos.positions || [], manual: livePos.manual || [] },
+            demo: { program: demoPos.positions || [], manual: demoPos.manual || [] },
           });
         } catch (e) { /* 静默忽略，不打扰主流程 */ }
       }, []);
@@ -235,8 +235,8 @@ window.__ModuleLoader__.load({
               applyQuotes(q, pf);
               setDualPos(dp
                 ? {
-                    live: { program: dp.live.positions || [], manual: [] },
-                    demo: { program: dp.demo.positions || [], manual: [] },
+                    live: { program: dp.live.positions || [], manual: dp.live.manual || [] },
+                    demo: { program: dp.demo.positions || [], manual: dp.demo.manual || [] },
                   }
                 : { live: emptyBucket(), demo: emptyBucket() });
             }
@@ -348,7 +348,7 @@ window.__ModuleLoader__.load({
       // ---- 双盘展示 ----
       // 每个板块 = 原窗口样式复制一份（头部 + 该盘列表）：上=实盘，下=模拟盘。
       // 板块只用文字标识盘别（「实盘」「模拟盘」徽标 + 头部文字），不靠颜色区分数据来源。
-      // bucket: 'program'（程序仓，默认）；manual 桶恒为空、不再渲染（2026-12-03 用户要求手动仓不显示）。
+      // bucket: 'program'（程序仓，默认）；'manual'（手动仓，仅当设置页勾选「显示手动仓」时后端才返回）。
       const boardRows = (modeKey, bucket = 'program') => {
         const bucketObj = dualPos[modeKey] || {};
         const posList = bucket === 'manual'
@@ -473,11 +473,17 @@ window.__ModuleLoader__.load({
       };
 
       // 单个板块：原头部样式 + 原列表样式，只把数据换成该盘的那一份。
-      // 只显示程序仓（手动仓已按 2026-12-03 用户要求移除，子区块小标题也删掉）。
+      // 仓位显示口径由后端 config.view 决定（默认只显示程序仓；手动加仓已并入程序仓张数）。
+      // 手动仓只有在设置页勾选「显示手动仓」时后端才会返回，这里才渲染对应子区块。
       const board = (modeKey, label, accent, bg, isFirst) => {
         const progList = boardRows(modeKey, 'program');
+        const manList = boardRows(modeKey, 'manual');
         const progU = boardUpl(modeKey, 'program');
-        const allCount = progList.length;
+        const manU = boardUpl(modeKey, 'manual');
+        // 头部总盈亏 = 程序仓 + 手动仓（手动仓已显示时一并计入）。
+        const uplTotal = progU.total + manU.total;
+        const uplHas = progU.has || manU.has;
+        const allCount = progList.length + manList.length;
         return h('div', {
           key: modeKey,
           style: isFirst ? boardStyle : { ...boardStyle, marginTop: 8 },
@@ -495,13 +501,13 @@ window.__ModuleLoader__.load({
               h('span', { style: { fontSize: 11, opacity: .8 } }, `· ${allCount}`)),
             h('span', { style: { display: 'flex', gap: 8, alignItems: 'center', width: 132, flexShrink: 0, justifyContent: 'flex-start' } },
               h('span', {
-                style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: progU.has ? 1 : .55, textAlign: 'left' },
-                title: zh ? '程序仓未实现总盈亏' : 'Program unrealized PnL',
+                style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: uplHas ? 1 : .55, textAlign: 'left' },
+                title: zh ? '未实现总盈亏（程序仓+手动仓）' : 'Unrealized PnL (program + manual)',
               },
                 (zh ? '总盈亏 ' : 'UPL '),
-                progU.has
-                  ? h('span', { style: { color: progU.total >= 0 ? '#f6465d' : '#2ebd85', fontWeight: 600 } },
-                      (progU.total >= 0 ? '+' : '') + progU.total.toFixed(2))
+                uplHas
+                  ? h('span', { style: { color: uplTotal >= 0 ? '#f6465d' : '#2ebd85', fontWeight: 600 } },
+                      (uplTotal >= 0 ? '+' : '') + uplTotal.toFixed(2))
                   : h('span', { style: { opacity: .5 } }, '—')),
             )   // 关闭右侧 span
           ),    // 关闭头部 div
@@ -521,12 +527,19 @@ window.__ModuleLoader__.load({
                 h('span', { style: { textAlign: 'right' } }, zh ? '浮盈' : 'UPL')
               )
             : null,
-          // 程序仓列表（手动仓一律不显示，2026-12-03 用户要求；子区块小标题也按要求删掉）
+          // 程序仓列表（子区块小标题按要求删掉）
           h('div', { style: { padding: '2px 0 6px' } },
             progList.length === 0
               ? h('div', { style: { padding: '6px 10px', opacity: .55, fontSize: 10 } },
                   zh ? '暂无程序持仓' : 'No program positions')
               : progList.map((r, idx) => rowNode(r, idx, modeKey))),
+          // 手动仓子区块：只有设置页勾选「显示手动仓」且确有手动仓时才出现。
+          manList.length
+            ? h('div', { style: { padding: '0 0 6px' } },
+                h('div', { style: { padding: '2px 10px', opacity: .6, fontSize: 10 } },
+                  zh ? '手动仓' : 'Manual'),
+                manList.map((r, idx) => rowNode(r, idx, modeKey + '_m')))
+            : null,
         );
       };
 
