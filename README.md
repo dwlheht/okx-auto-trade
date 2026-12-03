@@ -132,6 +132,8 @@ okx-auto-trade/
     ├── partial.js    # 部分止盈：浮盈达阈值时 reduceOnly 平掉一部分
     ├── regime.js     # 行情状态诊断（趋势/震荡/蓄势/急变四态）+ 策略适配度
     ├── adaptive-share.js # 跨进程共享自适应决策：live 写入、demo 跟随
+    ├── trade-sync.js  # 同步开单共享成交意图：live 写、demo 读、幂等游标
+    ├── trade-sync-signal.js # 同步跟随信号：语义抄实盘，张数按跟随盘预算重算
     ├── event_merge.js # 事件流水双盘合并（实盘+模拟盘按时间倒序）
     ├── loops.js      # 循环状态纯函数：进程存活判断、状态解析、启动对账
     ├── profiles.js   # 实盘 / 模拟盘两份配置分开保存
@@ -143,7 +145,7 @@ okx-auto-trade/
     ├── backtest.mjs  # 离线回测基座（不连网、不下单、不读写凭据）
     ├── version.js    # 版本号单一事实源（读 package.json；校验/递增纯函数）
     ├── cli.js        # 独立运行入口 status/matrix/preset/check/doctor/watch/trade
-    └── _test_*.mjs   # 离线单测（29 个测试文件，共 669 项断言）
+    └── _test_*.mjs   # 离线单测（覆盖策略/风控/预算/同步开单等，全量 npm test 一键回归）
 ```
 
 ## 硬门禁（默认全关，安全边界）
@@ -244,6 +246,16 @@ node engine/cli.js --config config.json trade        # 常驻自动买卖
   - `engine.allowHedge`（「允许同币种多空并存」）：true 时 `decide()` 不再 close-first，同标的多空可并存；同向仍只持一笔。
 - **`mode` 与 `dryRun` 是两件事**：`mode` 决定走哪套接口（live=实盘真钱 / demo=沙盒假钱），`dryRun` 决定是否真实下单。推荐组合：`live+ false`（真钱真下单）、`demo + false`（沙盒真实下单，能看持仓/成交/盈亏）。
 - **面板手动重启不会自动恢复循环**：走外部启动路径不触发 `index.js` 的版本升级恢复逻辑；发版触发的自动重启才恢复。
+
+## 同步开单（实盘主导 · 模拟盘跟随，验证策略有效性）
+
+设置页「同步开单」卡，一个开关同时写两盘（`POST /api/trade-sync {enabled}`），**默认关闭**（关闭时两盘各自独立扫描，原行为不变）。
+
+- **开启后**：实盘（writer）照原策略独立决策下单，每次真实成交后把成交意图（方向、策略、止损止盈语义）写到共享文件 `data/shared/trade-sync-orders.json`；模拟盘（reader）停止自身扫描，只消费未跟随过的实盘订单，在相同时刻、相同方向、相同策略跟随开仓。
+- **张数按跟随盘自己的预算缩放**：跟随者用 `computeSize` 按自己的 `engine.budgetUsd` 重算张数（实盘 100 / 模拟盘 1000 USDT 时，模拟盘张数约为实盘 10 倍），绝不照抄实盘金额。止损止盈百分比抄实盘那根 K 线的 ATR 归一化值，触发价按跟随者当前价重算。
+- **绝不绕过安全边界**：跟随信号回到 `tradeOnce` 走与本盘正常信号完全相同的预算闸、风控、`scope` 越界、冷却、挂单/成交防重、可用余额、AI 否决门等全部链路；现货只做多、期权只做买方、fail-closed 全部保留。被拒的订单不写游标，下一轮继续尝试（不会因暂时拒单就永久丢失）。
+- **幂等去重**：以实盘 `clOrdId` 为唯一 id，跟随成功后写游标 `data/shared/trade-sync-cursor.json`，重启/多轮不会重复跟单；共享记录带 TTL（默认 60 秒），过期不再跟随（避免补一堆积压旧单）。
+- **用途**：让两盘在同一策略、同一时刻、同一方向开仓，便于对照两盘盈亏曲线验证策略有效性（张数按各自预算缩放，收益率可直接比较）。
 
 ## 部分止盈（1.9.0）
 

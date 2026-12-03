@@ -274,6 +274,8 @@ function profilesView() {
       scopeCount: Object.values(c.scope?.sectors || {}).reduce((n, a) => n + (Array.isArray(a) ? a.length : 0), 0),
       // 该盘是否允许同币种多空并存（前端勾选框状态来源）。
       allowHedge: c.engine?.allowHedge === true,
+      // 同步开单开关（实盘主导、模拟盘跟随）；两盘各自读，便于前端核对是否都开启。
+      tradeSyncEnabled: c.engine?.tradeSync?.enabled === true,
     };
   };
   return {
@@ -325,6 +327,44 @@ function setProfileBudget(profileId, value) {
     // 兼容旧前端字段：now 表示热更新，不再需要重启循环。
     needRestart: false,
     running: loopAlive(kind),
+    profiles: profilesView(),
+  };
+}
+
+// ---------------- 同步开单开关（实盘主导、模拟盘跟随） ----------------
+// 两盘必须同时开启才有意义：live 写共享订单、demo 读并跟随。
+// 关键：只改 engine.tradeSync.enabled 一个字段，绝不碰其它配置/预算/风控；
+// 若改的是当前生效盘，同步 config.json；无论哪盘都重建运行副本（下一轮即生效）。
+function setTradeSync(enabled) {
+  const on = enabled === true;
+  const p = readProfilesSafe();
+  for (const id of PROFILE_IDS) {
+    const cur = p[id] || {};
+    const eng = { ...(cur.engine || {}) };
+    eng.tradeSync = { ...(eng.tradeSync || {}), enabled: on };
+    p[id] = { ...cur, engine: eng };
+  }
+  writeProfiles(PROFILES_FILE, p);
+
+  const cur = readConfig();
+  const active = activeProfileId(cur);
+  const next = structuredClone(cur);
+  next.engine = {
+    ...(next.engine || {}),
+    tradeSync: { ...(next.engine?.tradeSync || {}), enabled: on },
+  };
+  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
+
+  const refreshed = {};
+  for (const id of PROFILE_IDS) {
+    const r = buildRunConfig(id);
+    refreshed[id] = r.ok;
+  }
+  return {
+    ok: true, enabled: on,
+    configSynced: true,
+    runConfigUpdated: refreshed,
     profiles: profilesView(),
   };
 }
@@ -2154,6 +2194,11 @@ const server = http.createServer(async (req, res) => {
         try {
           const r = setProfileBudget(body?.profile, body?.budgetUsd);
           return send(res, 200, r);
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/trade-sync') {
+        try {
+          return send(res, 200, setTradeSync(body?.enabled === true));
         } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }
 

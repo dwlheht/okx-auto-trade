@@ -8,8 +8,9 @@
 //   3) 下单前统一把止损止盈挂上（slTriggerPx / tpTriggerPx），不是裸市价单
 //   4) 只用「程序自己的仓位」算已用敞口 —— 用户手工开的仓既不计额度、也不阻拦程序
 //   5) 新增 engine.budgetUsd 硬上限：程序累计占用保证金不能超过这笔钱
-import { preflight, isAllowedInstType, deriveRiskCaps, reloadLoopConfig, ALLOWED_INST_TYPES } from './config.js';
-import { scanDetailed, equityOf } from './strategy.js';
+import { preflight, isAllowedInstType, deriveRiskCaps, reloadLoopConfig, ALLOWED_INST_TYPES, resolveTdMode } from './config.js';
+import { scanDetailed, equityOf, contractSpec, lastPrice, underlyingUsdOf } from './strategy.js';
+import { computeSize, computeOptionSize } from './sizing.js';
 import { riskCheck } from './risk.js';
 import { trade, account } from './okx.js';
 import { emit, alert } from './events.js';
@@ -19,7 +20,13 @@ import { budgetOf, budgetCheck, sizingEquityOf, readLedger, writeLedger, reconci
 import { decide, closePlan, normalizePosSide } from './position.js';
 import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
-import { contractSpec, lastPrice } from './strategy.js';
+
+// 同步开单（实盘主导、模拟盘跟随）：共享订单的读写与幂等去重。
+import {
+  syncRole, writeSharedOrders, readSharedOrders, readSyncCursor, writeSyncCursor,
+  pendingFollowOrders, orderSyncId, writerAppend,
+} from './trade-sync.js';
+import { buildFollowSignal } from './trade-sync-signal.js';
 
 import { aiGateSync } from './ai.js';
 import {
@@ -487,16 +494,55 @@ export function tradeOnce(config, { limiter } = {}) {
   //    同时把「程序已用名义 / 剩余可用保证金」透传下去，按剩余额度收窄张数。
   const remainBudgetMargin = bud.ok ? Math.max(0, bud.budget - rec.margin) : undefined;
   const sizingEquity = sizingEquityOf(bud.ok ? bud.budget : null, eq.ok ? eq.equity : null);
-  const detailed = scanDetailed(config, targets, {
-    equity: sizingEquity,
-    currentNotional: rec.notional,
-    maxMargin: remainBudgetMargin,
-  });
-  const signals = detailed.signals;
+
+  // 同步开单（用户 m31930）：实盘主导、模拟盘跟随、跟随者按自己预算算张数。
+  //   - writer（live）：照常独立扫描下单，下单成功后把成交意图写共享文件。
+  //   - reader（demo）：跳过自身独立扫描，改为消费实盘共享订单，转成自己的 signal
+  //     （方向/策略语义抄实盘，张数按自己预算重算），再走下面完全相同的风控/预算/门禁链路。
+  //   - off（默认）：完全沿用原逻辑，零行为变化。
+  const role = syncRole(config);
+  let signals = [];
+  let skips = [];
+  let followCursor = null;   // reader 本轮游标（seen + 成功跟随的 id）
+  if (role === 'reader') {
+    const shared = readSharedOrders(config);
+    const cursor = readSyncCursor(config);
+    const pending = pendingFollowOrders(shared, cursor);
+    followCursor = pending.seen;
+    const targetIds = new Set(targets.map((t) => String(t.instId).toUpperCase()));
+    for (const ord of pending.orders) {
+      const oid = orderSyncId(ord);
+      // 只跟随本盘交易范围内的标的（安全边界，越界不跟）。
+      if (!targetIds.has(String(ord.instId).toUpperCase())) {
+        emit(config, 'sync_follow_skip', { id: oid, instId: ord.instId, reason: '标的不在本盘交易范围' });
+        continue;
+      }
+      const built = buildFollowSignal(config, ord, {
+        sizingEquity, currentNotional: rec.notional, maxMargin: remainBudgetMargin,
+      });
+      if (built.skip) {
+        emit(config, 'sync_follow_skip', { id: oid, instId: ord.instId, reason: built.skip });
+        continue;
+      }
+      signals.push(built.signal);
+    }
+    summary.syncRole = 'reader';
+    summary.syncPending = pending.orders.length;
+    if (!shared.ok) summary.syncReadReason = shared.reason;
+  } else {
+    const detailed = scanDetailed(config, targets, {
+      equity: sizingEquity,
+      currentNotional: rec.notional,
+      maxMargin: remainBudgetMargin,
+    });
+    signals = detailed.signals;
+    skips = detailed.skips;
+    summary.syncRole = role; // 'writer' 或 'off'
+  }
   summary.signals = signals.length;
-  summary.skips = detailed.skips.length;
-  if (detailed.skips.length) {
-    emit(config, 'scan_skips', { skips: detailed.skips.slice(0, 20) });
+  summary.skips = skips.length;
+  if (skips.length) {
+    emit(config, 'scan_skips', { skips: skips.slice(0, 20) });
   }
 
   const rate = limiter || makeRateLimiter(Number(config.risk?.maxOrdersPerMinute) || 5);
@@ -840,6 +886,29 @@ export function tradeOnce(config, { limiter } = {}) {
       ordId: ord?.ordId || ord?.clOrdId || null, clOrdId,
     });
 
+    // 同步开单·writer：实盘真实成交后，把成交意图写共享文件供模拟盘跟随。
+    //   - 用 clOrdId 作全局唯一 id（跟随者据此幂等去重）；
+    //   - 带策略语义（slPct/tpPct/slBasis/partialPct），让跟随者复现同一策略；
+    //   - 只写方向/语义，不写金额 —— 跟随者按自己预算重算张数。
+    //   - reader 下的单不会走到这里写共享（syncRole 校验 + 下面 followCursor 只更新游标）。
+    if (role === 'writer') {
+      const sw = writerAppend(config, {
+        id: clOrdId, clOrdId, ordId: ord?.ordId || ord?.clOrdId || null,
+        instId: s.instId, instType: s.instType, side: s.side, posSide: s.posSide,
+        strategyId: s.strategyId ?? null, tier: s.tier ?? null,
+        slPct: s.slPct ?? null, tpPct: s.tpPct ?? null,
+        slBasis: s.slBasis || 'pct', partialPct: s.partialPct ?? null,
+        refPrice: s.refPrice ?? null, ts: new Date().toISOString(),
+      });
+      if (!sw.ok) emit(config, 'sync_write_error', { instId: s.instId, reason: sw.reason });
+      else summary.syncWritten = (summary.syncWritten || 0) + 1;
+    }
+    // 同步开单·reader：跟随成功，把该订单 id 并入本轮游标（轮末统一写回，防重复跟单）。
+    if (role === 'reader' && s._syncId && followCursor) {
+      if (!followCursor.includes(s._syncId)) followCursor.push(s._syncId);
+      summary.syncFollowed = (summary.syncFollowed || 0) + 1;
+    }
+
     // 下单成功后登记同币冷却时间戳（本轮内内存、轮末统一落盘），
     // 防止同一根 K 线内/接下来 N 分钟再次对同币开新仓。
     if (og.cooldownMs > 0) {
@@ -896,6 +965,13 @@ export function tradeOnce(config, { limiter } = {}) {
   if (cooldownDirty) {
     const cw = writeCooldowns(config, cooldownState);
     if (!cw.ok) emit(config, 'cooldown_write_error', { error: cw.error });
+  }
+  // 同步开单·reader：本轮有跟随成功 → 写回游标（含新成功的 id），防下一轮重复跟单。
+  // 只在真正下单成功后才记入（followCursor 仅在下单成功分支 push），被风控/预算拒的
+  // 订单不写游标 → 下一轮继续尝试，绝不一笔跟单因暂时拒单就永久丢失。
+  if (role === 'reader' && followCursor && summary.syncFollowed > 0) {
+    const cw = writeSyncCursor(config, followCursor);
+    if (!cw.ok) emit(config, 'sync_cursor_write_error', { reason: cw.reason });
   }
 
   summary.programOwnMarginAfter = ownMargin;

@@ -4,7 +4,7 @@ description: "Use when the user asks to build, configure, run, or debug OKX auto
 license: MIT
 metadata:
   author: local
-  version: "2.12.11"
+  version: "2.13.0"
   agent:
     requires:
       bins: ["okx"]
@@ -24,6 +24,10 @@ metadata:
 **版本号规则**（`docs/VERSIONING.md`，单一事实源是 `package.json` 的 `version`）：三段式 `<主>.<次>.<修>`，两个小数点分隔、纯数字、不带 `v` 前缀。**大版本更新改第一段**（不兼容变更，次/修归零）、**功能更新改中间段**（向后兼容的新能力，修归零）、**bug 修复改最后一段**。只递增不回退，不用日期当版本。改版本只改 `package.json`，界面页脚/`engine/version.js` 的 `VERSION`/skill 元数据都由它派生；`engine/_test_version.mjs` 会强制校验一致性。
 
 用户已确认的边界（不是 `[待补充]`）：**交易范围四类型可配置**——永续 `SWAP` / 交割 `FUTURES` / 现货 `SPOT` / 期权 `OPTION` 四类在设置页「交易范围」卡各自勾选是否纳入自动买卖（`scope.allowedInstTypes`，默认前三类开、期权关，可收窄）；**期权自 2026-12-02 起可纳入自动买卖，但只做买方**（买入开仓 / 卖出平仓、限价单、不设杠杆；卖方一律拒）。**盯盘货币可自定义增删**，交易目标 = `scope.sectors ∪ 盯盘里类型在交易范围内的`。
+
+## 同步开单（实盘主导 · 模拟盘跟随，验证策略有效性）
+
+设置页「同步开单」卡，一个开关同时写两盘（`POST /api/trade-sync {enabled}`，两盘必须一致才生效），**默认关闭**（关闭时原行为不变）。开启后：实盘（writer）照原策略独立下单，每次成交把成交意图（方向/策略/止损止盈语义）写共享文件 `data/shared/trade-sync-orders.json`；模拟盘（reader）停止自身扫描，只跟随未处理过的实盘订单，同方向同策略同刻开仓。张数按跟随盘自己的 `engine.budgetUsd` 用 `computeSize` 重算（绝不照抄实盘金额），收益率可直接对照两盘曲线验证策略。跟随信号回到 `tradeOnce` 走全部风控/预算/`scope`/冷却/AI 门链路，现货只做多、期权只买方、fail-closed 全保留。以 `clOrdId` 幂等去重，游标 `data/shared/trade-sync-cursor.json`，TTL 默认 60 秒。核心模块：`engine/trade-sync.js`（共享读写/角色/游标）、`engine/trade-sync-signal.js`（跟随信号构建）、`engine/trader.js`（writer 写/reader 消费）；测试 `engine/_test_trade_sync.mjs`、`engine/_test_trade_sync_signal.mjs`。
 
 ## 硬规则（先读）
 

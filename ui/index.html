@@ -469,6 +469,18 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="note" style="margin-top:8px">endpoint 白名单：https:// 或 http://127.0.0.1 / http://localhost（本地模型）。白名单外的地址不会被调用。</div>
   </div>
 
+  <div class="card">
+    <h2>同步开单 <span class="hint">实盘主导 · 模拟盘跟随 · 默认关闭</span></h2>
+    <div class="note" style="margin-bottom:10px">开启后：实盘按原策略独立下单，每次成交同步给模拟盘；模拟盘停止自身扫描，只在相同时刻、相同方向、相同策略跟随开仓。张数各按自己预算缩放（实盘 100 / 模拟盘 1000 USDT），用于验证策略有效性。方向/止损止盈语义抄实盘，下单仍走本盘全部风控与预算闸，绝不绕过安全边界。关闭则两盘各自独立扫描（原行为）。</div>
+    <div class="row" style="margin-bottom:10px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input id="f_sync_enabled" type="checkbox"> 启用同步开单（两盘同时生效）
+      </label>
+      <span class="note" id="syncMsg"></span>
+    </div>
+    <div class="note" id="syncState" style="margin-top:6px"></div>
+  </div>
+
   <details class="card" id="rawCard">
     <summary>原始配置 <span class="hint">直接编辑 config.json</span></summary>
     <textarea id="f_raw" spellcheck="false" style="min-height:200px;margin-top:12px"></textarea>
@@ -1523,6 +1535,20 @@ function fillForm(c){
   const aif = g('f_ai_failMode'); if(aif) aif.value = (ai.failMode==='open') ? 'open' : 'closed';
   const aic = g('f_ai_cooldownMs'); if(aic && aic !== document.activeElement) aic.value = typeof ai.cooldownMs==='number' ? ai.cooldownMs : '';
   const ait = g('f_ai_timeoutMs'); if(ait && ait !== document.activeElement) ait.value = typeof ai.timeoutMs==='number' ? ai.timeoutMs : '';
+  // 同步开单：开关回显当前生效盘，状态行显示两盘是否都启用（两盘必须一致才真正生效）。
+  const tsEl = g('f_sync_enabled');
+  if(tsEl) tsEl.checked = c.engine?.tradeSync?.enabled === true;
+  const stEl = g('syncState');
+  if(stEl){
+    const items = (PROFILES?.items||[]).filter(x=>x.id==='live'||x.id==='demo');
+    if(items.length===2){
+      const liveOn = items.find(x=>x.id==='live')?.tradeSyncEnabled === true;
+      const demoOn = items.find(x=>x.id==='demo')?.tradeSyncEnabled === true;
+      stEl.textContent = `实盘：${liveOn?'已开启(主导)':'未开启'} · 模拟盘：${demoOn?'已开启(跟随)':'未开启'}` +
+        (liveOn && demoOn ? ' —— 两盘一致，同步生效' : ' —— 需两盘同时开启才生效');
+      stEl.className = 'note' + (liveOn && demoOn ? '' : ' warn');
+    } else { stEl.textContent = ''; }
+  }
   ENGINE_MODE = engineModeOf(c.engine, c.mode); paintEngineMode();
   // 实盘/模拟盘预算：分别从 profiles 里读，两份独立、互不影响。
   // 正在输入时不要覆盖（自动刷新会把半截数字冲掉）。
@@ -1883,6 +1909,23 @@ async function autoSaveConfig(){
     showMsg('cfgMsg','⚠ 自动应用失败: '+e.message+'（请点「保存配置」重试）',false);
   }
 }
+// 同步开单开关独立保存：必须两盘同时改，走专用 /api/trade-sync，
+// 不能并入 buildConfigFromForm（那只写当前生效盘，会导致两盘不一致）。
+async function saveTradeSync(){
+  const el = document.getElementById('f_sync_enabled');
+  const msg = document.getElementById('syncMsg');
+  if(!el) return;
+  const on = el.checked === true;
+  try{
+    const r = await post('/api/trade-sync',{enabled:on});
+    if(!r.ok) throw new Error(r.error||'保存失败');
+    if(r.profiles) PROFILES = r.profiles;
+    if(CUR && r.configSynced !== false) CUR.engine = { ...(CUR.engine||{}), tradeSync: { ...(CUR.engine?.tradeSync||{}), enabled: on } };
+    if(msg){ msg.textContent = on ? '✓ 已开启：实盘主导、模拟盘跟随' : '✓ 已关闭：两盘各自独立'; msg.style.color = ''; }
+    await loadState();
+  }catch(e){ if(msg){ msg.textContent = '保存失败: '+e.message; msg.style.color = 'var(--bad,#f6465d)'; } }
+}
+
 function bindAutoSave(){
   const ids = [
     ...RISK_KEYS.map(k=>'f_rk_'+k),
@@ -1896,6 +1939,9 @@ function bindAutoSave(){
     // change：数字框失焦/回车、下拉选择、复选框切换时触发，表示「改完了」。
     el.addEventListener('change', scheduleAutoSave);
   }
+  // 同步开关独立绑定（两盘同时写，不走单盘 /api/config）
+  const syncEl = document.getElementById('f_sync_enabled');
+  if(syncEl) syncEl.addEventListener('change', saveTradeSync);
 }
 
 // ---------- 行情首页（合约 / 现货 切换 + 主流/关注 + 涨跌%） ----------

@@ -278,6 +278,17 @@ export function defaultConfig() {
       // 低频心跳间隔（毫秒）：交易循环每隔这么久写一条 heartbeat 事件，证明进程还活着。
       // 默认 5 分钟；设 0 关闭。只记事件、不下单、不影响交易逻辑。
       heartbeatMs: 300000,
+      // 同步开单（用户 m31930）：实盘主导、模拟盘跟随、验证策略有效性。
+      //   默认关闭（enabled=false），零行为变化。开启后：
+      //     - live（writer）：照常独立扫描下单，成交后写共享订单文件；
+      //     - demo（reader）：跳过自身扫描，只跟随实盘订单（方向/策略一致，张数按自己预算算）。
+      //   sharePath/cursorPath 用相对路径（相对于插件 cwd），两盘各自可配游标避免互相干扰。
+      tradeSync: {
+        enabled: false,
+        sharePath: './data/shared/trade-sync-orders.json',
+        cursorPath: './data/shared/trade-sync-cursor.json',
+        ttlMs: 60000,
+      },
       cliCommand: 'okx',   // 官方 CLI 可执行名；Windows 可改为 okx.cmd
       timeoutMs: 20000,
     },
