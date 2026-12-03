@@ -1378,16 +1378,12 @@ async function loadPositions(){
     // 过滤浮点残差仓位（平仓后 ~1e-15 的残留张数，既不可平也会显示成 7.105427357601002e-15）
     const list = ((r && Array.isArray(r.positions)) ? r.positions : [])
       .filter(p => Math.abs(Number(p.pos) || 0) >= 1e-8);
-    // 手动仓：程序仓之外的交易所持仓（后端按 instId|posSide 差额识别，标 source=manual）。
-    // 2026-12-03 用户要求「我的仓位和悬浮窗分仓显示」：程序仓与手动仓分开、实盘与模拟盘分开。
-    const manualList = ((r && Array.isArray(r.manual)) ? r.manual : [])
-      .filter(p => Math.abs(Number(p.pos) || 0) >= 1e-8);
     // 折线图轮询池：程序仓位币种。币种集合变了才重新选图，避免每轮都拉 K 线。
     const before = PROG_POS.map(p=>p.instId).join(',');
     PROG_POS = list;
     const after = PROG_POS.map(p=>p.instId).join(',');
     const poolChanged = before !== after;
-    if(!list.length && !manualList.length){
+    if(!list.length){
       box.innerHTML = '<tr><td colspan="8" class="note">（空 · 当前无持仓）</td></tr>';
       if(poolChanged) await syncChart();
       return;
@@ -1399,7 +1395,7 @@ async function loadPositions(){
         (MKT[k]||[]).forEach(i=>{ if(i && i.instId && i.last!=null) priceMap[i.instId]=i.last; });
       });
     }
-    const renderRow = (p, isManual) => {
+    const renderRow = (p) => {
       const side = String(p.posSide||'').toLowerCase()==='short' ? '空' : '多';
       const sideCls = side==='空' ? 'down' : 'up';
       const upl = Number(p.upl);
@@ -1427,10 +1423,8 @@ async function loadPositions(){
       const modeKey = (p.mode === 'demo') ? 'demo' : 'live';
       const modeColor = modeKey === 'demo' ? '#4a9eff' : '#f6465d';
       const modeTxt = modeKey === 'demo' ? '模拟盘' : '实盘';
-      // 手动仓：程序不代管 → 标「手动」、不提供平仓按钮（平仓请到交易所操作）。
-      const actionHtml = isManual
-        ? '<span class="mini" style="color:#8a90a0" title="手动仓由交易所管理，程序不会平">手动</span>'
-        : `<button class="ghost" style="padding:2px 6px;font-size:11px;color:#f6465d;border-color:#f6465d55"
+      // 只显示程序仓，一律提供平仓按钮（含 ⚠补记的历史程序仓，程序代管）。
+      const actionHtml = `<button class="ghost" style="padding:2px 6px;font-size:11px;color:#f6465d;border-color:#f6465d55"
             onclick="event.stopPropagation();closePosition('${esc(p.instId)}','${esc(p.posSide)}','${modeKey}')">平仓</button>`;
       return `<tr class="mktrow${CHART.instId===p.instId?' on':''}" data-inst="${esc(p.instId)}"
         data-posside="${esc(p.posSide)}" data-mode="${modeKey}"
@@ -1444,17 +1438,15 @@ async function loadPositions(){
         <td style="text-align:right;white-space:nowrap">${uplHtml}</td>
         <td style="text-align:center">${actionHtml}</td></tr>`;
     };
-    // 四分组：程序仓(实盘/模拟盘) + 手动仓(实盘/模拟盘)，每组带小标题。
-    const group = (title, color, arr, isManual) => {
+    // 只显示程序仓（实盘/模拟盘两组，⚠补记仓保留），手动仓一律不显示（2026-12-03 用户要求）。
+    const group = (title, color, arr) => {
       if(!arr.length) return '';
       return `<tr><td colspan="8" style="padding:4px 8px;margin-top:4px;font-size:11px;font-weight:600;color:${color};background:#ffffff08;border-left:3px solid ${color}">${title} <span class="mini" style="color:#8a90a0;font-weight:400">${arr.length} 笔</span></td></tr>`
-        + arr.map(p => renderRow(p, isManual)).join('');
+        + arr.map(p => renderRow(p)).join('');
     };
     box.innerHTML =
-      group('程序仓 · 实盘', '#f6465d', list.filter(p=>p.mode!=='demo'), false)
-      + group('程序仓 · 模拟盘', '#4a9eff', list.filter(p=>p.mode==='demo'), false)
-      + group('手动仓 · 实盘', '#f6465d', manualList.filter(p=>p.mode!=='demo'), true)
-      + group('手动仓 · 模拟盘', '#4a9eff', manualList.filter(p=>p.mode==='demo'), true);
+      group('程序仓 · 实盘', '#f6465d', list.filter(p=>p.mode!=='demo'))
+      + group('程序仓 · 模拟盘', '#4a9eff', list.filter(p=>p.mode==='demo'));
     // 窄容器自适应（设置页侧栏里表格不能横向溢出）
     try{ watchNarrow(box.closest('.card')); }catch(e){}
     // 仓位币种集合变了 → 重选折线图标的（只换标的，不额外拉行情）
