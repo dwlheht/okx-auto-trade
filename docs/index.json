@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.14.0",
+          "publishTimestamp": 1796277602,
+          "changelog": "分仓显示 + 手动挂单同币种同方向暂停自动开单：我的仓位与悬浮窗均按实盘/模拟盘 × 程序仓/手动仓两维分块，手动仓只读不代管；自动下单前挂单检查由同 instId 一刀切改为按方向精确匹配——开多只拦同向 buy/long 挂单、开空只拦 sell/short，反方向与其他币种放行，方向全缺 fail-closed 保守拦。新增 21 项测试全量 1054 项通过。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "2d3c47cd4f029e0453227b9fc785fe9e4f5ec78b"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.13.1",
           "publishTimestamp": 1796273631,
           "changelog": "我的仓位混入手动仓修复：补显示分支从滞后成交缓存算敞口，新增实仓交叉验证 exposureMatchesExchange（容差 max(0.02,净额×2%)），程序净额与交易所实仓张数不一致/缺失/为0 一律不补，杜绝手动仓/已平仓被复活成程序仓；同步开单设置卡挪到实盘「运行模式」下方。新增10项测试全量绿。",
