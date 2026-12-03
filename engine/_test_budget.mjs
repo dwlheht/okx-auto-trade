@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_LEDGER, budgetOf, budgetCheck, sizingEquityOf, ledgerPath, readLedger, writeLedger,
-  reconcile, makeClOrdId, netOwnFromFills, programExposureFromFills, programExposureMargin, applyCloseToLedger, PROGRAM_CL_ORD_PREFIX,
+  reconcile, makeClOrdId, netOwnFromFills, programExposureFromFills, programExposureMargin, applyCloseToLedger, exposureMatchesExchange, PROGRAM_CL_ORD_PREFIX,
   LEDGER_GRACE_MS,
 } from './budget.js';
 import { computeSize } from './sizing.js';
@@ -486,6 +486,21 @@ console.log('[11] 单笔风险基数按额度闸 budgetUsd（2026-12-03 用户�
 }
 
 rmSync(TMP, { recursive: true, force: true });
+
+console.log('[12] 补显示交叉验证 exposureMatchesExchange（2026-12-03 手动仓误算）');
+{
+  ok('净额=实仓 → 可信', exposureMatchesExchange(2.03, 2.03).ok === true);
+  ok('浮点残差 2.0300000000000002 vs 2.03 → 可信', exposureMatchesExchange(2.0300000000000002, 2.03).ok === true);
+  ok('取整差 1.13 vs 1.1301 → 可信（容差 0.02）', exposureMatchesExchange(1.13, 1.1301).ok === true);
+  // 事故案例：程序净额 1.13、实仓 1.8（合并了手动仓 0.67）→ 不可信，不补显示。
+  ok('程序净额 1.13、实仓 1.8（混入手动仓）→ 拒', exposureMatchesExchange(1.13, 1.8).ok === false);
+  ok('程序净额 2.03、实仓 2.7（混入手动仓）→ 拒', exposureMatchesExchange(2.03, 2.7).ok === false);
+  ok('有净额但实仓为 0（网页已手动平掉）→ 拒', exposureMatchesExchange(1.13, 0).ok === false);
+  ok('实仓找不到（null）→ 拒', exposureMatchesExchange(1.13, null).ok === false);
+  ok('净额为 0 → 拒', exposureMatchesExchange(0, 1.8).ok === false);
+  ok('大仓 100 vs 102（2% 容差内）→ 可信', exposureMatchesExchange(100, 102).ok === true);
+  ok('大仓 100 vs 103（超 2%）→ 拒', exposureMatchesExchange(100, 103).ok === false);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

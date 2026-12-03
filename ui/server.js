@@ -39,7 +39,7 @@ import {
 } from '../engine/authfix.js';
 import { VERSION } from '../engine/version.js';
 import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
-import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger } from '../engine/budget.js';
+import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange } from '../engine/budget.js';
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
@@ -772,6 +772,12 @@ function programPositions(config, snap) {
     if (isRecentlyClosed(closeConvergeStore, Date.now(), convergeMode, ex.instId, ex.posSide)) continue;
     // 从实盘行取开仓均价/盈亏/名义/保证金（拿不到就留空，不猜）
     const cands = liveRows.filter((r) => `${r.instId}|${r.posSide}` === key);
+    // 交叉验证：刷新前必须确认交易所实仓张数 ≈ 成交净额，否则不补显示。
+    // 成交缓存滞后约 15s，网页手动平掉程序仓后缓存里还是旧敞口，
+    // 旧版会把手动仓/已平仓"复活"成程序仓（2026-12-03「我的仓位又算进手动仓」）。
+    const bestMatch = cands.find((r) =>
+      exposureMatchesExchange(ex.netSz, r.pos ?? r.exchangePos).ok);
+    if (!bestMatch) continue;
     let best = null, bestDiff = Infinity;
     for (const r of cands) {
       const d = Math.abs(Number(r.pos) - Number(ex.netSz));

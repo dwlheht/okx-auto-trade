@@ -469,18 +469,6 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="note" style="margin-top:8px">endpoint 白名单：https:// 或 http://127.0.0.1 / http://localhost（本地模型）。白名单外的地址不会被调用。</div>
   </div>
 
-  <div class="card">
-    <h2>同步开单 <span class="hint">实盘主导 · 模拟盘跟随 · 默认关闭</span></h2>
-    <div class="note" style="margin-bottom:10px">开启后：实盘按原策略独立下单，每次成交同步给模拟盘；模拟盘停止自身扫描，只在相同时刻、相同方向、相同策略跟随开仓。张数各按自己预算缩放（实盘 100 / 模拟盘 1000 USDT），用于验证策略有效性。方向/止损止盈语义抄实盘，下单仍走本盘全部风控与预算闸，绝不绕过安全边界。关闭则两盘各自独立扫描（原行为）。</div>
-    <div class="row" style="margin-bottom:10px">
-      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input id="f_sync_enabled" type="checkbox"> 启用同步开单（两盘同时生效）
-      </label>
-      <span class="note" id="syncMsg"></span>
-    </div>
-    <div class="note" id="syncState" style="margin-top:6px"></div>
-  </div>
-
   <details class="card" id="rawCard">
     <summary>原始配置 <span class="hint">直接编辑 config.json</span></summary>
     <textarea id="f_raw" spellcheck="false" style="min-height:200px;margin-top:12px"></textarea>
@@ -516,6 +504,18 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       <label class="ck"><input type="checkbox" id="f_dryRun" onchange="toggleDryRun(this.checked)"><span>只演练（不真下单）</span></label>
       <label class="ck"><input type="checkbox" id="f_allowHedge" onchange="toggleHedge(this.checked)"><span>允许同币种多空并存</span></label>
     </div>
+  </div>
+
+  <div class="card">
+    <h2>同步开单 <span class="hint">实盘主导 · 模拟盘跟随 · 默认关闭</span></h2>
+    <div class="note" style="margin-bottom:10px">开启后：实盘按原策略独立下单，每次成交同步给模拟盘；模拟盘停止自身扫描，只在相同时刻、相同方向、相同策略跟随开仓。张数各按自己预算缩放（实盘 100 / 模拟盘 1000 USDT），用于验证策略有效性。方向/止损止盈语义抄实盘，下单仍走本盘全部风控与预算闸，绝不绕过安全边界。关闭则两盘各自独立扫描（原行为）。</div>
+    <div class="row" style="margin-bottom:10px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input id="f_sync_enabled" type="checkbox"> 启用同步开单（两盘同时生效）
+      </label>
+      <span class="note" id="syncMsg"></span>
+    </div>
+    <div class="note" id="syncState" style="margin-top:6px"></div>
   </div>
 
   <div class="card">

@@ -409,6 +409,21 @@ export function programExposureMargin(exposure, positionRows, opts = {}) {
   return { marginUsd, positions };
 }
 
+// 补显示（台账漏记、成交确认的敞口）必须有交易所真实持仓支撑：
+// 成交缓存滞后约 15s，程序仓被网页手动平掉后缓存里还是旧敞口，
+// 若不做实仓交叉验证就会把手动仓/已平仓"复活"成程序仓（2026-12-03「我的仓位又算进手动仓」）。
+// 特征：程序成交净额 ≈ 实仓张数才可信；若实仓合并了手动仓（净额 1.13、实仓 1.8），
+// 二者明显不等 → 不补显示。容差取 max(0.02 张, 净额×2%)：覆盖取整/浮点误差，
+// 远小于最小合法 lot 的合并量，不会放过手动仓。
+export function exposureMatchesExchange(netSz, exchangePosSz) {
+  const net = Math.abs(Number(netSz) || 0);
+  const actual = Math.abs(Number(exchangePosSz) || 0);
+  if (!(net > 0) || !(actual > 0)) return { ok: false, reason: '无净额或无实仓' };
+  const tol = Math.max(0.02, net * 0.02);
+  if (Math.abs(net - actual) <= tol) return { ok: true };
+  return { ok: false, reason: `敞口 ${net} 与实仓 ${actual} 不一致（容差 ${tol.toFixed(3)}）` };
+}
+
 // 显示层判存活：程序台账里的一笔仓位，是否应该在「我的仓位」显示。
 // 与 reconcile 同口径 fail-closed：只有「确实看到程序开仓+等量平仓，且交易所已无持仓」
 // 才隐藏；数据不足（成交窗口挤出/认领仓时间口径对不上）时，交易所实仓还在就保留显示。

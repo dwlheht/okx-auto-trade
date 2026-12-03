@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.13.1",
+          "publishTimestamp": 1796273631,
+          "changelog": "我的仓位混入手动仓修复：补显示分支从滞后成交缓存算敞口，新增实仓交叉验证 exposureMatchesExchange（容差 max(0.02,净额×2%)），程序净额与交易所实仓张数不一致/缺失/为0 一律不补，杜绝手动仓/已平仓被复活成程序仓；同步开单设置卡挪到实盘「运行模式」下方。新增10项测试全量绿。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "pending"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.13.0",
           "publishTimestamp": 1796271676,
           "changelog": "同步开单（实盘主导·模拟盘跟随）：新增设置页开关（两盘同写、默认关闭），实盘每笔真实成交把成交意图写共享文件，模拟盘停止自身扫描按跟随盘预算重算张数同步跟随开仓，幂等去重+TTL60s；跟随信号走完整风控/预算/scope/冷却/AI门链路，不绕过安全边界。新增两模块与50项测试，全量绿。",
