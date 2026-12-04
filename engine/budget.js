@@ -437,8 +437,17 @@ export function programPositionVisible(entry, fills, exchangeHasPos) {
   if (Array.isArray(fills)) {
     const openTs = Date.parse(e.originalTs || e.ts) || 0;
     const own = netOwnFromFills(fills, e.posSide, openTs);
-    // 确实平了：看到程序开仓 + 等量平仓，且交易所也没仓了 → 隐藏。
-    if (own.opened > 0 && own.closed >= own.opened && !hasExchange) return false;
+    // 确实平了：明确看到程序开仓 + 等量平仓（own.opened>0 且 closed>=opened）→ 隐藏。
+    // 2026-12-04 修复：这里原来还要求「交易所也没仓(!hasExchange)」才隐藏，导致
+    // 程序仓被平掉后、用户又在同一标的手动新开仓时，旧台账条目被 fail-closed 兜底
+    // 「交易所还有仓就显示」误保留 → 「我的仓位」把手动新仓当成程序仓显示。
+    // 真实案例：ETH 程序空 1.18 在 14:03 已平，用户 23:14 手动开空 2.77，
+    // 系统仍把 1.18 当程序仓显示，手动仓却因 showManualPositions=false 不显示 →
+    // 用户看到的「程序仓」其实是手动仓。既然成交已明确证明程序仓平了，就直接隐藏，
+    // 交易所里剩下的仓归手动仓口径（manualPositionsOf）处理。
+    // 注意：只有 opened>0（确实看到程序开仓成交）才敢这么判；opened===0 是数据不足，
+    // 仍走下面的 fail-closed 保留，避免成交窗口挤出时误隐藏真实程序仓。
+    if (own.opened > 0 && own.closed >= own.opened) return false;
     // 净额明确 > 0 → 显示。
     if (own.net > 0) return true;
     // net=0 但 opened===0（数据不足）且交易所仍有仓 → fail-closed 显示。

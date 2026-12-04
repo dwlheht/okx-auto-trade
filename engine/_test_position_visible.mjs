@@ -41,6 +41,22 @@ t('看到程序开仓+等量平仓 + 交易所无仓 → 隐藏', () => {
   assert.equal(programPositionVisible(closedEntry, fills, false), false);
 });
 
+console.log('[2b] 程序仓已平 + 用户手动新开同标的仓 → 隐藏旧台账条目（2026-12-04 修复）');
+t('程序开仓+等量平仓 + 交易所仍有手动新仓 → 隐藏（不把手动仓当程序仓）', () => {
+  const entry = {
+    instId: 'ETH-USDT-SWAP', posSide: 'short', sz: 1.18,
+    clOrdId: 'okxamx75bidb000', ts: '2026-12-03T06:00:26.961Z', claimed: false,
+  };
+  const fills = [
+    // 程序开仓 short 1.18（clOrdId 带 okxa）
+    { fillTime: Date.parse('2026-12-03T06:00:26.961Z'), side: 'sell', fillSz: 1.18, clOrdId: 'okxamx75bidb000', posSide: 'short' },
+    // 程序仓被平掉 buy short 1.18（clOrdId 数字，手动/系统平仓都算）
+    { fillTime: Date.parse('2026-12-03T06:03:51.574Z'), side: 'buy', fillSz: 1.18, clOrdId: '4153214301921411072', posSide: 'short' },
+  ];
+  // hasExchange=true：交易所后来有手动新开的 2.77 空单，但程序那笔已平 → 必须隐藏
+  assert.equal(programPositionVisible(entry, fills, true), false);
+});
+
 console.log('[3] 数据不足但交易所仍有仓 → fail-closed 显示（防误隐藏真实仓位）');
 t('opened=0（成交被挤出）+ 交易所仍有仓 → 显示', () => {
   const staleFills = [{ fillTime: 5000, side: 'sell', fillSz: 0.3, clOrdId: 'x', posSide: 'long' }];
