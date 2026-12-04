@@ -276,25 +276,41 @@ window.__ModuleLoader__.load({
         setRows(next);
       };
 
-      // 拖动标题栏：只处理指针事件，记录相对偏移。
-      const onPointerDown = (e) => {
+      // 拖动浮层：用 window 级监听，不依赖 setPointerCapture（某些宿主会静默失败，
+      // 导致指针一移出标题栏拖动就断）。拖柄 = 控制栏 + 两个板块头部（按钮除外），
+      // 指针按在浮层任意非交互空白区都能拖，整块始终留在程序窗口内。
+      const onFloatDragStart = (e) => {
         if (e.button !== 0) return;
+        // 按钮/开关是交互控件，不抢它们的点击
+        if (e.target.closest('button, input, select, a')) return;
         const box = e.currentTarget.closest('[data-okx-float]');
-        const r = box ? box.getBoundingClientRect() : { left: 0, top: 0 };
-        drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: window.innerWidth };
-        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+        if (!box) return;
+        const r = box.getBoundingClientRect();
+        drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height };
+        e.preventDefault();
       };
-      const onPointerMove = (e) => {
-        const d = drag.current;
-        if (!d) return;
-        const x = Math.max(0, Math.min(window.innerWidth - 470, e.clientX - d.dx));
-        const y = Math.max(0, Math.min(window.innerHeight - 40, e.clientY - d.dy));
-        setPos({ x, y });
-      };
-      const onPointerUp = (e) => {
-        drag.current = null;
-        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
-      };
+      React.useEffect(() => {
+        const move = (e) => {
+          const d = drag.current;
+          if (!d) return;
+          // 按浮层实际宽高夹取，保证整块（含标题栏）始终留在程序窗口内，
+          // 不会像旧版那样往下拖出窗口后抓不到。
+          const maxX = Math.max(0, window.innerWidth - (d.w || 470));
+          const maxY = Math.max(0, window.innerHeight - (d.h || 40));
+          const x = Math.max(0, Math.min(maxX, e.clientX - d.dx));
+          const y = Math.max(0, Math.min(maxY, e.clientY - d.dy));
+          setPos({ x, y });
+        };
+        const up = () => { drag.current = null; };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+        return () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+        };
+      }, []);
 
       if (!on) return null;
 
@@ -489,10 +505,9 @@ window.__ModuleLoader__.load({
           style: isFirst ? boardStyle : { ...boardStyle, marginTop: 8 },
         },
           h('div', {
+            onPointerDown: onFloatDragStart,
+            onDoubleClick: () => setPos({ x: null, y: 96 }),
             style: headStyle,
-            ...(isFirst
-              ? { onPointerDown, onPointerMove, onPointerUp, onDoubleClick: () => setPos({ x: null, y: 96 }) }
-              : {}),
           },
             h('span', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, letterSpacing: '.3px' } },
               h('span', {
@@ -579,8 +594,9 @@ window.__ModuleLoader__.load({
         );
       };
       const controlBar = h('div', {
+        onPointerDown: onFloatDragStart,
         style: { ...boardStyle, padding: '6px 8px', marginBottom: 8,
-          display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between' },
+          display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between', cursor: 'move' },
       },
         h('span', { style: { fontSize: 11, opacity: .75, whiteSpace: 'nowrap', display: 'flex', alignItems: 'center' } },
           zh ? '显示行情' : 'Show boards',

@@ -39,7 +39,7 @@ import {
 } from '../engine/authfix.js';
 import { VERSION } from '../engine/version.js';
 import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
-import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange, manualPositionsOf, applyViewOptions } from '../engine/budget.js';
+import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange, manualPositionsOf, manualSizeOf, applyViewOptions } from '../engine/budget.js';
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
@@ -842,8 +842,7 @@ function programPositions(config, snap) {
   }
 }
 
-// 按 config.view 显示开关收口：程序仓/手动仓分别可开可关；
-// manualCountsAsProgram=true 时先把手动加仓并进程序仓行，再按开关过滤。
+// 按 config.view 显示开关收口：程序仓/手动仓分别可开可关，两类仓彻底分开互不合并。
 // 实现在 engine/budget.js（纯函数，可单测）。
 function applyView(config, progPositions, manualPositions) {
   const r = applyViewOptions(config, progPositions, manualPositions);
@@ -999,6 +998,127 @@ function closeMyPosition(config, body) {
     markClosedNow(closeConvergeStore, Date.now(), convergeModeOf(config), instId, posSide);
   }
   return { ok: true, instId, posSide, sz: filledSz, remainSz, ordId: ord?.ordId || null, ledgerUpdated: w.ok };
+}
+
+// 代平「手动仓」（2026-12-04 用户明确授权，仅「我的仓位」平仓按钮可触发）。
+// 手动仓 = 交易所真实持仓 − 程序台账仓（manualSizeOf 口径）。核心安全边界：
+//   - 实时拉交易所持仓（不用滞后快照）算手动差额；差额在容差内（纯程序仓）一律拒平；
+//   - 只下 reduceOnly 单，张数 = 手动差额按 lotSz 向下取整，绝不多平、绝不反手；
+//     程序仓与手动仓在同一 instId|posSide 下是同一个交易所仓位，只要张数精确等于手动
+//     差额，剩余持仓恰好就是程序仓，不会误伤程序仓；
+//   - 复用 closePlan 生成各类型订单；走 preflight 门禁 + confirm=true（同源 x-okx-ui
+//     由 POST 路由统一保护）；张数/方向取不到一律 fail-closed；
+//   - 回查真实成交张数确认，发 position_closed 事件留痕；
+//   - 不写程序台账（手动仓本就不在台账里），不动预算额度。
+//   - 自动买卖循环永不调用此入口。
+// 期权手动仓暂不开放：期权持仓在 option positions（读取路径不同、权利金以标的币计），
+//   fail-closed 拒绝并提示用户到 OKX 网页/App 操作，避免用错口径误平。
+function closeManualPosition(config, body) {
+  const instId = String(body?.instId || '').trim().toUpperCase();
+  let posSide = String(body?.posSide || '').trim().toLowerCase();
+  if (!instId || !isValidInstId(instId)) return { ok: false, error: 'instId 不合法' };
+  const instType = instTypeOfId(instId) || String(body?.instType || '').toUpperCase();
+  if (!ALLOWED_INST_TYPES.includes(instType)) {
+    return { ok: false, error: `只允许平 ${ALLOWED_INST_TYPES.join('/')}，收到 ${instType}` };
+  }
+  if (instType === 'OPTION') {
+    return { ok: false, error: '期权手动仓暂不支持程序代平（持仓口径不同），请在 OKX 网页/App 自行平仓' };
+  }
+  // 现货只做多：posSide 归一化为 long；合约必须 long/short。
+  if (instType === 'SPOT') posSide = 'long';
+  if (!/^(long|short)$/.test(posSide)) return { ok: false, error: '缺少有效的 posSide' };
+  if (body?.confirm !== true) return { ok: false, error: '平仓会真实下单，需要显式确认' };
+
+  // 1) 程序台账仓张数（同一 instId|posSide 汇总）
+  const led = readLedger(config);
+  if (led.error) return { ok: false, error: led.error };
+  let programSz = 0;
+  for (const e of (led.entries || [])) {
+    if (String(e.instId).toUpperCase() === instId &&
+        String(e.posSide || '').toLowerCase() === posSide) {
+      programSz += Math.abs(Number(e.sz) || 0);
+    }
+  }
+
+  // 2) 实时拉交易所持仓（不用滞后快照，差额必须精确）
+  const live = account.positions(config);
+  if (!live.ok || !Array.isArray(live.data)) {
+    return { ok: false, error: `读取交易所实时持仓失败：${live.error || '无数据'}` };
+  }
+  const row = live.data.find((r) => {
+    if (!r || String(r.instId).toUpperCase() !== instId || !(Number(r.pos) > 0)) return false;
+    if (instType === 'SPOT') return true;   // 现货无 posSide，忽略
+    return String(r.posSide || '').toLowerCase() === posSide;
+  });
+  if (!row) return { ok: false, error: '交易所已无此持仓（可能已被平掉）' };
+  const exchangeSz = Math.abs(Number(row.pos) || 0);
+
+  // 3) 手动差额（容差内视为纯程序仓，拒平 → 绝不误平程序仓）
+  const manualSz = manualSizeOf(exchangeSz, programSz);
+  if (!(manualSz > 0)) {
+    return { ok: false, error: '该仓为程序仓或无手动差额，拒绝平仓（避免误平程序仓）' };
+  }
+
+  // 4) 生成平仓计划（复用 closePlan，各类型分支统一处理）
+  const pseudo = { instId, posSide, sz: manualSz, tdMode: undefined, instType };
+  const plan = closePlan(pseudo, instType, config, {});
+  if (!plan.ok) return { ok: false, error: plan.reason };
+
+  // 5) 张数按 lotSz 向下取整，绝不多平（多平会误伤同仓位的程序仓）
+  if (plan.order.instType !== 'SPOT') {
+    const spec = contractSpec(config, plan.order.instType, instId);
+    const lotSz = Number(spec?.lotSz) > 0 ? Number(spec.lotSz) : null;
+    if (lotSz) {
+      const aligned = roundToLot(Number(plan.order.sz), lotSz, spec.minSz);
+      if (aligned == null) {
+        return { ok: false, error: `手动差额 ${plan.order.sz} 不足最小下单量 ${spec.minSz}，无法平仓` };
+      }
+      plan.order.sz = aligned;
+    }
+  }
+
+  // 6) 门禁（fail-safe：未过只记录意图，不真实下单）
+  const pf = preflight(config);
+  if (!pf.canTrade) {
+    emit(config, 'close_intent', {
+      ...plan.order, clOrdId: makeClOrdId(0),
+      note: '代平手动仓：门禁未过，只记录意图，未真实下单', blockers: pf.blockers,
+    });
+    return { ok: false, error: '自动买卖门禁未通过，未真实下单：\n' + pf.blockers.join('\n') };
+  }
+
+  // 7) 下单（reduceOnly，只减不反手）
+  const clOrdId = makeClOrdId(Math.floor(Math.random() * 1000));
+  const res = trade.place(config, plan.order.instType, { ...plan.order, clOrdId });
+  if (!res.ok) {
+    emit(config, 'close_error', { instId, posSide, argv: res.argv, error: res.error, note: '代平手动仓失败' });
+    return { ok: false, error: `平仓下单失败：${res.error}` };
+  }
+
+  // 8) 回查真实成交张数（下单成功≠全平，按真实成交算）
+  const ord = Array.isArray(res.data) ? res.data[0] : res.data;
+  let filledSz = 0;
+  if (ord?.ordId) {
+    const det = trade.get(config, plan.order.instType, instId, ord.ordId);
+    let dd = Array.isArray(det.data) ? det.data[0] : det.data;
+    if (Array.isArray(dd?.data)) dd = dd.data[0];
+    const f = Number(dd?.accFillSz);
+    if (Number.isFinite(f) && f > 0) filledSz = f;
+  }
+  if (!(filledSz > 0)) filledSz = Math.abs(Number(plan.order.sz) || 0);
+
+  // 9) 留痕（不写台账，不动预算额度）
+  emit(config, 'position_closed', {
+    instId, posSide, sz: filledSz, requestedSz: plan.order.sz,
+    ordId: ord?.ordId || null, clOrdId,
+    reason: '代平手动仓（用户点「我的仓位」平仓按钮）',
+    source: 'manual', strategyId: null, tier: null,
+  });
+  return {
+    ok: true, instId, posSide, sz: filledSz,
+    remainSz: Math.max(0, exchangeSz - filledSz),
+    ordId: ord?.ordId || null, ledgerUpdated: false,
+  };
 }
 
 // 手动买卖：在看板行情行点「买入 / 卖出」直接下的市价单。
@@ -1411,6 +1531,20 @@ export function setScopeTypes(body) {
     current: scopeEntries(after),
     excluded: inspectInstruments(after).excluded,
   };
+}
+
+// 仓位显示开关即时生效（无需点「保存配置」）：只改 config.view 两个显示字段，
+// 走 saveConfig 落盘并重建双盘运行副本（下一轮持仓读取即用新口径）。不碰其它配置字段，
+// 避免整份表单提交覆盖用户正在编辑的内容。纯显示层，不影响风控/预算/下单。
+export function setViewOptions(body) {
+  const c = structuredClone(readConfig());
+  const v = { ...(c.view || {}) };
+  if (body && typeof body.showProgramPositions === 'boolean') v.showProgramPositions = body.showProgramPositions;
+  if (body && typeof body.showManualPositions === 'boolean') v.showManualPositions = body.showManualPositions;
+  delete v.manualCountsAsProgram;  // 2026-12-04 删除的旧开关：读配置时顺手清掉残留
+  c.view = v;
+  saveConfig(c);
+  return { ok: true, view: v };
 }
 
 // 策略库 + 档位（界面「点选」数据源）。全部来自 engine/strategies.js，
@@ -2271,6 +2405,10 @@ const server = http.createServer(async (req, res) => {
         try { return send(res, 200, setScopeTypes(body)); }
         catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }
+      if (p === '/api/view-options') {
+        try { return send(res, 200, setViewOptions(body)); }
+        catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
       if (p === '/api/watch/toggle') {
         try { return send(res, 200, setWatchItem(body)); }
         catch (e) { return send(res, 400, { ok: false, error: e.message }); }
@@ -2318,6 +2456,15 @@ const server = http.createServer(async (req, res) => {
           const wantMode = String(body?.mode || '').toLowerCase();
           const cfg = (wantMode === 'live' || wantMode === 'demo') ? runConfigOf(wantMode) : readConfig();
           const r = closeMyPosition(cfg, body);
+          return send(res, r.ok ? 200 : 400, r);
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/position/manual-close') {
+        try {
+          // 双盘：按 body.mode 选对应盘的运行副本，绝不用错账号平仓。
+          const wantMode = String(body?.mode || '').toLowerCase();
+          const cfg = (wantMode === 'live' || wantMode === 'demo') ? runConfigOf(wantMode) : readConfig();
+          const r = closeManualPosition(cfg, body);
           return send(res, r.ok ? 200 : 400, r);
         } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }

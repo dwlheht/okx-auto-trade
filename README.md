@@ -89,7 +89,7 @@ okx config init
 
 | 仓库 | 用途 | npm 包 |
 |---|---|---|
-| [okx/agent-trade-kit](https://github.com/okx/agent-trade-kit) | MCP server + CLI，170 个工具<br>market / spot / swap / futures / option<br>account / bot / earn / news / smartmoney / event | `@okx_ai/okx-trade-mcp`、`@okx_ai/okx-trade-cli`（当前 1.5.1，Node>=18） |
+| [okx/agent-trade-kit](https://github.com/okx/agent-trade-kit) | MCP server + CLI，170 个工具<br>market / spot / swap / futures / option<br>account / bot / earn / news / smartmoney / event | `@okx_ai/okx-trade-mcp`<br>`@okx_ai/okx-trade-cli`<br>（1.5.1，Node>=18） |
 | [okx/agent-skills](https://github.com/okx/agent-skills) | 官方 agent skills<br>market / trade / portfolio / bot / earn<br>smartmoney / sentiment / auth / skill-mp | `skills/` 目录 |
 
 官方是「按需调用的工具」，没有常驻循环，所以补：

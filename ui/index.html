@@ -61,8 +61,10 @@ button.danger:disabled{opacity:.4;cursor:not-allowed}
 table{width:100%;border-collapse:collapse;font-size:13px;table-layout:auto}
 /* 盯盘行情表：按内容宽度靠左排列，列间距收紧、不撑满卡片，右侧留白方便以后加列 */
 table.mkt-table{width:auto;min-width:60%;table-layout:auto}
-table.mkt-table th,table.mkt-table td{padding:7px 10px}
+table.mkt-table th,table.mkt-table td{padding:8px 13px}
 table.mkt-table th:first-child,table.mkt-table td:first-child{padding-left:2px}
+/* 第二列「类型」统一宽度：合约/现货/交割/期权切换时列宽不再跳动 */
+table.mkt-table th:nth-child(2),table.mkt-table td:nth-child(2){width:82px;min-width:82px;padding-left:8px;padding-right:8px;text-align:center}
 table.mkt-table .mkt-spare,table.mkt-table th:last-child{width:56px;min-width:56px;padding:0}
 th,td{text-align:left;padding:7px 7px;border-bottom:1px solid var(--line)}
 th:last-child,td:last-child{white-space:nowrap}
@@ -280,19 +282,18 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   <div class="card">
     <div class="mkt-head">
       <div class="seg" id="mktSeg">
-        <button class="on" data-k="swap" onclick="switchMarket('swap')">永续</button>
+        <button class="on" data-k="swap" onclick="switchMarket('swap')">合约</button>
         <button data-k="spot" onclick="switchMarket('spot')">现货</button>
         <button data-k="futures" onclick="switchMarket('futures')">交割</button>
         <button data-k="option" onclick="switchMarket('option')">期权</button>
       </div>
       <span class="note" id="mktHint">永续合约</span>
       <span class="mkt-ts" id="mktTs">—</span>
-      <button class="ghost" style="padding:6px 12px" onclick="loadMarket()">刷新</button>
     </div>
 
     <div class="sub-h">主流 <span class="badge" id="mainCount"></span></div>
-    <table class="mkt-table"><thead><tr><th>标的</th><th>类型</th><th style="text-align:right">最新价</th>
-      <th style="text-align:right" id="chgHead1">今日涨跌</th><th style="text-align:right">24h 高 / 低</th><th></th></tr></thead>
+    <table class="mkt-table"><thead><tr><th style="text-align:center">标的</th><th style="text-align:center">类型</th><th style="text-align:center">最新价</th>
+      <th style="text-align:center" id="chgHead1">今日涨跌</th><th style="text-align:center">24h 高 / 低</th><th></th></tr></thead>
       <tbody id="mainRows"><tr><td colspan="6"><span class="spin"></span> 读取中</td></tr></tbody></table>
 
     <div class="mkt-note">
@@ -374,23 +375,6 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   </div>
 
   <div class="card">
-    <h2>交易范围 <span class="hint">四种类型各自勾选是否纳入自动买卖</span></h2>
-    <div class="scope-type-grid">
-      <label class="ck"><input type="checkbox" id="f_scopeType_SWAP" onchange="toggleScopeType('SWAP',this.checked)"><span>永续 SWAP · 自动买卖</span></label>
-      <label class="ck"><input type="checkbox" id="f_scopeType_SPOT" onchange="toggleScopeType('SPOT',this.checked)"><span>现货 SPOT · 自动买卖（只做多）</span></label>
-      <label class="ck"><input type="checkbox" id="f_scopeType_FUTURES" onchange="toggleScopeType('FUTURES',this.checked)"><span>交割 FUTURES · 自动买卖</span></label>
-      <label class="ck"><input type="checkbox" id="f_scopeType_OPTION" onchange="toggleScopeType('OPTION',this.checked)"><span>期权 OPTION · 自动买卖（仅买方）</span></label>
-    </div>
-    <div class="note" id="scopeTypeNote"></div>
-    <div style="margin-top:10px;padding:10px 12px;border:1px dashed #2a2f38;border-radius:8px;font:12px/1.7 var(--mono);opacity:.88">
-      <b>期权 OPTION</b>：勾选后纳入自动买卖，但**只做买方**（买入开仓 / 卖出平仓，最大亏损=权利金）。<br>
-      期权是反向合约（币本位），1 张权利金以标的币计价（如 0.007 ETH），只支持限价单；
-      卖方风险无限、绝不开放。合约只看你在「关注的交易货币」里手动添加的期权，程序不会自动挑合约。
-    </div>
-    <div class="msg" id="scopeTypeMsg"></div>
-  </div>
-
-  <div class="card">
     <h2>关注的交易货币 <span class="hint" id="focusScopeHint">勾选即关注 · 纳入交易范围的类型会参与自动买卖</span></h2>
     <div class="sg compact" id="focusGrid"></div>
     <div class="add-row">
@@ -469,29 +453,6 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="note" style="margin-top:8px">endpoint 白名单：https:// 或 http://127.0.0.1 / http://localhost（本地模型）。白名单外的地址不会被调用。</div>
   </div>
 
-  <div class="card">
-    <h2>仓位显示 <span class="hint">只影响界面显示，不改风控</span></h2>
-    <div class="note" style="margin-bottom:10px">控制「我的仓位」和悬浮窗里显示哪些仓。默认只显示程序仓（程序自己开的仓位）。</div>
-    <div class="row" style="margin-bottom:8px">
-      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input id="f_view_showProgramPositions" type="checkbox"> 显示程序仓
-      </label>
-    </div>
-    <div class="row" style="margin-bottom:8px">
-      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input id="f_view_showManualPositions" type="checkbox"> 显示手动仓
-        <span class="mini">（你在 OKX 网页/App 手动开的仓）</span>
-      </label>
-    </div>
-    <div class="row" style="margin-bottom:6px">
-      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input id="f_view_manualCountsAsProgram" type="checkbox"> 手动加仓算进程序仓
-        <span class="mini">（同一币种同一方向的加仓并入程序仓，张数与交易所实仓一致）</span>
-      </label>
-    </div>
-    <div class="note" style="margin-top:6px">这三个开关只改界面显示口径，不参与风控与预算计算。引擎算预算用的始终是程序自己的台账。</div>
-  </div>
-
   <details class="card" id="rawCard">
     <summary>原始配置 <span class="hint">直接编辑 config.json</span></summary>
     <textarea id="f_raw" spellcheck="false" style="min-height:200px;margin-top:12px"></textarea>
@@ -527,6 +488,41 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       <label class="ck"><input type="checkbox" id="f_dryRun" onchange="toggleDryRun(this.checked)"><span>只演练（不真下单）</span></label>
       <label class="ck"><input type="checkbox" id="f_allowHedge" onchange="toggleHedge(this.checked)"><span>允许同币种多空并存</span></label>
     </div>
+  </div>
+
+  <div class="card">
+    <h2>交易范围 <span class="hint">四种类型各自勾选是否纳入自动买卖</span></h2>
+    <div class="scope-type-grid">
+      <label class="ck"><input type="checkbox" id="f_scopeType_SWAP" onchange="toggleScopeType('SWAP',this.checked)"><span>永续 SWAP · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeType_SPOT" onchange="toggleScopeType('SPOT',this.checked)"><span>现货 SPOT · 自动买卖（只做多）</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeType_FUTURES" onchange="toggleScopeType('FUTURES',this.checked)"><span>交割 FUTURES · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeType_OPTION" onchange="toggleScopeType('OPTION',this.checked)"><span>期权 OPTION · 自动买卖（仅买方）</span></label>
+    </div>
+    <div class="note" id="scopeTypeNote"></div>
+    <div style="margin-top:10px;padding:10px 12px;border:1px dashed #2a2f38;border-radius:8px;font:12px/1.7 var(--mono);opacity:.88">
+      <b>期权 OPTION</b>：勾选后纳入自动买卖，但**只做买方**（买入开仓 / 卖出平仓，最大亏损=权利金）。<br>
+      期权是反向合约（币本位），1 张权利金以标的币计价（如 0.007 ETH），只支持限价单；
+      卖方风险无限、绝不开放。合约只看你在「关注的交易货币」里手动添加的期权，程序不会自动挑合约。
+    </div>
+    <div class="msg" id="scopeTypeMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>仓位显示 <span class="hint">只影响界面显示，不改风控 · 勾选即时生效</span></h2>
+    <div class="note" style="margin-bottom:10px">控制「我的仓位」和悬浮窗里显示哪些仓。默认只显示程序仓（程序自己开的仓位）。程序仓与手动仓彻底分开，互不合并。勾选后立即生效，无需点「保存配置」。</div>
+    <div class="row" style="margin-bottom:8px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input id="f_view_showProgramPositions" type="checkbox" onchange="toggleViewOption()"> 显示程序仓
+      </label>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input id="f_view_showManualPositions" type="checkbox" onchange="toggleViewOption()"> 显示手动仓
+        <span class="mini">（你在 OKX 网页/App 手动开的仓，程序不代管）</span>
+      </label>
+    </div>
+    <div class="msg" id="viewMsg"></div>
+    <div class="note" style="margin-top:6px">这两个开关只改界面显示口径，不参与风控与预算计算。引擎算预算用的始终是程序自己的台账。</div>
   </div>
 
   <div class="card">
@@ -1406,7 +1402,10 @@ async function loadPositions(){
     PROG_POS = list;
     const after = PROG_POS.map(p=>p.instId).join(',');
     const poolChanged = before !== after;
-    if(!list.length){
+    // 手动仓也要参与「是否为空」判断：只有程序仓时才提前 return 会漏掉手动仓（2026-12-04 修复）
+    const manList = ((r && Array.isArray(r.manual)) ? r.manual : [])
+      .filter(p => Math.abs(Number(p.pos) || 0) >= 1e-8);
+    if(!list.length && !manList.length){
       box.innerHTML = '<tr><td colspan="8" class="note">（空 · 当前无持仓）</td></tr>';
       if(poolChanged) await syncChart();
       return;
@@ -1449,14 +1448,13 @@ async function loadPositions(){
       // 一律提供平仓按钮（含 ⚠补记的历史仓位，程序代管）。
       const actionHtml = `<button class="ghost" style="padding:2px 6px;font-size:11px;color:#f6465d;border-color:#f6465d55"
             onclick="event.stopPropagation();closePosition('${esc(p.instId)}','${esc(p.posSide)}','${modeKey}')">平仓</button>`;
-      // 手动仓只作信息展示：不给平仓按钮（程序不代管你在交易所手动开的仓）。
-      const manualActionHtml = '<span class="mini">手动</span>';
+      // 手动仓也可平（2026-12-04 用户授权）：调 /api/position/manual-close，后端只平手动差额、不动程序仓。
+      const manualActionHtml = `<button class="ghost" style="padding:2px 6px;font-size:11px;color:#f6465d;border-color:#f6465d55"
+            onclick="event.stopPropagation();closeManualPosition('${esc(p.instId)}','${esc(p.posSide)}','${modeKey}')">平仓</button>`;
       const isManual = p.source === 'manual';
       const srcTag = isManual
         ? ' <span class="mini" style="color:#4a9eff" title="你在 OKX 网页/App 手动开的仓，程序不代管">手动</span>'
-        : (p.includesManual
-          ? ' <span class="mini" style="color:#f0a020" title="程序仓 + 你的手动加仓（张数已合并）">含手加</span>'
-          : '');
+        : '';
       return `<tr class="mktrow${CHART.instId===p.instId?' on':''}" data-inst="${esc(p.instId)}"
         data-posside="${esc(p.posSide)}" data-mode="${modeKey}"
         onclick="pickChart('${esc(p.instId)}','SWAP')">
@@ -1472,8 +1470,6 @@ async function loadPositions(){
     // 平铺显示：不再分「程序仓 · 实盘/模拟盘」分组标题（2026-12-03 用户要求取消多余标识），
     // 实盘/模拟盘靠币种颜色区分（实盘红 / 模拟盘蓝）。
     // 手动仓由后端按 config.view.showManualPositions 开关决定是否返回，这里直接追加渲染。
-    const manList = ((r && Array.isArray(r.manual)) ? r.manual : [])
-      .filter(p => Math.abs(Number(p.pos) || 0) >= 1e-8);
     box.innerHTML = list.map(p => renderRow(p)).join('') + manList.map(p => renderRow(p)).join('');
     // 窄容器自适应（设置页侧栏里表格不能横向溢出）
     try{ watchNarrow(box.closest('.card')); }catch(e){}
@@ -1516,6 +1512,24 @@ async function closePosition(instId, posSide, mode){
     }catch(e){ pageAlert(`平仓请求失败：${e.message}`, false); }
     await loadPositions();
   }, {danger:true, yes:'确认平仓'});
+}
+
+// 平掉一行「手动仓」：后端只平手动差额（真实持仓−程序仓），reduceOnly 不动程序仓。
+async function closeManualPosition(instId, posSide, mode){
+  const sideTxt = posSide==='short' ? '空' : '多';
+  const modeKey = (mode === 'demo') ? 'demo' : 'live';
+  const modeTxt = modeKey === 'demo' ? '模拟盘' : '实盘';
+  pageConfirm(`确认平掉【${modeTxt}】手动仓 ${instId} ${sideTxt}？\n\n程序只平你手动开的那部分（交易所真实持仓减去程序仓），用 reduceOnly 只减仓、不会动程序自己的仓、也不会反手开新仓。\n这是真实下单，请确认。`, async ()=>{
+    try{
+      const r = await post('/api/position/manual-close', { instId, posSide, mode: modeKey, confirm:true });
+      if(r && r.ok){
+        pageAlert(`手动仓平仓已提交：${instId} ${sideTxt} ${r.sz??''} 张\n订单号 ${r.ordId||'—'}\n剩余真实持仓 ${r.remainSz??'—'} 张（含程序仓，未改动）`, true);
+      }else{
+        pageAlert(`平仓失败：${(r&&r.error)||'未知原因'}`, false);
+      }
+    }catch(e){ pageAlert(`平仓请求失败：${e.message}`, false); }
+    await loadPositions();
+  }, {danger:true, yes:'确认平手动仓'});
 }
 
 // 点「应用这套组合」→ 调 /api/preset，把档位风控写进配置；随后重新载入表单。
@@ -1569,11 +1583,10 @@ function fillForm(c){
   const aif = g('f_ai_failMode'); if(aif) aif.value = (ai.failMode==='open') ? 'open' : 'closed';
   const aic = g('f_ai_cooldownMs'); if(aic && aic !== document.activeElement) aic.value = typeof ai.cooldownMs==='number' ? ai.cooldownMs : '';
   const ait = g('f_ai_timeoutMs'); if(ait && ait !== document.activeElement) ait.value = typeof ai.timeoutMs==='number' ? ai.timeoutMs : '';
-  // 仓位显示开关（config.view）：默认显示程序仓、不显示手动仓、手动加仓并入程序仓。
+  // 仓位显示开关（config.view）：默认显示程序仓、不显示手动仓；两类仓彻底分开。
   const vw = c.view || {};
   const vsp = g('f_view_showProgramPositions'); if(vsp) vsp.checked = vw.showProgramPositions !== false;
   const vsm = g('f_view_showManualPositions'); if(vsm) vsm.checked = vw.showManualPositions === true;
-  const vma = g('f_view_manualCountsAsProgram'); if(vma) vma.checked = vw.manualCountsAsProgram !== false;
   // 同步开单：开关回显当前生效盘，状态行显示两盘是否都启用（两盘必须一致才真正生效）。
   const tsEl = g('f_sync_enabled');
   if(tsEl) tsEl.checked = c.engine?.tradeSync?.enabled === true;
@@ -1850,14 +1863,8 @@ function buildConfigFromForm(opts={}){
     if(to !== ''){ const n = Number(to); if(Number.isFinite(n) && n > 0) ai.timeoutMs = n; }
     c.ai = ai;
   }
-  // 仓位显示开关（config.view）：纯显示口径，不影响风控。
-  {
-    const vw = { ...(c.view||{}) };
-    vw.showProgramPositions = document.getElementById('f_view_showProgramPositions').checked === true;
-    vw.showManualPositions = document.getElementById('f_view_showManualPositions').checked === true;
-    vw.manualCountsAsProgram = document.getElementById('f_view_manualCountsAsProgram').checked === true;
-    c.view = vw;
-  }
+  // 仓位显示开关（config.view）：已改为勾选即时生效（toggleViewOption → /api/view-options），
+  // 不在这里随整份配置提交，避免覆盖用户正在编辑的其它字段。
   // 保存时不自动按盘别改 dryRun：dryRun 由用户通过「只演练不真下单」复选框控制，
   // 避免切到模拟盘保存后被强制改成只演练而无法下单。未设置过时默认 true（安全）。
   c.engine = { ...(c.engine||{}), enabled:true, dryRun: c.engine?.dryRun ?? true };
@@ -1956,6 +1963,32 @@ async function autoSaveConfig(){
     showMsg('cfgMsg','⚠ 自动应用失败: '+e.message+'（请点「保存配置」重试）',false);
   }
 }
+// 仓位显示开关即时生效（无需点「保存配置」）：只提交两个显示字段到专用 /api/view-options，
+// 后端落盘并重建运行副本，随即刷新「我的仓位」，不碰整份表单其它字段。
+async function toggleViewOption(){
+  const elP = document.getElementById('f_view_showProgramPositions');
+  const elM = document.getElementById('f_view_showManualPositions');
+  const msg = document.getElementById('viewMsg');
+  if(!elP || !elM) return;
+  const payload = {
+    showProgramPositions: elP.checked === true,
+    showManualPositions: elM.checked === true,
+  };
+  try{
+    const r = await post('/api/view-options', payload);
+    if(!r.ok) throw new Error(r.error || '保存失败');
+    // 同步本地 CUR 的 view，避免下一次 loadState 在脏标记下把勾选冲掉
+    if(CUR) CUR = { ...CUR, view: { ...(CUR.view||{}), ...payload } };
+    if(msg){ msg.textContent = '✓ 已即时生效：' +
+      (payload.showProgramPositions?'显示程序仓':'隐藏程序仓') + ' · ' +
+      (payload.showManualPositions?'显示手动仓':'隐藏手动仓'); msg.className = 'msg show ok'; }
+    await loadPositions();
+  }catch(e){
+    // 失败回滚勾选到真实配置
+    if(msg){ msg.textContent = '更新失败: '+e.message; msg.className = 'msg show err'; }
+  }
+}
+
 // 同步开单开关独立保存：必须两盘同时改，走专用 /api/trade-sync，
 // 不能并入 buildConfigFromForm（那只写当前生效盘，会导致两盘不一致）。
 async function saveTradeSync(){
@@ -1979,7 +2012,6 @@ function bindAutoSave(){
     'f_interval','f_refresh','f_bar',
     'f_ai_enabled','f_ai_endpoint','f_ai_model','f_ai_apiKey',
     'f_ai_failMode','f_ai_cooldownMs','f_ai_timeoutMs',
-    'f_view_showProgramPositions','f_view_showManualPositions','f_view_manualCountsAsProgram',
   ];
   for(const id of ids){
     const el = document.getElementById(id);
@@ -2058,7 +2090,7 @@ function renderMarket(){
     swap: '永续合约',
     futures: '交割期货（币本位）',
     spot: '现货',
-    option: '期权 · 只读（权利金以标的币计价）',
+    option: '权利金以标的币计价',
   };
   document.getElementById('mktHint').textContent = HINT[MKT_KIND] || '只读';
   document.getElementById('mktTs').textContent = beijingClock(MKT.ts);

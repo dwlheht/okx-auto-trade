@@ -308,12 +308,10 @@ export function defaultConfig() {
       maxTokens: 200,
     },
     // 显示层开关（「我的仓位」/悬浮窗显示哪些仓）。纯显示口径，不参与任何风控计算。
-    // manualCountsAsProgram=true 时，同标的同方向的手动加仓也计入程序仓张数，
-    // 并按比例摊到程序仓行上——修「程序仓张数与交易所实仓对不上」的识别错误。
+    // 2026-12-04 用户要求：程序仓与手动仓彻底分开，不再有「手动加仓并入程序仓」开关。
     view: {
       showProgramPositions: true,   // 显示程序仓（程序下单的仓位）
       showManualPositions: false,   // 显示手动仓（网页/手动开的仓）
-      manualCountsAsProgram: true,  // 手动加仓并入程序仓口径（张数/保证金/占用按实仓算）
     },
   };
 }
