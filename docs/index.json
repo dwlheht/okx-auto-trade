@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.14.3",
+          "publishTimestamp": 1796344290,
+          "changelog": "bug 修复：「我的仓位」把已平的手动仓当程序仓显示。根因——ETH 程序空 1.18 张（clOrdId okxamx75bidb000）12-03 14:03 已平（成交 net=0），但 programPositionVisible 的 fail-closed 兜底「交易所还有仓就显示」因用户 23:14 手动新开 ETH 空 2.77 而把旧台账条目误保留为程序仓，用户没勾选显示手动仓却看到它。修复：隐藏条件由「opened>0 且 closed>=opened 且交易所无仓」收紧为「opened>0 且 closed>=opened」——成交明确证明程序仓已平就隐藏，不再要求交易所无仓；opened===0（数据不足）仍 fail-closed 保留。剩下的仓由 manualPositionsOf 归到手动仓，按 showManualPositions 开关显示。安全边界不动，纯显示层。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "f750c44a1f7ec3d37de4373f72685e8d6371a94e"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.14.2",
           "publishTimestamp": 1796317200,
           "changelog": "「我的仓位」识别错误修复 + 仓位显示开关：实盘 ETH 空仓实仓 2.77 张 = 程序 1.18 + 网页手动加 1.59，旧口径把差额拆成独立手动仓行导致程序仓张数与交易所实仓对不上；新增 mergeManualIntoProgram 把同标的同方向的手动加仓并入程序仓行（张数/保证金/盈亏按实仓口径），纯手动仓不自动转程序仓。新增 config.view 显示口径段（显示程序仓/显示手动仓/手动加仓算进程序仓三开关），设置页新增「仓位显示」卡，悬浮窗遵守同一开关。显示开关不参与风控，引擎预算闸口径不变。新增 19 项测试全量通过。",
@@ -718,5 +731,5 @@
       ]
     }
   ],
-  "updatedAt": 1796271676
+  "updatedAt": 1796344290
 }
