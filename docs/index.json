@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.15.0",
+          "publishTimestamp": 1796357029,
+          "changelog": "功能更新：程序可代平手动仓 + 盯盘表格整理 + 仓位显示修复。①代平手动仓（用户明确授权改 AGENTS.md）：新增 /api/position/manual-close，只平手动差额张数（实时持仓−程序台账仓，manualSizeOf 口径，容差内视为纯程序仓拒平，绝不误平程序仓），reduceOnly 只减不反手、按 lotSz 向下取整，复用 closePlan + preflight 门禁 + confirm + x-okx-ui 同源保护，回查真实成交留痕、不写台账不动预算；期权手动仓本期不开放（fail-closed）。手动仓操作列由「手动」文字改为红色「平仓」按钮 + 二次确认，新增 13 项安全回归。②删「手动加仓并进程序仓」逻辑：budget.js 删 mergeManualIntoProgram/manualAsProgram，程序仓与手动仓彻底分开；仓位显示卡只留两个开关，勾选即时生效（新增 /api/view-options，无需保存）。③修复只有手动仓时不显示（loadPositions 在程序仓为空时提前 return 的 bug）。④盯盘首页：悬浮窗拖动改 window 级监听不再依赖 setPointerCapture；「交易范围/仓位显示」两卡挪到实盘页；期权提示改「权利金以标的币计价」；删行情手动刷新按钮；切换按钮「永续」改「合约」；表格 padding 加大、第二列统一 82px 居中、表头居中；README 两个官方仓库表格加宽第一列。全量 npm test 通过。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "04fd224a2e4aac7b350e2731061bbda319b5f195"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.14.3",
           "publishTimestamp": 1796344290,
           "changelog": "bug 修复：「我的仓位」把已平的手动仓当程序仓显示。根因——ETH 程序空 1.18 张（clOrdId okxamx75bidb000）12-03 14:03 已平（成交 net=0），但 programPositionVisible 的 fail-closed 兜底「交易所还有仓就显示」因用户 23:14 手动新开 ETH 空 2.77 而把旧台账条目误保留为程序仓，用户没勾选显示手动仓却看到它。修复：隐藏条件由「opened>0 且 closed>=opened 且交易所无仓」收紧为「opened>0 且 closed>=opened」——成交明确证明程序仓已平就隐藏，不再要求交易所无仓；opened===0（数据不足）仍 fail-closed 保留。剩下的仓由 manualPositionsOf 归到手动仓，按 showManualPositions 开关显示。安全边界不动，纯显示层。",
@@ -731,5 +744,5 @@
       ]
     }
   ],
-  "updatedAt": 1796344290
+  "updatedAt": 1796357029
 }
