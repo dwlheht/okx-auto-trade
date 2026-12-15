@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.16.0",
+          "publishTimestamp": 1797313840,
+          "changelog": "功能更新：悬浮窗收紧 + 「本金」「强平」列 + README 策略参数表列宽固定。①悬浮窗宽度 470→433px 贴合表格内容，删掉浮盈列右侧多余空白、标题栏右侧总盈亏随之左移；②「保证金」列改名「本金」，按各笔开仓名义之和÷最终杠杆计算固定本金（不随现价波动）；③新增「强平价」列取自交易所实仓快照 liqPx；④README 前 10 张策略参数表改为 HTML table + colgroup 固定列宽（参数列 40%、三档各 20%），参数名一排显示。纯显示层，安全边界与风控口径不动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "360f24e19a2466187a670b6277f581bf7055f470"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.15.0",
           "publishTimestamp": 1796357029,
           "changelog": "功能更新：程序可代平手动仓 + 盯盘表格整理 + 仓位显示修复。①代平手动仓（用户明确授权改 AGENTS.md）：新增 /api/position/manual-close，只平手动差额张数（实时持仓−程序台账仓，manualSizeOf 口径，容差内视为纯程序仓拒平，绝不误平程序仓），reduceOnly 只减不反手、按 lotSz 向下取整，复用 closePlan + preflight 门禁 + confirm + x-okx-ui 同源保护，回查真实成交留痕、不写台账不动预算；期权手动仓本期不开放（fail-closed）。手动仓操作列由「手动」文字改为红色「平仓」按钮 + 二次确认，新增 13 项安全回归。②删「手动加仓并进程序仓」逻辑：budget.js 删 mergeManualIntoProgram/manualAsProgram，程序仓与手动仓彻底分开；仓位显示卡只留两个开关，勾选即时生效（新增 /api/view-options，无需保存）。③修复只有手动仓时不显示（loadPositions 在程序仓为空时提前 return 的 bug）。④盯盘首页：悬浮窗拖动改 window 级监听不再依赖 setPointerCapture；「交易范围/仓位显示」两卡挪到实盘页；期权提示改「权利金以标的币计价」；删行情手动刷新按钮；切换按钮「永续」改「合约」；表格 padding 加大、第二列统一 82px 居中、表头居中；README 两个官方仓库表格加宽第一列。全量 npm test 通过。",
@@ -744,5 +757,5 @@
       ]
     }
   ],
-  "updatedAt": 1796357029
+  "updatedAt": 1797313840
 }
