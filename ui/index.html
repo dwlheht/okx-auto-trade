@@ -324,7 +324,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   <div class="card">
     <h2>我的仓位 <span class="hint">实时持仓 · 每秒刷新</span></h2>
     <table><thead><tr><th>标的</th><th style="text-align:right">方向</th>
-      <th style="text-align:right">倍数</th><th style="text-align:right">保证金</th>
+      <th style="text-align:right">倍数</th><th style="text-align:right">本金</th>
       <th style="text-align:right">开仓价</th>
       <th style="text-align:right">最新价</th><th style="text-align:right">浮盈</th>
       <th style="text-align:center">操作</th></tr></thead>
@@ -1425,15 +1425,23 @@ async function loadPositions(){
         ? `<span class="chg ${upl>0?'up':(upl<0?'down':'flat')}">${upl>0?'+':''}${upl.toFixed(2)}</span>`
         : '<span class="mini">—</span>';
       // 倍数：优先用交易所实仓 lever（后端已补），退回 notional/margin 自算。
-      const notional = Number(p.notional), margin = Number(p.margin);
+      const notional = Number(p.notional ?? p.notionalUsd), margin = Number(p.margin);
       const leverage = Number(p.lever);
       const lev = (Number.isFinite(leverage) && leverage>0)
         ? leverage
         : ((Number.isFinite(notional) && Number.isFinite(margin) && margin>0) ? notional/margin : null);
       const levHtml = (lev!=null && Number.isFinite(lev))
         ? `<span class="num">${lev.toFixed(lev<10?1:0)}x</span>` : '<span class="mini">—</span>';
-      const marginHtml = (Number.isFinite(margin) && margin>0)
-        ? `<span class="num mono">${margin.toFixed(margin<10?3:2)}</span>` : '<span class="mini">—</span>';
+      // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（用户 2026-12-04 口径：倍数一样逐笔相加、
+      // 倍数不一样换算成最终倍数）。后端 data_refresher 用开仓均价算好 principal（固定值、
+      // 不随现价波动）；旧数据没有该字段时退回 notional/lever 兜底。
+      const apiPrincipal = Number(p.principal);
+      const principal = (Number.isFinite(apiPrincipal) && apiPrincipal>0)
+        ? apiPrincipal
+        : ((Number.isFinite(notional) && notional>0 && lev!=null && Number.isFinite(lev) && lev>0)
+          ? notional/lev : (Number.isFinite(margin) && margin>0 ? margin : null));
+      const marginHtml = (principal!=null && principal>0)
+        ? `<span class="num mono">${principal.toFixed(principal<10?3:2)}</span>` : '<span class="mini">—</span>';
       const avg = Number(p.avgPx);
       const avgHtml = Number.isFinite(avg) && avg>0
         ? `<span class="num mono">${avg.toFixed(avg<10?4:2)}</span>` : '<span class="mini">—</span>';

@@ -751,6 +751,10 @@ function programPositions(config, snap) {
       notional: (Number(pxNotional) > 0 ? pxNotional : (e.notional ?? null)),
       margin: (Number(pxMargin) > 0 ? pxMargin : (e.margin ?? null)),
       lever: (Number.isFinite(pxLever) && pxLever > 0 ? pxLever : null),
+      // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（data_refresher 算好，固定值不随现价变）。
+      principal: best ? (best.principal ?? null) : null,
+      // 强平价来自交易所实仓快照（杠杆/维持保证金率由交易所算，不自己猜）。
+      liqPx: best ? (best.liqPx ?? null) : null,
       recovered: !!e.recovered,
       // 程序仓判定：程序下单必带 clOrdId；缺 clOrdId 的是「人工仓补记」（recovered），
       // 前端浮窗按 source 过滤，只显示 program。
@@ -793,6 +797,8 @@ function programPositions(config, snap) {
       avgPx: best ? (best.avgPx ?? null) : null,
       notional: best ? (best.notionalUsd ?? null) : null,
       margin: best ? (best.margin ?? null) : null,
+      principal: best ? (best.principal ?? null) : null,
+      liqPx: best ? (best.liqPx ?? null) : null,
       recovered: true,   // 标记为「台账漏记补显示」，界面可提示
       source: 'program', // 成交确认是程序敞口（clOrdId 前缀 okxa），算程序仓
       clOrdId: null,

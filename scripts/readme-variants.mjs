@@ -87,21 +87,38 @@ export function checkReadme(text) {
  */
 export function buildParamTables(strategies) {
   const out = [];
-  for (const s of strategies) {
+  strategies.forEach((s, idx) => {
     const keys = [...new Set(Object.values(s.tiers).flatMap((t) => Object.keys(t)))];
     out.push(`#### ${s.name} · \`${s.id}\``);
     out.push('');
-    out.push('| 参数 | 激进 | 平衡 | 稳健 |');
-    out.push('| --- | --- | --- | --- |');
-    for (const k of keys) {
-      const vals = ['aggressive', 'balanced', 'steady'].map((t) => {
-        const v = s.tiers[t]?.[k];
-        return v === undefined ? '—' : String(v);
-      });
-      out.push(`| \`${k}\` | ${vals.join(' | ')} |`);
+    // 前 10 个策略表用 HTML + colgroup 固定列宽：参数列 40%、三档各 20%，
+    // 让 10 张表列宽一致、参数名一排显示（Markdown 表格按内容自适应宽度，会参差）。
+    // 第 11 个（多因子）参数多且长，保留原 Markdown 表。
+    if (idx < 10) {
+      out.push('<table>');
+      out.push('<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>');
+      out.push('<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>');
+      for (const k of keys) {
+        const vals = ['aggressive', 'balanced', 'steady'].map((t) => {
+          const v = s.tiers[t]?.[k];
+          return v === undefined ? '—' : String(v);
+        });
+        out.push(`<tr><td><code>${k}</code></td>${vals.map((v) => `<td>${v}</td>`).join('')}</tr>`);
+      }
+      out.push('</table>');
+    } else {
+      out.push('| 参数 | 激进 | 平衡 | 稳健 |');
+      out.push('| --- | --- | --- | --- |');
+      for (const k of keys) {
+        const vals = ['aggressive', 'balanced', 'steady'].map((t) => {
+          const v = s.tiers[t]?.[k];
+          return v === undefined ? '—' : String(v);
+        });
+        out.push(`| \`${k}\` | ${vals.join(' | ')} |`);
+      }
     }
     out.push('');
-  }
+  });
   return out.join('\n').trim();
 }
 

@@ -502,6 +502,10 @@ export function manualPositionsOf(exchangeRows, programMap) {
       margin: r.margin ?? null,
       notionalUsd: r.notionalUsd ?? r.notional ?? null,
       lever: r.lever ?? null,
+      // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（data_refresher 算好，固定值不随现价变）。
+      principal: r.principal ?? null,
+      // 强平价来自交易所实仓快照，不自己猜。
+      liqPx: r.liqPx ?? null,
       source: 'manual',
       recovered: false,
       clOrdId: null,

@@ -320,7 +320,7 @@ window.__ModuleLoader__.load({
         top: pos.y,
         ...(pos.x === null ? { right: 16 } : { left: pos.x, right: 'auto' }),
         zIndex: 60,
-        width: 470,
+        width: 433,
         color: '#e8eaf0',
         font: `12px/1.5 ${FONT_FAMILY}`,
         userSelect: 'none',
@@ -449,11 +449,21 @@ window.__ModuleLoader__.load({
         // 方向不再单独占一列文字：币名颜色就是方向信号——多=橙 / 空=蓝 / 无仓位=白。
         // 同币种多空并存时展开成两行，每行只带自己那一条，所以这里不会再出现「双向」。
         const posColor = !holding ? '#e8eaf0' : isLong ? '#f0a020' : '#4a9eff';
-        const avgText = pp.length >= 1 ? pp[0].avgPx : null;
-        // 保证金：交易所实仓 margin（USDT），多空并存时累加；台账旧条目没有则显示 —。
-        const margin = pp.reduce((a, p) => a + (Number(p.margin) || 0), 0);
-        const hasMargin = pp.some((p) => Number(p.margin) > 0);
-        const marginText = hasMargin ? margin.toFixed(margin < 10 ? 3 : 2) : '—';
+        // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（用户 2026-12-04 口径：倍数一样逐笔相加、
+        // 倍数不一样换算成最终倍数）。后端 data_refresher 用开仓均价算好 principal（固定值、
+        // 不随现价波动）；旧条目没该字段时退回 notionalUsd/lever 兜底；多空并存时累加。
+        const principal = pp.reduce((a, p) => {
+          const apiPrincipal = Number(p.principal);
+          if (Number.isFinite(apiPrincipal) && apiPrincipal > 0) return a + apiPrincipal;
+          const n = Number(p.notionalUsd ?? p.notional) || 0;
+          const lv = Number(p.lever) || 0;
+          return a + (n > 0 && lv > 0 ? n / lv : (Number(p.margin) || 0));
+        }, 0);
+        const hasMargin = pp.length > 0 && principal > 0;
+        const marginText = hasMargin ? principal.toFixed(principal < 10 ? 3 : 2) : '—';
+        // 强平价取交易所实仓快照（多空并存时取已有仓里第一个有效值，和开仓价同源）。
+        const liqPx = pp.find((p) => Number(p.liqPx) > 0)?.liqPx ?? null;
+        const liqText = pxFmt(liqPx);
         const upl = pp.reduce((a, p) => a + (Number(p.upl) || 0), 0);
         const uplColor = !holding ? '#5a6270' : (upl >= 0 ? '#f6465d' : '#2ebd85');
         const isOpt = /-[CP]$/.test(String(r.instId || ''));
@@ -471,8 +481,8 @@ window.__ModuleLoader__.load({
           title: tooltip,
           style: {
             display: 'grid',
-            gridTemplateColumns: '120px 58px 58px 50px 58px 52px',
-            gap: 8,
+            gridTemplateColumns: '114px 56px 48px 54px 62px 52px',
+            gap: 5,
             padding: '4px 10px', alignItems: 'center', cursor: 'grab',
             fontFamily: FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
           },
@@ -480,10 +490,13 @@ window.__ModuleLoader__.load({
           h('span', {
             style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400 },
           }, dispName(r.instId)),
-          h('span', { style: { textAlign: 'right', opacity: .7 } }, pxFmt(avgText)),
           h('span', { style: { textAlign: 'right' } }, fmt(r.last)),
           h('span', { style: { textAlign: 'right', color } }, pct(r.changePct)),
           h('span', { style: { textAlign: 'right', color: hasMargin ? '#c8ced8' : '#5a6270' } }, marginText),
+          h('span', {
+            style: { textAlign: 'right', color: liqPx != null ? '#8b93a1' : '#5a6270' },
+            title: zh ? '强平价（交易所实仓）' : 'Liquidation price (exchange)',
+          }, liqText),
           h('span', { style: { textAlign: 'right', color: uplColor } }, holding ? (upl >= 0 ? '+' : '') + upl.toFixed(2) : '—')
         );
       };
@@ -530,15 +543,15 @@ window.__ModuleLoader__.load({
             ? h('div', {
                 title: zh ? '拖动行可排序 · 橙=持多 蓝=持空' : 'drag rows · orange=long blue=short',
                 style: {
-                  display: 'grid', gridTemplateColumns: '120px 58px 58px 50px 58px 52px',
-                  gap: 8, padding: '4px 10px', opacity: .5, fontSize: 10,
+                  display: 'grid', gridTemplateColumns: '114px 56px 48px 54px 62px 52px',
+                  gap: 5, padding: '4px 10px', opacity: .5, fontSize: 10,
                 },
               },
                 h('span', {}, zh ? '标的' : 'Symbol'),
-                h('span', { style: { textAlign: 'right' } }, zh ? '开仓' : 'Avg'),
                 h('span', { style: { textAlign: 'right' } }, zh ? '最新' : 'Last'),
                 h('span', { style: { textAlign: 'right' } }, zh ? '涨跌' : 'Chg'),
-                h('span', { style: { textAlign: 'right' } }, zh ? '保证金' : 'Margin'),
+                h('span', { style: { textAlign: 'right' } }, zh ? '本金' : 'Principal'),
+                h('span', { style: { textAlign: 'right' } }, zh ? '强平' : 'Liq'),
                 h('span', { style: { textAlign: 'right' } }, zh ? '浮盈' : 'UPL')
               )
             : null,

@@ -93,17 +93,35 @@ function refresh() {
     if (r.ok && Array.isArray(r.data)) {
       cachedPositions = r.data
         .filter((p) => p && p.instId && Number(p.pos) > 0)
-        .map((p) => ({
-          instId: String(p.instId).toUpperCase(),
-          posSide: String(p.posSide || ''),
-          pos: String(p.pos),
-          upl: extractNumber(p.upl),
-          avgPx: extractNumber(p.avgPx),
-          notionalUsd: extractNumber(p.notionalUsd ?? p.notionalVal),
-          margin: extractNumber(p.margin),
-          // 交易所权威杠杆：倍数优先用它（台账旧条目 margin/notional 都是 0，算不出）。
-          lever: extractNumber(p.lever),
-        }));
+        .map((p) => {
+          const notionalUsd = extractNumber(p.notionalUsd ?? p.notionalVal);
+          const avgPx = extractNumber(p.avgPx);
+          const markPx = extractNumber(p.markPx);
+          const liqPx = extractNumber(p.liqPx);
+          const lever = extractNumber(p.lever);
+          // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（用户 2026-12-04 要求：
+          // 倍数一样直接相加；倍数不一样换算成最终倍数的本金）。
+          // notionalUsd 按 markPx 计，avgPx 是加权开仓均价：
+          //   开仓名义 = Σ(sz_i × px_i × ctVal) = notionalUsd × avgPx / markPx
+          // 再除最终杠杆 lever → 固定本金，不随现价波动（旧的 notionalUsd/lever 会随行情变）。
+          const principal = (notionalUsd > 0 && avgPx > 0 && markPx > 0 && lever > 0)
+            ? notionalUsd * avgPx / markPx / lever
+            : null;
+          return {
+            instId: String(p.instId).toUpperCase(),
+            posSide: String(p.posSide || ''),
+            pos: String(p.pos),
+            upl: extractNumber(p.upl),
+            avgPx,
+            markPx,
+            liqPx,
+            notionalUsd,
+            margin: extractNumber(p.margin),
+            // 交易所权威杠杆：倍数优先用它（台账旧条目 margin/notional 都是 0，算不出）。
+            lever,
+            principal,
+          };
+        });
     }
   } catch { /* 保留上一轮 */ }
   if (cachedPositions) snap.positions = cachedPositions;

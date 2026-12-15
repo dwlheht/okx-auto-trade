@@ -59,17 +59,20 @@ t('参数对照表与 engine/strategies.js 的真实参数一致', () => {
   assert.ok(start >= 0 && end > start, '找不到参数对照表锚点');
   const actual = text.slice(start, end);
   // 每个策略的参数表都必须能在 README 里找到（逐参数值核对）
-  for (const s of STRATEGIES) {
+  // 前 10 个用 HTML 表格行，第 11 个（多因子）用 Markdown 行。
+  STRATEGIES.forEach((s, idx) => {
     const keys = [...new Set(Object.values(s.tiers).flatMap((x) => Object.keys(x)))];
     for (const k of keys) {
       const vals = ['aggressive', 'balanced', 'steady']
         .map((tier) => (s.tiers[tier]?.[k] === undefined ? '—' : String(s.tiers[tier][k])));
-      const row = `| \`${k}\` | ${vals.join(' | ')} |`;
+      const row = idx < 10
+        ? `<tr><td><code>${k}</code></td>${vals.map((v) => `<td>${v}</td>`).join('')}</tr>`
+        : `| \`${k}\` | ${vals.join(' | ')} |`;
       assert.ok(actual.includes(row),
         `策略 ${s.id} 的参数 ${k} 与 README 不一致（期望行「${row}」）；` +
         '请跑 node scripts/readme-variants.mjs --gen-params 重新生成');
     }
-  }
+  });
 });
 
 t('buildParamTables 覆盖全部策略', () => {

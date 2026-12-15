@@ -495,112 +495,132 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 
 #### 唐奇安通道突破（海龟） · `donchian-breakout`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `entryN` | 20 | 25 | 35 |
-| `exitN` | 10 | 12 | 16 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-| `atrPeriod` | 14 | 14 | 14 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>entryN</code></td><td>20</td><td>25</td><td>35</td></tr>
+<tr><td><code>exitN</code></td><td>10</td><td>12</td><td>16</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+</table>
 
 #### EMA 趋势 + 回调入场 · `ema-trend-pullback`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `emaFast` | 9 | 20 | 20 |
-| `emaSlow` | 30 | 60 | 100 |
-| `rsiPeriod` | 14 | 14 | 14 |
-| `pullbackRsi` | 55 | 45 | 40 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-| `atrPeriod` | 14 | 14 | 14 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>emaFast</code></td><td>9</td><td>20</td><td>20</td></tr>
+<tr><td><code>emaSlow</code></td><td>30</td><td>60</td><td>100</td></tr>
+<tr><td><code>rsiPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>pullbackRsi</code></td><td>55</td><td>45</td><td>40</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+</table>
 
 #### MACD 动量 + ADX 过滤 · `macd-momentum`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `macdFast` | 12 | 12 | 12 |
-| `macdSlow` | 26 | 26 | 26 |
-| `macdSignal` | 9 | 9 | 9 |
-| `adxPeriod` | 14 | 14 | 14 |
-| `adxMin` | 15 | 22 | 26 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-| `atrPeriod` | 14 | 14 | 14 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>macdFast</code></td><td>12</td><td>12</td><td>12</td></tr>
+<tr><td><code>macdSlow</code></td><td>26</td><td>26</td><td>26</td></tr>
+<tr><td><code>macdSignal</code></td><td>9</td><td>9</td><td>9</td></tr>
+<tr><td><code>adxPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>adxMin</code></td><td>15</td><td>22</td><td>26</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+</table>
 
 #### 布林带均值回归 · `bollinger-reversion`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `bbPeriod` | 20 | 20 | 24 |
-| `bbMult` | 2 | 2.2 | 2.3 |
-| `adxPeriod` | 14 | 14 | 14 |
-| `adxMax` | 28 | 24 | 22 |
-| `rsiPeriod` | 14 | 14 | 14 |
-| `rsiOversold` | 33 | 30 | 28 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-| `atrPeriod` | 14 | 14 | 14 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>bbPeriod</code></td><td>20</td><td>20</td><td>24</td></tr>
+<tr><td><code>bbMult</code></td><td>2</td><td>2.2</td><td>2.3</td></tr>
+<tr><td><code>adxPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>adxMax</code></td><td>28</td><td>24</td><td>22</td></tr>
+<tr><td><code>rsiPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>rsiOversold</code></td><td>33</td><td>30</td><td>28</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+</table>
 
 #### 双均线交叉 · `dual-ma-cross`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `fastN` | 5 | 10 | 15 |
-| `slowN` | 25 | 50 | 80 |
-| `adxPeriod` | 14 | 14 | 14 |
-| `adxMin` | 15 | 22 | 26 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-| `atrPeriod` | 14 | 14 | 14 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>fastN</code></td><td>5</td><td>10</td><td>15</td></tr>
+<tr><td><code>slowN</code></td><td>25</td><td>50</td><td>80</td></tr>
+<tr><td><code>adxPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>adxMin</code></td><td>15</td><td>22</td><td>26</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+</table>
 
 #### 量能突破 · `volume-breakout`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `entryN` | 15 | 24 | 32 |
-| `volPeriod` | 20 | 24 | 28 |
-| `volMult` | 1.3 | 1.6 | 1.8 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-| `atrPeriod` | 14 | 14 | 14 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>entryN</code></td><td>15</td><td>24</td><td>32</td></tr>
+<tr><td><code>volPeriod</code></td><td>20</td><td>24</td><td>28</td></tr>
+<tr><td><code>volMult</code></td><td>1.3</td><td>1.6</td><td>1.8</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+</table>
 
 #### 肯特纳通道突破 · `keltner-breakout`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `kcPeriod` | 20 | 24 | 30 |
-| `kcMult` | 1.6 | 2 | 2.2 |
-| `adxPeriod` | 14 | 14 | 14 |
-| `adxMin` | 15 | 22 | 26 |
-| `atrMult` | 2 | 2.2 | 2.5 |
-| `atrPeriod` | 14 | 14 | 14 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>kcPeriod</code></td><td>20</td><td>24</td><td>30</td></tr>
+<tr><td><code>kcMult</code></td><td>1.6</td><td>2</td><td>2.2</td></tr>
+<tr><td><code>adxPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>adxMin</code></td><td>15</td><td>22</td><td>26</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+</table>
 
 #### 波动率压缩蓄势突破 · `volatility-squeeze`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `bbPeriod` | 20 | 20 | 24 |
-| `bbMult` | 2 | 2 | 2 |
-| `squeezePct` | 8 | 6 | 5 |
-| `breakN` | 20 | 25 | 30 |
-| `atrPeriod` | 14 | 14 | 14 |
-| `atrMult` | 2 | 2.2 | 2.5 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>bbPeriod</code></td><td>20</td><td>20</td><td>24</td></tr>
+<tr><td><code>bbMult</code></td><td>2</td><td>2</td><td>2</td></tr>
+<tr><td><code>squeezePct</code></td><td>8</td><td>6</td><td>5</td></tr>
+<tr><td><code>breakN</code></td><td>20</td><td>25</td><td>30</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+</table>
 
 #### 量能能量突破 · `volume-energy`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `volPeriod` | 20 | 20 | 24 |
-| `volRatio` | 1.3 | 1.6 | 1.8 |
-| `obvSlopeN` | 5 | 8 | 10 |
-| `atrPeriod` | 14 | 14 | 14 |
-| `atrMult` | 2 | 2.2 | 2.5 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>volPeriod</code></td><td>20</td><td>20</td><td>24</td></tr>
+<tr><td><code>volRatio</code></td><td>1.3</td><td>1.6</td><td>1.8</td></tr>
+<tr><td><code>obvSlopeN</code></td><td>5</td><td>8</td><td>10</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+</table>
 
 #### RSI 极端反转 · `rsi-extreme`
 
-| 参数 | 激进 | 平衡 | 稳健 |
-| --- | --- | --- | --- |
-| `rsiPeriod` | 14 | 14 | 14 |
-| `oversold` | 30 | 25 | 20 |
-| `adxPeriod` | 14 | 14 | 14 |
-| `adxMax` | 30 | 26 | 22 |
-| `atrPeriod` | 14 | 14 | 14 |
-| `atrMult` | 2 | 2.2 | 2.5 |
+<table>
+<colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
+<tr><th>参数</th><th>激进</th><th>平衡</th><th>稳健</th></tr>
+<tr><td><code>rsiPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>oversold</code></td><td>30</td><td>25</td><td>20</td></tr>
+<tr><td><code>adxPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>adxMax</code></td><td>30</td><td>26</td><td>22</td></tr>
+<tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
+<tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
+</table>
 
 #### 多因子趋势组合 · `multi-factor-trend`
 
