@@ -511,21 +511,35 @@ console.log('[手动仓识别 manualSizeOf / manualPositionsOf（2026-12-03 分�
   ok('纯手动仓：程序 0 → 手动 = 实仓', manualSizeOf(3.2, 0) === 3.2);
   ok('无实仓 → 手动 0', manualSizeOf(0, 0) === 0);
   const rows = [
-    { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '1.8', avgPx: '3000', upl: '5', margin: '10', notionalUsd: '5400', lever: '5' },
-    { instId: 'BTC-USDT-SWAP', posSide: 'long', pos: '2.55', avgPx: '60000', upl: '3', margin: '30', notionalUsd: '153000', lever: '3' },
-    { instId: 'SOL-USDT-SWAP', posSide: 'short', pos: '0.5', avgPx: '150', upl: '-1', margin: '4', notionalUsd: '75', lever: '2' },
+    { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '1.8', posId: 'eth1', avgPx: '3000', upl: '5', margin: '10', notionalUsd: '5400', lever: '5', principal: '18' },
+    { instId: 'BTC-USDT-SWAP', posSide: 'long', pos: '2.55', posId: 'btc1', avgPx: '60000', upl: '3', margin: '30', notionalUsd: '153000', lever: '3', principal: '51' },
+    { instId: 'SOL-USDT-SWAP', posSide: 'short', pos: '0.5', posId: 'sol1', avgPx: '150', upl: '-1', margin: '4', notionalUsd: '75', lever: '2', principal: '2' },
+    // 同一 instId|posSide 的两个独立分仓合约（OKX 分仓模式）：各自成行、张数不扣减。
+    { instId: 'SOL-USDT-SWAP', posSide: 'short', pos: '0.7', posId: 'sol2', avgPx: '151', upl: '-2', margin: '5', notionalUsd: '105', lever: '2', principal: '3' },
   ];
-  const programMap = { 'ETH-USDT-SWAP|long': 1.13, 'BTC-USDT-SWAP|long': 2.55, 'SOL-USDT-SWAP|short': 0 };
-  const manual = manualPositionsOf(rows, programMap);
-  ok('混合实仓 → 只挑出 ETH 手动 0.67 + SOL 手动 0.5 共 2 行', manual.length === 2, JSON.stringify(manual.map((p) => p.instId)));
-  ok('ETH 手动张数 = 0.67', Math.abs(Number(manual.find((p) => p.instId === 'ETH-USDT-SWAP').pos) - 0.67) < 1e-9);
-  ok('BTC 纯程序仓不出现在手动列表', !manual.some((p) => p.instId === 'BTC-USDT-SWAP'));
-  ok('SOL 纯手动仓整仓标 manual', Math.abs(Number(manual.find((p) => p.instId === 'SOL-USDT-SWAP').pos) - 0.5) < 1e-9);
+  // 程序仓按 posId 占用（不再按 instId|posSide 汇总张数做合仓差额）
+  const programClaimed = new Set(['btc1']);
+  const manual = manualPositionsOf(rows, programClaimed);
+  ok('分仓口径：ETH 1.8 整行 + SOL 两条分仓 0.5/0.7 共 3 行', manual.length === 3, JSON.stringify(manual.map((p) => p.instId + '|' + p.posId)));
+  ok('ETH 手动张数 = 实仓 1.8（不再减程序张数）', Math.abs(Number(manual.find((p) => p.posId === 'eth1').pos) - 1.8) < 1e-9);
+  ok('BTC 被程序仓占用的分仓行不出现在手动列表', !manual.some((p) => p.posId === 'btc1'));
+  ok('SOL 两个分仓各自成行且保留原张数', (() => {
+    const s = manual.filter((p) => p.posId === 'sol1' || p.posId === 'sol2');
+    return s.length === 2 && Math.abs(Number(s.find((p) => p.posId === 'sol1').pos) - 0.5) < 1e-9
+      && Math.abs(Number(s.find((p) => p.posId === 'sol2').pos) - 0.7) < 1e-9;
+  })());
   ok('手动行 source=manual', manual.every((p) => p.source === 'manual'));
-  ok('手动行保留 avgPx/upl/margin', manual[0].avgPx === '3000' && manual[0].upl === '5' && manual[0].margin === '10');
-  ok('程序仓方向不同不会误抵', (() => {
-    const m = manualPositionsOf([{ instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '2.0' }], { 'ETH-USDT-SWAP|short': 2.0 });
-    return m.length === 1 && Number(m[0].pos) === 2.0;
+  ok('手动行保留 posId/avgPx/upl/margin/principal', manual[0].posId === 'eth1' && manual[0].avgPx === '3000' && manual[0].upl === '5' && manual[0].margin === '10' && manual[0].principal === '18');
+  ok('无 posId 的合仓行不显示为手动仓（fail-closed）', (() => {
+    const m = manualPositionsOf([{ instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '2.0', avgPx: '3000' }], new Set());
+    return m.length === 0;
+  })());
+  ok('程序仓占用 posId 后同 key 其他分仓仍显示', (() => {
+    const m = manualPositionsOf([
+      { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '1.2', posId: 'p1' },
+      { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '0.8', posId: 'p2' },
+    ], new Set(['p1']));
+    return m.length === 1 && m[0].posId === 'p2';
   })());
 }
 

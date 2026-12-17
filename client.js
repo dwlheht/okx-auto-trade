@@ -467,13 +467,17 @@ window.__ModuleLoader__.load({
         const upl = pp.reduce((a, p) => a + (Number(p.upl) || 0), 0);
         const uplColor = !holding ? '#5a6270' : (upl >= 0 ? '#f6465d' : '#2ebd85');
         const isOpt = /-[CP]$/.test(String(r.instId || ''));
+        // 分仓合约标识：OKX 分仓模式下一个 posId = 一个独立分仓合约，行 key 必须带上它
+        // （同 instId+posSide 多个分仓时否则 React key 冲突）。
+        const subPosId = (pp.length === 1 && pp[0] && pp[0].posId != null && String(pp[0].posId) !== '')
+          ? String(pp[0].posId) : '';
         const tooltip = holding
-          ? pp.map((p) => `${p.instId} ${/long/i.test(String(p.posSide)) ? (zh ? '多' : 'L') : (zh ? '空' : 'S')} ${p.pos} 张 · ${zh ? '开仓' : 'avg'} ${pxFmt(p.avgPx)} · ${zh ? '名义' : 'notional'} ${fmt(p.notionalUsd ?? p.notional)} USDT`).join(' / ')
+          ? pp.map((p) => `${p.instId} ${/long/i.test(String(p.posSide)) ? (zh ? '多' : 'L') : (zh ? '空' : 'S')} ${p.pos} 张 · ${zh ? '开仓' : 'avg'} ${pxFmt(p.avgPx)} · ${zh ? '名义' : 'notional'} ${fmt(p.notionalUsd ?? p.notional)} USDT${p.posId ? ` · ${zh ? '分仓' : 'pos'} ${p.posId}` : ''}`).join(' / ')
           : (isOpt
             ? (zh ? `${r.instId}\n期权买方权利金：价格以标的币计价（如 0.007 ETH/张）` : `${r.instId}\nOption premium priced in the underlying coin`)
             : (zh ? '拖动排序' : 'drag to reorder'));
         return h('div', {
-          key: modeKey + '|' + r.instId + '|' + (r.__side || ''),
+          key: modeKey + '|' + r.instId + '|' + (r.__side || '') + '|' + subPosId + '|' + idx,
           draggable: true,
           onDragStart: (e) => { rowDrag.current = idx; try { e.dataTransfer.effectAllowed = 'move'; } catch (_) {} },
           onDragOver: (e) => e.preventDefault(),
@@ -489,7 +493,8 @@ window.__ModuleLoader__.load({
         },
           h('span', {
             style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400 },
-          }, dispName(r.instId)),
+          }, dispName(r.instId),
+            subPosId ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .6 } }, '#' + subPosId.slice(-4)) : null),
           h('span', { style: { textAlign: 'right' } }, fmt(r.last)),
           h('span', { style: { textAlign: 'right', color } }, pct(r.changePct)),
           h('span', { style: { textAlign: 'right', color: hasMargin ? '#c8ced8' : '#5a6270' } }, marginText),

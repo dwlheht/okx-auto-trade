@@ -120,6 +120,10 @@ function refresh() {
             // 交易所权威杠杆：倍数优先用它（台账旧条目 margin/notional 都是 0，算不出）。
             lever,
             principal,
+            // 分仓合约标识：OKX 分仓模式下每个子仓位有独立 posId/开仓时间，
+            // 手动仓按分仓行原样显示（2026-12-17 用户要求：显示分仓合约、不显示合仓数据）。
+            posId: (p.posId != null && String(p.posId) !== '') ? String(p.posId) : null,
+            cTime: Number(p.cTime) > 0 ? Number(p.cTime) : null,
           };
         });
     }

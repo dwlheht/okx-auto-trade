@@ -1463,10 +1463,14 @@ async function loadPositions(){
       const srcTag = isManual
         ? ' <span class="mini" style="color:#4a9eff" title="你在 OKX 网页/App 手动开的仓，程序不代管">手动</span>'
         : '';
+      // 分仓合约标识：手动仓按 OKX 分仓行（posId）逐条显示，带短号便于区分多个分仓。
+      const manualPosTag = (isManual && p.posId != null && String(p.posId) !== '')
+        ? ` <span class="mini" style="color:#8a90a0" title="分仓合约 ${esc(String(p.posId))}${p.cTime ? (' · 开仓 ' + esc(new Date(Number(p.cTime)).toLocaleString('zh-CN', { hour12: false }))) : ''}">#${esc(String(p.posId).slice(-4))}</span>`
+        : '';
       return `<tr class="mktrow${CHART.instId===p.instId?' on':''}" data-inst="${esc(p.instId)}"
-        data-posside="${esc(p.posSide)}" data-mode="${modeKey}"
+        data-posside="${esc(p.posSide)}" data-mode="${modeKey}" data-posid="${esc(p.posId || '')}"
         onclick="pickChart('${esc(p.instId)}','SWAP')">
-        <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${srcTag}${p.recovered&&!isManual?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
+        <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${srcTag}${manualPosTag}${p.recovered&&!isManual?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
         <td style="text-align:right;white-space:nowrap"><span class="chg ${sideCls}">${side}</span></td>
         <td style="text-align:right;white-space:nowrap">${levHtml}</td>
         <td style="text-align:right;white-space:nowrap">${marginHtml}</td>

@@ -718,6 +718,7 @@ function programPositions(config, snap) {
   const exposureKeys = new Set(exposure.positions.map((p) => `${p.instId}|${p.posSide}`));
 
   const positions = [];
+  const programPosIds = new Set();   // 已被程序仓认领的交易所分仓 posId（分仓行一对一占用）
   for (const e of entries) {
     const instId = String(e.instId).toUpperCase();
     const posSide = String(e.posSide || '');
@@ -731,10 +732,18 @@ function programPositions(config, snap) {
     if (!programPositionVisible(e, fills, exchangeHasPos)) continue;
     let best = null;
     let bestDiff = Infinity;
+    let bestClaimed = false;
     for (const r of cands) {
       const d = Math.abs(Number(r.pos) - Math.abs(Number(e.sz) || 0));
-      if (d < bestDiff) { bestDiff = d; best = r; }
+      const pid = (r.posId != null && String(r.posId) !== '') ? String(r.posId) : '';
+      const rClaimed = pid !== '' && programPosIds.has(pid);
+      // 张数相近时优先认领还没被别的程序台账条目占用的分仓行
+      // （合仓模式只有一行时自然退回共用同一行，兼容旧口径）。
+      if (d < bestDiff - 1e-9 || (Math.abs(d - bestDiff) <= 1e-9 && bestClaimed && !rClaimed)) {
+        bestDiff = d; best = r; bestClaimed = rClaimed;
+      }
     }
+    if (best && best.posId != null && String(best.posId) !== '') programPosIds.add(String(best.posId));
     // 倍数/保证金优先用交易所实仓快照（快照由 data_refresher 从 account.positions 拉，
     // 有真实 notionalUsd/margin/lever）；台账里的 margin/notional 只有新单才写，
     // 历史 recovered 条目全是 0 —— 光看台账会导致「方向/倍数」永远显示「—」。
@@ -761,6 +770,9 @@ function programPositions(config, snap) {
       source: e.source || (e.clOrdId ? 'program' : 'manual'),
       clOrdId: e.clOrdId || null,
       ts: e.ts || null,
+      // 程序仓占用的交易所分仓合约标识（手动仓按 posId 排除，不再用合仓差额）。
+      posId: (best && best.posId != null && String(best.posId) !== '') ? String(best.posId) : null,
+      cTime: (best && best.cTime != null) ? best.cTime : null,
     });
   }
 
@@ -803,6 +815,8 @@ function programPositions(config, snap) {
       source: 'program', // 成交确认是程序敞口（clOrdId 前缀 okxa），算程序仓
       clOrdId: null,
       ts: null,
+      posId: (best && best.posId != null && String(best.posId) !== '') ? String(best.posId) : null,
+      cTime: (best && best.cTime != null) ? best.cTime : null,
     });
   }
   // ---- 分仓显示：同一 instId|posSide 若有多笔独立开仓（多笔 OCO 挂单），拆成多行 ----
@@ -855,17 +869,18 @@ function applyView(config, progPositions, manualPositions) {
   return { ok: true, positions: r.positions, manual: r.manual };
 }
 
-// 从交易所全仓里挑出手动仓：程序仓张数按 instId|posSide 汇总，超出的才算手动。
-// 宁可少算手动仓，也不能把程序仓标成手动（显示口径，不参与风控/预算）。
+// 从交易所持仓快照里挑出手动仓（分仓合约口径）：只取交易所真实分仓行，
+// 按 posId 排除程序仓占用的分仓行；不再用「合并持仓 − 程序仓」差额（合仓数据）。
+// 宁可少显示手动仓，也不能把程序仓标成手动（显示口径，不参与风控/预算）。
 function manualOf(progPositions, snap) {
-  const pm = {};
+  const claimed = new Set();
   for (const p of (Array.isArray(progPositions) ? progPositions : [])) {
-    const k = `${String(p?.instId || '').toUpperCase()}|${String(p?.posSide || '').toLowerCase()}`;
-    pm[k] = (Number(pm[k]) || 0) + Math.abs(Number(p?.pos) || 0);
+    const pid = (p && p.posId != null && String(p.posId) !== '') ? String(p.posId) : '';
+    if (pid) claimed.add(pid);
   }
   const live = cachedPositions(null, snap);
   const rows = (live && Array.isArray(live.positions)) ? live.positions : [];
-  return manualPositionsOf(rows, pm);
+  return manualPositionsOf(rows, claimed);
 }
 
 

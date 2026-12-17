@@ -476,27 +476,36 @@ export function manualSizeOf(exchangeSz, programSz, tolerance = 0.02) {
   return manual;
 }
 
-// 从交易所全仓快照里挑出「手动仓行」：对每个 instId|posSide，
-// 用 exchangeSz 与该 key 的程序仓张数比对，超出部分标为手动仓。
-// exchangeRows: data_refresher 的 account.positions 行（{instId,posSide,pos,avgPx,upl,margin,notionalUsd,lever}）。
-// programMap: { 'INST|side': 程序仓张数 }（由显示层 programPositions 汇总）。
-// 返回同样结构的行数组，source 固定 'manual'，pos 为手动部分张数。
-export function manualPositionsOf(exchangeRows, programMap) {
+// 手动仓识别（显示用，2026-12-03 用户要求分仓显示；2026-12-17 改为「手动仓显示分仓合约，
+// 不显示合仓数据」）：
+// 只取交易所真实分仓行，每行 = 一个独立子仓位（posId 唯一），张数/开仓均价/浮盈/保证金
+// 原样来自交易所；不再用「交易所合并持仓 − 程序仓」的差额拼出手动仓（合仓数据）。
+// 程序仓占用的分仓行按 posId 排除（programClaimed：Set 或 posId 数组/对象）。
+// 安全原则（不可放宽）：宁可少显示手动仓，也绝不把程序仓标成手动仓——
+//   - 没有 posId 的行无法判断归属，fail-closed 不显示；
+//   - 程序仓认领的 posId 行不显示。
+export function manualPositionsOf(exchangeRows, programClaimed) {
   const rows = Array.isArray(exchangeRows) ? exchangeRows : [];
-  const map = programMap && typeof programMap === 'object' ? programMap : {};
+  const claimed = programClaimed instanceof Set
+    ? programClaimed
+    : new Set(Array.isArray(programClaimed)
+      ? programClaimed
+      : (programClaimed && typeof programClaimed === 'object' ? Object.keys(programClaimed) : []));
   const out = [];
   for (const r of rows) {
     if (!r || !r.instId) continue;
-    const instId = String(r.instId).toUpperCase();
-    const posSide = String(r.posSide || '').toLowerCase();
-    const key = `${instId}|${posSide}`;
-    const manualSz = manualSizeOf(r.pos, Number(map[key]) || 0);
-    if (!(manualSz > 0)) continue;
+    const posId = (r.posId != null && String(r.posId) !== '') ? String(r.posId) : '';
+    if (!posId) continue;                 // 无分仓标识 → 无法确认不是程序仓，不显示
+    if (claimed.has(posId)) continue;      // 该分仓被程序仓占用
+    const sz = Math.abs(Number(r.pos) || 0);
+    if (!(sz > 0)) continue;
     out.push({
-      instId,
-      posSide,
-      pos: String(manualSz),
-      exchangePos: String(Math.abs(Number(r.pos) || 0)),
+      instId: String(r.instId).toUpperCase(),
+      posSide: String(r.posSide || '').toLowerCase(),
+      pos: String(r.pos),
+      exchangePos: String(sz),
+      posId,
+      cTime: r.cTime ?? null,
       avgPx: r.avgPx ?? null,
       upl: r.upl ?? null,
       margin: r.margin ?? null,
