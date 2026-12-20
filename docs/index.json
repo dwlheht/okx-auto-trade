@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.18.0",
+          "publishTimestamp": 1797790163,
+          "changelog": "功能更新：两段式部分止盈 + 强制止损闸 + 悬浮窗显示优化。①两段式部分止盈：第一段浮盈达 partialTakePct% 平 partialTakeFrac（默认 70%），第二段达 partialTakePct2% 平剩余全部；按 partialStage 0→1→2 推进并落盘，兼容旧台账；三档触发点按 210 天 15m BTC 回测网格重定（aggressive 5.0/7.0、balanced 4.5/6.5、steady 4.0/6.0），第一段统一 70%；ATR 归一化联动 partialPct2；设置页风控边界新增二段止盈触发% 输入。②强制止损闸：新增 stopLossGuard，SWAP/FUTURES/SPOT 开仓必须有合法止损位（有限正数且在开仓价正确一侧），期权买方豁免，trader 在下单前 fail-closed 拒单并发 stop_loss_blocked 事件。③悬浮窗：未持仓的币不显示；币名多=红/空=绿；币名后显示「程序/手动」来源标签；列宽调整为 144/56/48/38/62/44、表头居中、2~5 列左移、第 6 列多移；窄屏等比缩放（FLOAT_DESIGN_W=427，390 视口缩放 0.81→0.876）；实盘/模拟盘文字左移、删除右边空白。④文档与工具：新增打包/发布需用户明确同意的门禁（OKX_PACK_APPROVED=1）；README 参数表重新生成；新增回测扫描工具 engine/scan-partial.mjs 与 scripts/fetch-candles.mjs。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "23acd7cf055e152ad264e8cbe183fc7d558a7e49"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.17.0",
           "publishTimestamp": 1797489910,
           "changelog": "功能更新：手动仓按 OKX 分仓合约逐条显示，不再显示合仓差额数据。①持仓快照保留 posId/cTime；②手动仓按 posId 排除程序仓占用的分仓行后，逐条原样显示各独立子仓位的张数/开仓价/本金/浮盈/强平价，无 posId 的合仓行不显示为手动仓；③悬浮窗与「我的仓位」显示 #分仓短号（悬停看完整 posId 与开仓时间）；④手动平仓差额安全逻辑、风控与预算口径不变。",
@@ -770,5 +783,5 @@
       ]
     }
   ],
-  "updatedAt": 1797489910
+  "updatedAt": 1797790163
 }
