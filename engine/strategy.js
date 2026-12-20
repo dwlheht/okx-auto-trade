@@ -874,9 +874,12 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
   if (!Number.isFinite(tpPctCfg) || tpPctCfg <= 0) return { skip: 'takeProfitPct 不可用' };
   // ATR 归一化时止盈按「原配置的盈亏比」同比放大，保持档位的 RR 语义不变。
   const tpPct = slBasis === 'atr' ? slPct * (tpPctCfg / slPctCfg) : tpPctCfg;
-  // 部分止盈触发点同样按比例缩放（否则波动大的币永远到不了 7%）。
+  // 两段止盈触发点同样按比例缩放（否则波动大的币永远到不了 7%）。
   const partialPct = slBasis === 'atr'
     ? Number((Number(config.risk?.partialTakePct || 0) * (slPct / slPctCfg)).toFixed(2))
+    : null;
+  const partialPct2 = slBasis === 'atr'
+    ? Number((Number(config.risk?.partialTakePct2 || 0) * (slPct / slPctCfg)).toFixed(2))
     : null;
   const tpPx = isLong ? refPrice * (1 + tpPct / 100) : refPrice * (1 - tpPct / 100);
 
@@ -969,8 +972,9 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
     slPct: Number(slPct.toFixed(4)),
     tpPct: Number(tpPct.toFixed(4)),
     slBasis,
-    // ATR 归一化时该笔信号自己的部分止盈触发点（%），null = 沿用风控配置
+    // ATR 归一化时该笔信号自己的两段止盈触发点（%），null = 沿用风控配置
     partialPct,
+    partialPct2,
     notional: size.notional,
     margin: size.margin,
     leverage: (spec.isSpot || spec.isOption) ? 1 : config.risk.leverage,

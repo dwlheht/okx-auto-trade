@@ -332,15 +332,19 @@ const RISK_PRESETS = {
   //   （extreme −74、cautious −5、conservative −3、ultra −3）。统一到最优带后十档全正，
   //   且收益严格随风险档递增（extreme 132 / aggressive 129 … ultra 7 USDT，210 天）。
   // 档位之间的差异只在「资金强度 + 落袋节奏」：
-  //   越激进 → 仓位/杠杆越大、部分止盈越晚且落袋越少（让利润跑）；
-  //   越保守 → 仓位/杠杆越小、部分止盈越早且落袋越多（先换现金）。
+  //   越激进 → 仓位/杠杆越大、两段止盈触发越晚（让利润跑）；
+  //   越保守 → 仓位/杠杆越小、两段止盈触发越早（先换现金）。
+  //   两段式部分止盈（2026-12-20 用户要求）：第一段统一平 70%、第二段全平剩余。
   //   单笔风险% 三档统一 6%（2026-12-03 用户要求）：原 9/6/3 按账户全部 USDT 计算，
   //   一笔就吃掉大额保证金（demo 实测 9% → 单笔 737 USDT，两笔顶满 1000 预算）。
-  //   统一 6% 降低单笔占用；档位差异仍由仓位/杠杆/部分止盈节奏体现。
-  // partialTakePct 必须小于 takeProfitPct，否则永远等不到触发；_test_strategy 有断言。
-  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 7.0, partialTakeFrac: 0.30 },
-  balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 5.5, partialTakeFrac: 0.45 },
-  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.6, partialTakeFrac: 0.55 },
+  //   统一 6% 降低单笔占用；档位差异仍由仓位/杠杆/两段触发点体现。
+  // 约束：pct1 < pct2 < takeProfitPct —— 否则第二段永远等不到（OCO 的 TP 会先全平）。_test_strategy 有断言。
+  // 两段止盈触发点 2026-12-21 按 210 天 15m BTC 回测网格重定（详见 engine/scan-partial.mjs）：
+  // 原值（7/8、5.5/7.5、4.6/7）回测收益/回撤比普遍偏低，主因二段太贴 TP(8.5%)、一段太高。
+  // 新值二段统一拉到 7 附近、间隔 2%，越保守触发越早；保持严格递减以过 _test_strategy 约束。
+  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 5.0, partialTakeFrac: 0.70, partialTakePct2: 7.0 },
+  balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 4.5, partialTakeFrac: 0.70, partialTakePct2: 6.5 },
+  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.0, partialTakeFrac: 0.70, partialTakePct2: 6.0 },
 };
 
 // 历史说明（1.8.1 起的旧设计，已被上面的统一 SL/TP 取代，保留注释便于追溯）：

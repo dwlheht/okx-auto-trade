@@ -190,7 +190,7 @@ td .favbtn{padding:2px 8px;font-size:12px}
 .add-row .add-type select{width:118px}
 .add-row .add-btn{flex:0 0 auto}
 /* 风控那几个数字框别拉满：两三百像素足够，一行还是放得下五项 */
-#f_rk_positionPct,#f_rk_leverage,#f_rk_stopLossPct,#f_rk_takeProfitPct,#f_rk_partialTakePct,#f_rk_partialTakeFrac,#f_rk_slAtrMult,#f_rk_riskPerTradePct,
+#f_rk_positionPct,#f_rk_leverage,#f_rk_stopLossPct,#f_rk_takeProfitPct,#f_rk_partialTakePct,#f_rk_partialTakePct2,#f_rk_partialTakeFrac,#f_rk_slAtrMult,#f_rk_riskPerTradePct,
 #f_rk_maxDrawdownPct,#f_rk_maxOrdersPerMinute{max-width:150px}
 #f_rk_circuitBreaker{max-width:240px}
 
@@ -418,8 +418,9 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       <div><label>leverage 杠杆 x</label><input id="f_rk_leverage" type="number" step="1"></div>
       <div><label>stopLossPct 止损 %</label><input id="f_rk_stopLossPct" type="number" step="0.1"></div>
       <div><label>takeProfitPct 止盈 %</label><input id="f_rk_takeProfitPct" type="number" step="0.1"></div>
-      <div><label>partialTakePct 部分止盈触发 % <span class="hint">0=关闭</span></label><input id="f_rk_partialTakePct" type="number" step="0.1" min="0"></div>
-      <div><label>partialTakeFrac 平掉比例 <span class="hint">0~1，0.5=一半</span></label><input id="f_rk_partialTakeFrac" type="number" step="0.05" min="0" max="1"></div>
+      <div><label>partialTakePct 一段止盈触发 % <span class="hint">0=关闭；达此平 70%（partialTakeFrac）</span></label><input id="f_rk_partialTakePct" type="number" step="0.1" min="0"></div>
+      <div><label>partialTakePct2 二段止盈触发 % <span class="hint">比一段大才生效；达此平掉剩余全部</span></label><input id="f_rk_partialTakePct2" type="number" step="0.1" min="0"></div>
+      <div><label>partialTakeFrac 一段平掉比例 <span class="hint">0~1，默认 0.70（二段固定全平）</span></label><input id="f_rk_partialTakeFrac" type="number" step="0.05" min="0" max="1"></div>
       <div><label>slAtrMult 止损按 ATR 倍数 <span class="hint">0=用上面的固定止损%；>0 时止损=k×ATR%，止盈按原盈亏比同比放大（低波动币自动收紧）</span></label><input id="f_rk_slAtrMult" type="number" step="0.5" min="0"></div>
       <div><label>riskPerTradePct 单笔风险 %</label><input id="f_rk_riskPerTradePct" type="number" step="0.1"></div>
       <div><label>maxDrawdownPct 最大回撤 %</label><input id="f_rk_maxDrawdownPct" type="number" step="0.1"></div>
@@ -907,9 +908,9 @@ function updateLoopButtons(s){
   if(out) out.textContent = tl||'（无输出）';
 }
 
-// 风控十一个键（顺序即界面顺序）。maxOrderSize / maxTotalPosition 是派生值，由权益算，不再手填。
+// 风控十二个键（顺序即界面顺序）。maxOrderSize / maxTotalPosition 是派生值，由权益算，不再手填。
 const RISK_KEYS = ['positionPct','leverage','stopLossPct','takeProfitPct',
-  'partialTakePct','partialTakeFrac','slAtrMult',
+  'partialTakePct','partialTakePct2','partialTakeFrac','slAtrMult',
   'riskPerTradePct','maxDrawdownPct','maxOrdersPerMinute','circuitBreaker'];
 
 // ---------- 勾选格通用渲染 ----------

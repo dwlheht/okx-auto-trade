@@ -6,6 +6,10 @@
 
 **所有历史安装包一律保留，不许删除。** `/vol4/1000/下载/okx-auto-trade-<版本>.zip` 是逐版留档，发新版时只新增、不清理旧包 —— 用户需要回滚或对比任一历史版本时直接可取。
 
+## 新安装包生成授权（强制，用户 2026-12-17 要求）
+
+**未经用户明确同意，不得生成新的安装包，也不得发布。** 改代码、改文档和跑测试可以先做；但版本号定版、运行 `scripts/pack.sh` 生成新 zip、打 tag、push、创建 GitHub Release、更新插件市场索引等动作，必须先向用户说明并取得明确同意。同意后打包须显式设置 `OKX_PACK_APPROVED=1`，否则脚本直接拒绝执行。
+
 ## 格式
 
 版本号一律 **三段式，用两个小数点分隔**，只允许纯数字：
@@ -39,11 +43,13 @@
 
 ## 发版动作清单
 
+> 以下动作必须先取得用户的明确同意，才可执行定版、打包与发布；未获同意只能改代码/文档和跑测试。
+
 1. 按上表决定 `major` / `minor` / `patch`，用 `bumpVersion()` 算出新版本（不要手敲，避免算错进位）。
 2. 改 `package.json` 的 `version`。
 3. 同步 `skills/okx-auto-trade/SKILL.md` 的 `metadata.version`。
 4. 跑 `npm test`——其中 `engine/_test_version.mjs` 会校验：格式合法、`package.json` 与代码一致、`SKILL.md` 与 `package.json` 一致。
-5. 重新打包（文件名带新版本号），归档到 `/vol4/1000/下载/` 并上传 GitHub Release。
+5. 重新打包（文件名带新版本号）：`OKX_PACK_APPROVED=1 scripts/pack.sh <上一版zip> <新版本号>`；归档到 `/vol4/1000/下载/` 并上传 GitHub Release。
 
 ## 自动化
 
@@ -57,6 +63,7 @@
 
 | 版本 | 日期 | 内容 |
 |---|---|---|
+| 2.18.0 | 2026-12-21 | **功能更新：两段式部分止盈 + 强制止损闸 + 悬浮窗显示优化**（用户 12-20/12-21 要求）：①**两段式部分止盈**（12-20 要求「第一止盈平 70%」）：`engine/partial.js` 新增 `partialStageOf()` 阶段推进（0→1→2，兼容旧台账 `partialDone=true` 视为 stage 1）、`partialTakeOf()` 新增 `pct2`、`partialTakePlan()` 按阶段返回 `stage/final`（第一段平 `partialTakeFrac`，默认 0.70；第二段平剩余全部）；`engine/trader.js` `checkPartialTakes` 按阶段推进并写 `partialStage`，第二段直接用台账张数全平（不按 lotSz 向下取整避免碎仓）；`engine/strategies.js` 三档触发点按 210 天 15m BTC 回测网格重定（aggressive 5.0/7.0、balanced 4.5/6.5、steady 4.0/6.0，第一段统一 70%）；`engine/config.js` 默认 `partialTakeFrac` 0.5→0.70、新增 `partialTakePct2`；`engine/strategy.js`、`engine/trade-sync-signal.js` 透传 `partialPct2`；设置页风控边界新增「二段止盈触发 %」输入。②**强制止损闸**（12-21 要求「绝不裸仓」）：新增 `engine/stop-loss-guard.js` 的 `stopLossGuard(signal, config)`，SWAP/FUTURES/SPOT 开仓必须有合法止损位（有限正数且在开仓价正确一侧），期权买方豁免；`engine/trader.js` 在下单前 fail-closed 拒单并发 `stop_loss_blocked` 事件；新增 `engine/_test_stop_loss_guard.mjs`（21 项）并加入 npm test。③**悬浮窗显示优化**（12-21 要求）：未持仓的币不显示；币名颜色多=红/空=绿；币名后来源标签「程序/手动」取代分仓 #ID；列宽 `144px 56px 48px 38px 62px 44px`、表头文字居中、2~5 列左移、第 6 列多移；窄屏等比缩放适配（`FLOAT_DESIGN_W=427`、`uiScale=(vpW-16)/427` 下限 0.58，390 视口缩放 0.81→0.876）；实盘/模拟盘文字左移、删除右边空白。④**文档与工具**：`AGENTS.md`/`docs/VERSIONING.md`/`scripts/pack.sh` 增加「生成安装包/发布前必须取得用户明确同意」门禁（`OKX_PACK_APPROVED=1`）；README 参数表重新生成；新增回测扫描工具 `engine/scan-partial.mjs` 与 `scripts/fetch-candles.mjs` |
 | 2.17.0 | 2026-12-17 | **功能更新：手动仓改为按 OKX 分仓合约逐条显示（不再显示合仓差额数据）**（用户 12-17 要求「修改规则，手动仓显示分仓合约，不显示合仓数据」）：①`ui/data_refresher.js` 持仓快照保留 `posId` 与 `cTime`；②`engine/budget.js` 的 `manualPositionsOf(exchangeRows, programClaimed)` 改为按 posId 排除程序仓占用的分仓行后，把交易所每条独立分仓行原样输出（各自张数、开仓价、本金、浮盈、强平价、开仓时间），不再用「交易所合并持仓 − 程序仓」算合仓差额；无 posId 的合仓行不显示为手动仓（宁可少显示不误标）；`manualSizeOf` 平仓安全口径不变；③`ui/server.js` `programPositions` 选仓时按 `posId` 记录程序占用（同张数时优先未占用分仓），`manualOf` 改为把程序占用 posId 集合传给新口径；④悬浮窗 `client.js` 与「我的仓位」`ui/index.html` 手动仓行显示 `#分仓短号`（悬停看完整 posId/开仓时间），行 key/data-posid 带 posId 防同合约多分仓冲突；⑤测试 `engine/_test_budget.mjs` 更新为分仓口径回归（多分仓各自成行、程序占用排除、无 posId fail-closed）。纯显示口径，交易安全边界/风控/预算/手动平仓差额逻辑不动 |
 | 2.16.0 | 2026-12-15 | **功能更新：悬浮窗收紧 + 「本金」「强平」列 + README 策略参数表列宽固定**（用户 12-15 要求）：①悬浮窗宽度 470→433px 贴合表格内容（列宽 386 + gap 25 + padding 20 + 边框 2），删掉浮盈列右侧多余空白、标题栏右侧总盈亏随之左移；②「我的仓位」与悬浮窗的「保证金」列改名为**本金**——口径为各笔开仓名义之和 ÷ 最终杠杆（`ui/data_refresher.js` 按 `notionalUsd×avgPx/markPx/lever` 算固定本金，不随现价波动，旧数据回退 `notional/lever`、`margin` 兜底）；③新增**强平价**列取自交易所实仓快照 `liqPx`（`ui/data_refresher.js`、`ui/server.js`、`engine/budget.js` 手动仓透传），不自己猜；④README 前 10 张策略参数表由 Markdown 改为 HTML `<table>` + `<colgroup>` 固定列宽（参数列 40%、三档各 20%），参数名一排显示，同步 `scripts/readme-variants.mjs` 与 `engine/_test_readme.mjs`。纯显示层，安全边界/风控/预算口径不动 |
 | 2.15.0 | 2026-12-04 | **功能更新：程序可代平手动仓 + 盯盘首页表格整理 + 仓位显示逻辑修复**（用户 12-04 多轮要求）：①**代平手动仓**（用户明确授权「修改 agent.md 允许程序平手动仓」）：`AGENTS.md` 新增带约束的授权条款；`ui/server.js` 新增 `/api/position/manual-close` 接口——只平「手动差额张数」（实时 `account.positions` 真实持仓 − 程序台账仓，走 `manualSizeOf` 口径，容差内视为纯程序仓拒平，绝不误平程序仓），`reduceOnly` 市价单只减不反手、张数按 lotSz 向下取整，复用 `closePlan`、走 preflight 门禁 + `confirm=true` + `x-okx-ui` 同源保护，回查真实成交张数确认并发 `position_closed` 留痕，不写台账不动预算；期权手动仓本期不开放（持仓口径不同，fail-closed 引导到 OKX 网页/App）。`ui/index.html` 手动仓操作列由「手动」文字改为红色「平仓」按钮 + `closeManualPosition()` 二次确认。新增 `engine/_test_close_manual.mjs` 13 项安全回归并加入测试链。②**删「手动加仓并进程序仓」逻辑**：`engine/budget.js` 删 `mergeManualIntoProgram`/`manualAsProgram`，程序仓/手动仓彻底分开互不合并；`engine/config.js` 删 `manualCountsAsProgram` 字段；「仓位显示」卡三个复选框改只留「显示程序仓/显示手动仓」两个，勾选即时生效（新增 `/api/view-options` 专用接口，不用点保存）；`ui/index.html` 删「含手加」橙标。③**修复只有手动仓时不显示**：`loadPositions` 原先在程序仓为空时提前 return，漏渲染手动仓，改为两类仓都空才显示空。④**盯盘首页表格**：悬浮窗拖动改用 window 级监听（不再依赖 `setPointerCapture`，整块留窗口内）；「交易范围/仓位显示」两卡挪到实盘页；期权提示改「权利金以标的币计价」；删行情手动刷新按钮；切换按钮「永续」改「合约」；表格 padding 加大、第二列统一 82px 居中、表头居中；README 两个官方仓库表格第一列加宽。全量 `npm test` 通过（新增 26 项回归） |

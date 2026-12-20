@@ -65,17 +65,21 @@ t('riskPreset 三档单调收紧（仓位/杠杆递减，单笔风险统一6%不
   }
   assert.equal(ps[0].circuitBreaker, true);
 });
-t('riskPreset 出场三件套单调：部分止盈越保守越早、落袋越多', () => {
+t('riskPreset 两段止盈：越保守触发越早、第一段统一平 70%', () => {
   const ps = TIER_IDS.map((t) => riskPreset(t));
   for (let i = 1; i < ps.length; i++) {
-    // 越保守（i 越大）→ 触发越早（百分比越小）、落袋越多（比例越大）。
+    // 越保守（i 越大）→ 两段触发越早（百分比越小）。
     assert.ok(ps[i].partialTakePct < ps[i - 1].partialTakePct, `partialTakePct 档位 ${i} 应递减（越保守越早）`);
-    assert.ok(ps[i].partialTakeFrac > ps[i - 1].partialTakeFrac, `partialTakeFrac 档位 ${i} 应递增（越保守落袋越多）`);
+    assert.ok(ps[i].partialTakePct2 < ps[i - 1].partialTakePct2, `partialTakePct2 档位 ${i} 应递减（越保守越早）`);
   }
   for (const p of ps) {
-    // 部分止盈必须早于最终止盈，否则这条规则永远不会触发。
-    assert.ok(p.partialTakePct > 0 && p.partialTakePct < p.takeProfitPct, 'partialTakePct 必须落在 (0, takeProfitPct)');
-    assert.ok(p.partialTakeFrac > 0 && p.partialTakeFrac < 1, 'partialTakeFrac 必须落在 (0,1)');
+    // 第一段必须早于第二段、第二段必须早于最终止盈，否则永远等不到触发。
+    assert.ok(p.partialTakePct > 0 && p.partialTakePct < p.partialTakePct2,
+      'partialTakePct 必须落在 (0, partialTakePct2)');
+    assert.ok(p.partialTakePct2 > 0 && p.partialTakePct2 < p.takeProfitPct,
+      'partialTakePct2 必须落在 (0, takeProfitPct)');
+    // 第一段统一平 70%（2026-12-20 用户要求），第二段固定全平。
+    assert.equal(p.partialTakeFrac, 0.70, 'partialTakeFrac 三档统一 0.70');
     // 保证金层面的止损不能爆仓：SL% × 杠杆 < 100%。
     assert.ok(p.stopLossPct * p.leverage < 100, `${JSON.stringify(p)} 单次止损不会吃掉全部保证金`);
     // 2026-12-01 封顶 20x：逐仓爆仓距离 = 100/杠杆 - 维持保证金率(1%) 必须大于止损线，

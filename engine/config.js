@@ -190,10 +190,12 @@ export function defaultConfig() {
       leverage: '[待补充:杠杆倍数（选定档位后自动填）]',
       stopLossPct: '[待补充:止损百分比（选定档位后自动填）]',
       takeProfitPct: '[待补充:止盈百分比（选定档位后自动填）]',
-      // 部分止盈（默认关闭）：浮盈达到 partialTakePct% 时 reduceOnly 平掉 partialTakeFrac 比例，
-      // 剩余继续由交易所挂的 TP/SL 管理。0 = 关闭。见 engine/partial.js 顶部的回测依据。
+      // 两段式部分止盈：第一段浮盈达 partialTakePct% 时 reduceOnly 平 partialTakeFrac 比例（默认 70%），
+      // 第二段浮盈达 partialTakePct2% 时 reduceOnly 平掉剩余全部。选档后由 preset 自动填入（默认开启）；
+      // 未选档时保持 0 = 关闭（fail-closed，preflight 本就会因 [待补充] 字段拒单）。见 engine/partial.js。
       partialTakePct: 0,
-      partialTakeFrac: 0.5,
+      partialTakeFrac: 0.70,
+      partialTakePct2: 0,
       // 止损止盈按 ATR 归一化（0=关闭，用上面的固定百分比；>0 时 SL=k×ATR%，TP 按原 RR 同比放大）
       slAtrMult: 0,
       slAtrMinPct: 1.0,

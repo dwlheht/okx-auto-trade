@@ -20,6 +20,7 @@ import { budgetOf, budgetCheck, sizingEquityOf, readLedger, writeLedger, reconci
 import { decide, closePlan, normalizePosSide } from './position.js';
 import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
+import { stopLossGuard } from './stop-loss-guard.js';
 
 // 同步开单（实盘主导、模拟盘跟随）：共享订单的读写与幂等去重。
 import {
@@ -172,8 +173,10 @@ function notionalOfRows(rows) {
   return sum;
 }
 
-// 部分止盈：程序仓浮盈达到 risk.partialTakePct% 时，reduceOnly 平掉 risk.partialTakeFrac 比例。
-// 只动台账里的程序仓、只减不加、每条只做一次、未过门禁只记意图。
+// 两段式部分止盈：程序仓浮盈达到阈值时 reduceOnly 分批落袋。
+//   第一段（partialStage 0→1）：达 partialTakePct% → 平 partialTakeFrac 比例（默认 70%）；
+//   第二段（partialStage 1→2）：达 partialTakePct2% → 平掉剩余全部（全平）。
+// 只动台账里的程序仓、只减不加、按阶段推进、未过门禁只记意图。
 // 返回 { changed, count }：changed 用于让调用方落盘台账。
 function checkPartialTakes(config, pf, rows, rec) {
   const cfgAll = partialTakeOf(config.risk);
@@ -184,29 +187,34 @@ function checkPartialTakes(config, pf, rows, rec) {
     const row = (rows || []).find((r) => r
       && String(r.instId).toUpperCase() === String(e.instId).toUpperCase()
       && normalizePosSide(r.posSide) === normalizePosSide(e.posSide));
-    // 台账条目可能带自己的触发点（ATR 归一化按波动率缩放），优先用它
+    // 台账条目可能带自己的触发点（ATR 归一化按波动率缩放），优先用它；否则用档位配置。
+    // partialTakePlan 会按 e.partialStage 决定当前用 pct（第一段）还是 pct2（第二段）。
     const pct = Number.isFinite(Number(e.partialPct)) && Number(e.partialPct) > 0
-      ? Number(e.partialPct)
-      : cfgAll.pct;
-    const plan = partialTakePlan({ entry: e, row, pct, frac: cfgAll.frac });
+      ? Number(e.partialPct) : cfgAll.pct;
+    const pct2 = Number.isFinite(Number(e.partialPct2)) && Number(e.partialPct2) > pct
+      ? Number(e.partialPct2) : cfgAll.pct2;
+    const plan = partialTakePlan({ entry: e, row, pct, pct2, frac: cfgAll.frac });
     if (!plan.ok) {
       // 「未达阈值」是常态，不刷日志；其它原因才记，方便排查为何没减。
       if (!/未达 /.test(plan.reason)) {
-        emit(config, 'partial_take_skip', { instId: e.instId, posSide: e.posSide, reason: plan.reason });
+        emit(config, 'partial_take_skip', {
+          instId: e.instId, posSide: e.posSide, stage: plan.stage ?? null, reason: plan.reason,
+        });
       }
       continue;
     }
-    // 张数按该合约的 lotSz/minSz 向下取整；取整后为 0 说明仓位太碎，跳过。
     const spec = contractSpec(config, e.instType || 'SWAP', e.instId);
     if (!spec.ok) {
       emit(config, 'partial_take_skip', { instId: e.instId, reason: `取不到合约规格：${spec.error}` });
       continue;
     }
-    const sz = roundToLot(plan.sz, spec.lotSz, spec.minSz);
     const szOwn = Math.abs(Number(e.sz) || 0);
-    if (!(sz > 0) || !(sz < szOwn)) {
+    // 第一段按比例、按 lotSz/minSz 向下取整；第二段全平直接用台账张数（closePlan 会 1e-8 归一），
+    // 避免向下取整留碎仓导致平不干净。两段都不允许 sz<=0；第一段必须有剩余（sz<szOwn）。
+    const sz = plan.final ? szOwn : roundToLot(plan.sz, spec.lotSz, spec.minSz);
+    if (!(sz > 0) || (!plan.final && !(sz < szOwn))) {
       emit(config, 'partial_take_skip', {
-        instId: e.instId,
+        instId: e.instId, stage: plan.stage,
         reason: `减仓张数按 lotSz=${spec.lotSz} 取整后为 ${sz}（台账 ${szOwn} 张），跳过`,
       });
       continue;
@@ -230,7 +238,7 @@ function checkPartialTakes(config, pf, rows, rec) {
     const clOrdId = makeClOrdId(900);  // 900+ 段专给部分止盈，避免与开仓序号的 clOrdId 撞车
     if (!pf.canTrade) {
       emit(config, 'partial_take_intent', {
-        ...cp.order, clOrdId,
+        ...cp.order, clOrdId, stage: plan.stage,
         profitPct: Number(plan.profitPct.toFixed(2)),
         note: '未过门禁 —— 只记录部分止盈意图，未真实下单',
         blockers: pf.blockers,
@@ -240,7 +248,7 @@ function checkPartialTakes(config, pf, rows, rec) {
     const res = trade.place(config, cp.order.instType, { ...cp.order, clOrdId });
     if (!res.ok) {
       emit(config, 'partial_take_error', {
-        instId: e.instId, argv: res.argv, error: res.error,
+        instId: e.instId, stage: plan.stage, argv: res.argv, error: res.error,
       });
       alert(config, 'critical', `部分止盈下单失败 ${e.instId}: ${res.error}`, { instId: e.instId });
       continue;
@@ -251,19 +259,25 @@ function checkPartialTakes(config, pf, rows, rec) {
     e.sz = newSz;
     e.margin = Math.max(0, Number(e.margin) || 0) * ratio;
     e.notional = Math.max(0, Number(e.notional) || 0) * ratio;
+    // 阶段推进：第一段写 partialStage=1（并保留 partialDone 兼容旧读法），第二段写 2（全平）。
+    e.partialStage = plan.stage;
     e.partialDone = true;
     e.partialAt = new Date().toISOString();
     e.partialSz = sz;
-    e.partialPct = Number(plan.profitPct.toFixed(2));
+    if (plan.final) e.partialPct2 = Number(plan.profitPct.toFixed(2));
+    else e.partialPct = Number(plan.profitPct.toFixed(2));
     changed = true;
     count++;
     emit(config, 'partial_taken', {
       instId: e.instId, posSide: e.posSide, instType: e.instType,
+      stage: plan.stage, final: plan.final,
       profitPct: Number(plan.profitPct.toFixed(2)),
       closedSz: sz, remainSz: newSz,
       avgPx: plan.avgPx, markPx: plan.markPx,
       ordId: ord?.ordId || null, clOrdId,
-      note: '部分止盈：只减仓（reduceOnly），剩余继续由交易所挂的 TP/SL 管理',
+      note: plan.final
+        ? '第二段止盈：剩余全部平仓（reduceOnly），该笔已完全落袋'
+        : '第一段止盈：只减仓 70%（reduceOnly），剩余 30% 等第二段阈值或 TP/SL',
     });
   }
   return { changed, count, enabled: true };
@@ -736,6 +750,24 @@ export function tradeOnce(config, { limiter } = {}) {
       continue;
     }
 
+    // 3.1) 强制止损闸（用户 2026-12-21 要求）：开仓必须带合法止损位，绝不裸仓。
+    //      放在下单门禁之后：dryRun/待补充项/未过门禁已被上面的 order_intent 分支挡掉，
+    //      不会因本闸产生告警噪音；本闸在任何交易所副作用（杠杆设置/下单）之前 fail-closed。
+    //      期权买方豁免（亏损封顶=权利金、不挂 OCO），其余类型无合法止损位一律拒单。
+    const slg = stopLossGuard(s, config);
+    if (!slg.pass) {
+      summary.rejected++;
+      summary.stopLossBlocked = (summary.stopLossBlocked || 0) + 1;
+      emit(config, 'stop_loss_blocked', {
+        instId: s.instId, instType: s.instType, side: s.side, posSide: s.posSide,
+        strategyId: s.strategyId, tier: s.tier, refPrice: s.refPrice ?? null,
+        slTriggerPx: s.slTriggerPx ?? null, reason: slg.reason,
+        note: '强制止损闸：无合法止损位，fail-closed 拒单（绝不裸仓）',
+      });
+      alert(config, 'warn', `强制止损闸拒单 ${s.instId}：${slg.reason}`, { instId: s.instId });
+      continue;
+    }
+
     // 3.4) 外部 AI 否决门（可选，默认关闭）。放在杠杆设置之前：被拒不产生任何交易所副作用。
     //      AI 只有一票否决权、没有开单权。判定在 cooldown 内复用（持久缓存）；
     //      没有判定时由 aiGateSync 后台发射请求，本轮按 ai.failMode 临时裁决
@@ -943,6 +975,7 @@ export function tradeOnce(config, { limiter } = {}) {
         slPct: s.slPct ?? undefined,
         tpPct: s.tpPct ?? undefined,
         partialPct: s.partialPct ?? undefined,
+        partialPct2: s.partialPct2 ?? undefined,
         slBasis: s.slBasis || 'pct',
       });
       ledgerDirty = true;

@@ -2,9 +2,12 @@
 # 打包脚本。
 #
 # 用法：
-#   scripts/pack.sh <上一版zip> <新版本号> [下载目录]
+#   OKX_PACK_APPROVED=1 scripts/pack.sh <上一版zip> <新版本号> [下载目录]
 # 例：
-#   scripts/pack.sh /vol4/1000/下载/okx-auto-trade-2.9.5.zip 2.9.6
+#   OKX_PACK_APPROVED=1 scripts/pack.sh /vol4/1000/下载/okx-auto-trade-2.9.5.zip 2.9.6
+#
+# 强制规则（用户 2026-12-17 要求）：生成新安装包前必须先取得用户明确同意。
+#   必须显式传入 OKX_PACK_APPROVED=1，否则脚本直接拒绝执行，避免自动打包误发布。
 #
 # 它做四件事：
 #   1. 校验 README.md（单文件，含作者声明与全部必需章节；参数对照表可由
@@ -17,6 +20,12 @@
 # 缺省版 README.md），并在下载目录留档 `okx-auto-trade-README-full-<版本>.md`。
 # 用户 2026-12-02 要求合并为单一 README，上述双版本流程已移除。
 set -euo pipefail
+
+if [ "${OKX_PACK_APPROVED:-}" != "1" ]; then
+  echo "[pack] 已拒绝：生成新安装包前必须先取得用户明确同意。" >&2
+  echo "[pack] 同意后请用：OKX_PACK_APPROVED=1 scripts/pack.sh <上一版zip> <新版本号> [下载目录]" >&2
+  exit 1
+fi
 
 PREV_ZIP="${1:?用法: pack.sh <上一版zip> <新版本号> [下载目录]}"
 VERSION="${2:?用法: pack.sh <上一版zip> <新版本号> [下载目录]}"

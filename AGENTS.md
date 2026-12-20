@@ -39,13 +39,18 @@
 - skill：`skills/okx-auto-trade/SKILL.md` 的 `metadata.version` 必须与 `package.json` 一致
 - 打包文件名：`okx-auto-trade-<版本>.zip`
 
-### 发版动作
+### 发版动作（打包/发布必须先经用户明确同意）
+
+> **强制规则（用户 2026-12-17 要求）：未经用户明确同意，不得生成任何新的安装包，也不得发布。**
+> 改代码、改文档、跑测试不受影响；但版本号定版、执行 `scripts/pack.sh` 生成新 zip、打 tag、push、创建 GitHub Release、更新插件市场索引等动作，必须先向用户说明版本号与改动并取得明确同意。未经同意时，不得自动打包或自动发布。
+
+用户明确同意后，按以下顺序执行：
 
 1. 用 `bumpVersion(v, 'major'|'minor'|'patch')` 算出新版本（不要手敲，避免进位算错）。
 2. 改 `package.json` 的 `version`。
 3. 同步 `skills/okx-auto-trade/SKILL.md` 的 `metadata.version`。
 4. 跑 `npm test` —— `engine/_test_version.mjs` 会校验格式合法、代码与 `package.json` 一致、skill 与 `package.json` 一致。
-5. 重新打包。
+5. 重新打包：必须显式设置 `OKX_PACK_APPROVED=1` 运行 `scripts/pack.sh <上一版zip> <新版本号>`（脚本无此确认会直接拒绝执行）。
 
 完整说明见 [docs/VERSIONING.md](docs/VERSIONING.md)。
 
@@ -90,9 +95,10 @@
 
 ### 3.2 安装包归档（长期约定）
 
+- **生成新安装包前必须先取得用户明确同意**（见第 2 节「发版动作」）；未经同意不得打包或发布。
 - `/vol4/1000/下载/okx-auto-trade-<版本>.zip` 逐版留档，**发新版只新增、绝不删除旧包**（用户明确要求，便于回滚与对比）。
 - 打包时必须排除 `data/`、`config.json`、`config.profiles.json`、`*.toml`；打包后必须跑一次凭据指纹扫描（api_key / secret_key / passphrase 及其片段）确认为空。
-- **打包统一走 `scripts/pack.sh <上一版zip> <新版本号>`**，不要手搓 zip：它会按 git 追踪文件生成清单（新增文件不会漏）、校验 `README.md` 结构完整（含作者声明与全部必需章节）、并把它原样作为包内 `README.md`。
+- **打包统一走 `OKX_PACK_APPROVED=1 scripts/pack.sh <上一版zip> <新版本号>`**（`OKX_PACK_APPROVED=1` 只表示已获得用户同意），不要手搓 zip：它会按 git 追踪文件生成清单（新增文件不会漏）、校验 `README.md` 结构完整（含作者声明与全部必需章节）、并把它原样作为包内 `README.md`。
 
 ### 3.3 README 单文件（用户 2026-12-02 要求，取代原「双版本」）
 

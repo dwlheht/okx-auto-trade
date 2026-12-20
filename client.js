@@ -105,6 +105,10 @@ window.__ModuleLoader__.load({
 
     // ---------------- 浏览器内行情浮层 ----------------
     const FLOAT_REFRESH_MS = 1000;   // 浮层行情轮询间隔：价格走 OKX WebSocket 实时推送（亚秒级写快照），前端 1s 拉取即可让数字 <3s 同步显示
+    // 浮层设计宽度 = 列总宽 392(144+56+48+38+62+44) + gap 15(3×5) + 左右 padding 20 = 427；
+    // 不再多留右侧空白，窄屏下缩放比 = (视口宽-16)/427，比原来(462)更大 → 整体等比放大。
+    const FLOAT_DESIGN_W = 427;
+    const FLOAT_MIN_SCALE = 0.58;    // 缩放下限：再小字就不好读了；极窄屏仍可拖动查看
     const ORDER_KEY = 'okx-float-order-v1'; // 拖拽排序的本地持久化（纯前端，不写配置）
     const BOARDS_KEY = 'okx-float-boards-v1'; // 各盘板块「显示/隐藏」偏好（纯 UI，不碰交易循环/配置）
 
@@ -145,6 +149,24 @@ window.__ModuleLoader__.load({
       const [rows, setRows] = React.useState([]);       // 统一行（关注 ∪ 持仓，每行含行情 + 持仓字段，已按自定义顺序）
       const [quotes, setQuotes] = React.useState([]);   // 只有关注币的行情（两盘板块共用，位置按自定义顺序）
       const [orderTick, setOrderTick] = React.useState(0); // 行序变化时触发重渲染
+      // 视口宽度：手机/窄屏下浮层等比缩放适配。DSH 主页面有 viewport width=device-width，
+      // 手机浏览器内 window.innerWidth 是真实 CSS 像素屏宽，据此检测窄屏最可靠（比 UA 准）。
+      const [vpW, setVpW] = React.useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1200));
+      React.useEffect(() => {
+        const onResize = () => {
+          const w = window.innerWidth;
+          setVpW(w);
+          // 横竖屏切换/窗口缩放后，若已手动拖过浮层，把 x 夹回新视口内，避免越界抓不到。
+          setPos((p) => {
+            if (p.x == null) return p;
+            const s = Math.max(FLOAT_MIN_SCALE, Math.min(1, (w - 16) / FLOAT_DESIGN_W));
+            const maxX = Math.max(0, w - FLOAT_DESIGN_W * s - 8);
+            return { ...p, x: Math.max(0, Math.min(maxX, p.x)) };
+          });
+        };
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+      }, []);
       const [pos, setPos] = React.useState({ x: null, y: 96 }); // 右上角为基准；x=null 表示贴右
       const [uplSum, setUplSum] = React.useState({ total: 0, has: false }); // 全部持仓的未实现总盈亏（右上角关闭钮左侧显示）
       const drag = React.useRef(null);        // 标题栏拖动
@@ -285,6 +307,8 @@ window.__ModuleLoader__.load({
         if (e.target.closest('button, input, select, a')) return;
         const box = e.currentTarget.closest('[data-okx-float]');
         if (!box) return;
+        // getBoundingClientRect 返回的是 transform 缩放后的实际视觉尺寸，
+        // 夹取边界用它才准（缩放后浮层变窄，可拖范围随之变大）。
         const r = box.getBoundingClientRect();
         drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height };
         e.preventDefault();
@@ -314,13 +338,23 @@ window.__ModuleLoader__.load({
 
       if (!on) return null;
 
+      // 窄屏等比缩放：视口宽不足容纳设计宽度时，按 (视口宽-边距)/设计宽 缩小，
+      // 下限 FLOAT_MIN_SCALE 保证字号仍可读；桌面端 uiScale=1 与原来完全一致。
+      const uiScale = Math.max(FLOAT_MIN_SCALE, Math.min(1, (vpW - 16) / FLOAT_DESIGN_W));
+      const pinRight = pos.x === null; // 贴右（未拖过）vs 已拖到具体 x
+      // 贴右时以右上角为变换原点，缩放后右边缘仍贴视口右侧；拖过后以左上角为原点，
+      // 坐标与拖拽夹取一致，不会出现缩放后位置跳变。
+      const maxX = Math.max(0, vpW - FLOAT_DESIGN_W * uiScale - 8);
+      const leftPx = pinRight ? undefined : Math.max(0, Math.min(maxX, pos.x));
       // 外层只负责定位与字体；边框/背景/圆角都下放到每个板块（两个板块各是一份原窗口样式）。
       const boxStyle = {
         position: 'fixed',
         top: pos.y,
-        ...(pos.x === null ? { right: 16 } : { left: pos.x, right: 'auto' }),
+        ...(pinRight ? { right: 16 } : { left: leftPx, right: 'auto' }),
         zIndex: 60,
-        width: 433,
+        width: FLOAT_DESIGN_W,
+        transform: `scale(${uiScale})`,
+        transformOrigin: pinRight ? 'top right' : 'top left',
         color: '#e8eaf0',
         font: `12px/1.5 ${FONT_FAMILY}`,
         userSelect: 'none',
@@ -336,7 +370,8 @@ window.__ModuleLoader__.load({
       };
       const headStyle = {
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '6px 10px', cursor: 'move', touchAction: 'none',
+        // 左侧「实盘/模拟盘」文字左移：左内边距 10→4（用户 2026-12-21 要求）
+        padding: '6px 10px 6px 4px', cursor: 'move', touchAction: 'none',
         borderBottom: '1px solid #232a34',
       };
       const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 6 }));
@@ -383,14 +418,14 @@ window.__ModuleLoader__.load({
           const k = String(p.instId).toUpperCase();
           (posMap[k] = posMap[k] || []).push(p);
         }
-        // 列表 = 默认关注的币全量（没仓的也显示，币名用白色）；仓位只挂「程序开的仓」。
+        // 列表 = 只显示有持仓的币（用户 2026-12-21 要求：未持仓的不显示）。
         // 关注列表外的程序仓（例如刚改了关注）也补上，避免漏掉自己的仓。
         // 一行 = 一笔仓。同一个币如果同时持多和空（allowHedge），就展开成两行：
-        // 多单一行（币名橙）、空单一行（币名蓝），两行各自显示自己的开仓价与浮盈。
+        // 多单一行（币名红）、空单一行（币名绿），两行各自显示自己的开仓价与浮盈。
         const baseRows = [];
         for (const q of (Array.isArray(quotes) ? quotes : [])) {
           const ps = posMap[String(q.instId).toUpperCase()] || [];
-          if (ps.length === 0) { baseRows.push({ ...q, __pos: [], __side: '' }); continue; }
+          if (ps.length === 0) continue; // 未持仓的币不进列表（不再显示无仓的价格监控行）
           for (const p of ps) {
             baseRows.push({ ...q, __pos: [p], __side: String(p.posSide || '').toLowerCase() });
           }
@@ -446,9 +481,9 @@ window.__ModuleLoader__.load({
         const holding = pp.length > 0;
         const isLong = pp.some((p) => /long/i.test(String(p.posSide)));
         const isShort = pp.some((p) => /short/i.test(String(p.posSide)));
-        // 方向不再单独占一列文字：币名颜色就是方向信号——多=橙 / 空=蓝 / 无仓位=白。
+        // 方向不再单独占一列文字：币名颜色就是方向信号——多=红 / 空=绿 / 无仓位=白。
         // 同币种多空并存时展开成两行，每行只带自己那一条，所以这里不会再出现「双向」。
-        const posColor = !holding ? '#e8eaf0' : isLong ? '#f0a020' : '#4a9eff';
+        const posColor = !holding ? '#e8eaf0' : isLong ? '#f6465d' : '#2ebd85';
         // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（用户 2026-12-04 口径：倍数一样逐笔相加、
         // 倍数不一样换算成最终倍数）。后端 data_refresher 用开仓均价算好 principal（固定值、
         // 不随现价波动）；旧条目没该字段时退回 notionalUsd/lever 兜底；多空并存时累加。
@@ -471,6 +506,11 @@ window.__ModuleLoader__.load({
         // （同 instId+posSide 多个分仓时否则 React key 冲突）。
         const subPosId = (pp.length === 1 && pp[0] && pp[0].posId != null && String(pp[0].posId) !== '')
           ? String(pp[0].posId) : '';
+        // 来源标签：有仓的行在币名后显示「手动」/「程序」文字，替代原来的分仓 #ID。
+        // 来源由 board 传入的 modeKey 决定：手动仓行带 _m 后缀（live_m/demo_m），程序仓行不带。
+        // 价格监控行（无仓，__pos 为空）不显示标签。subPosId 仍用于 React key 区分多分仓。
+        const isManual = /_m$/.test(modeKey);
+        const srcTag = holding ? (isManual ? (zh ? '手动' : 'M') : (zh ? '程序' : 'P')) : '';
         const tooltip = holding
           ? pp.map((p) => `${p.instId} ${/long/i.test(String(p.posSide)) ? (zh ? '多' : 'L') : (zh ? '空' : 'S')} ${p.pos} 张 · ${zh ? '开仓' : 'avg'} ${pxFmt(p.avgPx)} · ${zh ? '名义' : 'notional'} ${fmt(p.notionalUsd ?? p.notional)} USDT${p.posId ? ` · ${zh ? '分仓' : 'pos'} ${p.posId}` : ''}`).join(' / ')
           : (isOpt
@@ -485,8 +525,12 @@ window.__ModuleLoader__.load({
           title: tooltip,
           style: {
             display: 'grid',
-            gridTemplateColumns: '114px 56px 48px 54px 62px 52px',
-            gap: 5,
+            // 列宽（用户 2026-12-21 要求：第2~5列左移、第6列多左移一点，整表更紧凑靠左）：
+            // 标的144（实测币名+标签需136，留边8）/ 最新56 / 涨跌48 / 本金38 / 强平62 / 浮盈44；
+            // gap 5→3。第1列收窄+gap收窄使2~5列累计左移，第6列累计最多再收窄自身宽度，
+            // 右对齐的内容整体再左移。表头两处需保持一致。
+            gridTemplateColumns: '144px 56px 48px 38px 62px 44px',
+            gap: 3,
             padding: '4px 10px', alignItems: 'center', cursor: 'grab',
             fontFamily: FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
           },
@@ -494,7 +538,7 @@ window.__ModuleLoader__.load({
           h('span', {
             style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400 },
           }, dispName(r.instId),
-            subPosId ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .6 } }, '#' + subPosId.slice(-4)) : null),
+            srcTag ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .6 } }, srcTag) : null),
           h('span', { style: { textAlign: 'right' } }, fmt(r.last)),
           h('span', { style: { textAlign: 'right', color } }, pct(r.changePct)),
           h('span', { style: { textAlign: 'right', color: hasMargin ? '#c8ced8' : '#5a6270' } }, marginText),
@@ -546,31 +590,27 @@ window.__ModuleLoader__.load({
           ),    // 关闭头部 div
           isFirst
             ? h('div', {
-                title: zh ? '拖动行可排序 · 橙=持多 蓝=持空' : 'drag rows · orange=long blue=short',
+                title: zh ? '拖动行可排序 · 红=持多 绿=持空' : 'drag rows · red=long green=short',
                 style: {
-                  display: 'grid', gridTemplateColumns: '114px 56px 48px 54px 62px 52px',
-                  gap: 5, padding: '4px 10px', opacity: .5, fontSize: 10,
+                  display: 'grid', gridTemplateColumns: '144px 56px 48px 38px 62px 44px',
+                  gap: 3, padding: '4px 10px', opacity: .5, fontSize: 10,
                 },
               },
-                h('span', {}, zh ? '标的' : 'Symbol'),
-                h('span', { style: { textAlign: 'right' } }, zh ? '最新' : 'Last'),
-                h('span', { style: { textAlign: 'right' } }, zh ? '涨跌' : 'Chg'),
-                h('span', { style: { textAlign: 'right' } }, zh ? '本金' : 'Principal'),
-                h('span', { style: { textAlign: 'right' } }, zh ? '强平' : 'Liq'),
-                h('span', { style: { textAlign: 'right' } }, zh ? '浮盈' : 'UPL')
+                h('span', { style: { textAlign: 'center' } }, zh ? '标的' : 'Symbol'),
+                h('span', { style: { textAlign: 'center' } }, zh ? '最新' : 'Last'),
+                h('span', { style: { textAlign: 'center' } }, zh ? '涨跌' : 'Chg'),
+                h('span', { style: { textAlign: 'center' } }, zh ? '本金' : 'Principal'),
+                h('span', { style: { textAlign: 'center' } }, zh ? '强平' : 'Liq'),
+                h('span', { style: { textAlign: 'center' } }, zh ? '浮盈' : 'UPL')
               )
             : null,
-          // 程序仓列表（子区块小标题按要求删掉）
+          // 程序仓列表（子区块小标题按要求删掉；未持仓不显示，空仓时不渲染占位文字）
           h('div', { style: { padding: '2px 0 6px' } },
-            progList.length === 0
-              ? h('div', { style: { padding: '6px 10px', opacity: .55, fontSize: 10 } },
-                  zh ? '暂无程序持仓' : 'No program positions')
-              : progList.map((r, idx) => rowNode(r, idx, modeKey))),
-          // 手动仓子区块：只有设置页勾选「显示手动仓」且确有手动仓时才出现。
+            progList.map((r, idx) => rowNode(r, idx, modeKey))),
+          // 手动仓行：只有设置页勾选「显示手动仓」且确有手动仓时才出现。
+          // 小标题「手动仓」已按用户要求去掉，来源改由每行币名后的「手动」/「程序」文字标签区分。
           manList.length
             ? h('div', { style: { padding: '0 0 6px' } },
-                h('div', { style: { padding: '2px 10px', opacity: .6, fontSize: 10 } },
-                  zh ? '手动仓' : 'Manual'),
                 manList.map((r, idx) => rowNode(r, idx, modeKey + '_m')))
             : null,
         );

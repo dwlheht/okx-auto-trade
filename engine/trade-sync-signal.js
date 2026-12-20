@@ -99,6 +99,7 @@ export function buildFollowSignal(config, sharedOrder, opts = {}) {
 
   const posSide = (spec.isSpot || spec.isOption) ? 'long' : (sharedOrder.posSide || (isLong ? 'long' : 'short'));
   const partialPct = sharedOrder.partialPct != null ? Number(sharedOrder.partialPct) : null;
+  const partialPct2 = sharedOrder.partialPct2 != null ? Number(sharedOrder.partialPct2) : null;
 
   const signal = {
     instId, instType,
@@ -123,6 +124,7 @@ export function buildFollowSignal(config, sharedOrder, opts = {}) {
     tpPct: Number(tpPct.toFixed(4)),
     slBasis,
     partialPct,
+    partialPct2,
     notional: size.notional,
     margin: size.margin,
     leverage: (spec.isSpot || spec.isOption) ? 1 : config.risk?.leverage,
