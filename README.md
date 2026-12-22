@@ -25,6 +25,26 @@
 
 用 OKX 官方开源方案接 OKX API，做「按板块自动买卖 + 盯盘」。官方轮子已经把 OKX V5 的签名、鉴权、限频、下单、行情、机器人全封装好了，本插件**不重写轮子**，只做三件事：接线、补盯盘常驻循环、补自动扫单引擎。
 
+## 功能预览
+
+![悬浮窗：关注行情实时价与涨跌，浏览器内浮层](docs/preview/preview-09.png)
+
+![盯盘看板首页：关注标的实时行情与K线图](docs/preview/preview-03.png)
+
+![我的仓位：实时持仓，每秒刷新](docs/preview/preview-04.png)
+
+![配置：外观、基本、交易范围](docs/preview/preview-05.png)
+
+![配置：关注的交易货币、策略选择](docs/preview/preview-06.png)
+
+![配置：风险档位、风控边界](docs/preview/preview-07.png)
+
+![配置：外部 AI 否决门](docs/preview/preview-08.png)
+
+![实盘：运行模式](docs/preview/preview-01.png)
+
+![事件流水：日志](docs/preview/preview-02.png)
+
 ## 快速上手（第一次用照这个走）
 
 ### 1. 前置依赖
