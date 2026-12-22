@@ -51,7 +51,7 @@ export function decodeXmlEntities(s) {
 }
 
 // 解析 RSS 2.0 的 <item>（标题/链接/发布时间），最多 limit 条。不依赖第三方库。
-export function parseRssItems(xml, limit = 8) {
+export function parseRssItems(xml, limit = 8, source = '') {
   const text = String(xml == null ? '' : xml);
   const max = Math.max(1, Number(limit) || 8);
   const items = [];
@@ -66,9 +66,163 @@ export function parseRssItems(xml, limit = 8) {
     if (!title) continue;
     const link = decodeXmlEntities(linkRaw).replace(/<[^>]+>/g, '').trim();
     const parsedDate = Date.parse(decodeXmlEntities(dateRaw));
-    items.push({ title, link, ts: Number.isFinite(parsedDate) ? parsedDate : 0 });
+    items.push({
+      title,
+      link,
+      ts: Number.isFinite(parsedDate) ? parsedDate : 0,
+      ...(source ? { source: String(source) } : {}),
+    });
   }
   return items;
+}
+
+// 多路 RSS 合并：按发布时间倒序，标题（忽略大小写）与链接去重，最多 limit 条。
+export function mergeNewsItems(lists, limit = 8) {
+  const max = Math.max(1, Number(limit) || 8);
+  const rows = [];
+  for (const list of Array.isArray(lists) ? lists : []) {
+    for (const it of Array.isArray(list) ? list : []) {
+      if (!it || typeof it !== 'object') continue;
+      const title = String(it.title || '').trim();
+      if (!title) continue;
+      rows.push({ ...it, title });
+    }
+  }
+  rows.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+  const out = [];
+  const seenTitle = new Set();
+  const seenLink = new Set();
+  for (const r of rows) {
+    const tk = r.title.toLowerCase();
+    const link = String(r.link || '').trim();
+    if (seenTitle.has(tk) || (link && seenLink.has(link))) continue;
+    seenTitle.add(tk);
+    if (link) seenLink.add(link);
+    out.push({ ...r, title: r.title, link, ts: Number(r.ts) || 0 });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+// Binance / CoinGlass K 线（升序数组）：每行至少 [时间戳, 开, 高, 低, 收]；
+// 时间戳可为秒（CoinGlass）或毫秒（Binance）。按时间升序取最后两根收盘算涨跌幅。
+function ascendingCandleChange(data) {
+  const rows = (Array.isArray(data) ? data : [])
+    .filter((r) => Array.isArray(r) && r.length >= 5)
+    .map((r) => {
+      let ts = Number(r[0]);
+      if (Number.isFinite(ts) && ts > 0 && ts < 1e12) ts *= 1000;
+      return { ts, close: Number(r[4]) };
+    })
+    .filter((r) => Number.isFinite(r.ts) && Number.isFinite(r.close));
+  if (rows.length < 2) return null;
+  rows.sort((a, b) => a.ts - b.ts);
+  const last = rows[rows.length - 1];
+  const prev = rows[rows.length - 2];
+  if (!(prev.close > 0)) return null;
+  return { close: last.close, prevClose: prev.close, pct: ((last.close - prev.close) / prev.close) * 100 };
+}
+
+export function parseBinanceKlines(data) {
+  return ascendingCandleChange(data);
+}
+
+export function parseCoinGlassPrice(data) {
+  return ascendingCandleChange(data);
+}
+
+// Binance 现货 K 线（1h×24）：字段 [openTime, o,h,l,c, volume, closeTime, quoteVol, trades, takerBuyBaseVol, takerBuyQuoteVol, ...]。
+// 汇总窗口内成交额与主动买入额，得到主动买/卖（USDT）。
+export function parseBinanceTakerVolume(data, windowMs = 24 * 3600 * 1000) {
+  const rows = (Array.isArray(data) ? data : [])
+    .filter((r) => Array.isArray(r) && r.length >= 11)
+    .map((r) => ({
+      ts: Number(r[0]),
+      quoteUsd: Number(r[7]),
+      buyUsd: Number(r[10]),
+    }))
+    .filter((r) => [r.ts, r.quoteUsd, r.buyUsd].every(Number.isFinite) && r.quoteUsd >= 0 && r.buyUsd >= 0)
+    .sort((a, b) => a.ts - b.ts);
+  if (!rows.length) return null;
+  const end = rows[rows.length - 1].ts;
+  const since = end - Number(windowMs);
+  let quote = 0;
+  let buy = 0;
+  for (const r of rows) {
+    if (r.ts < since) continue;
+    quote += r.quoteUsd;
+    buy += r.buyUsd;
+  }
+  const sell = quote - buy;
+  if (!(quote > 0) || sell < 0) return null;
+  return { ts: end, sellUsd: sell, buyUsd: buy };
+}
+
+// CoinGlass ls/card?time=h24：longVolUsd/shortVolUsd 为 24H 多/空成交量（USD）。
+export function parseCoinGlassLongShortCard(data) {
+  if (!data || typeof data !== 'object') return null;
+  const longVol = Number(data.longVolUsd);
+  const shortVol = Number(data.shortVolUsd);
+  if (!(longVol > 0) || !(shortVol > 0)) return null;
+  return { ts: Date.now(), ratio: longVol / shortVol };
+}
+
+export function parseCoinGlassTakerVolume(data) {
+  if (!data || typeof data !== 'object') return null;
+  const longVol = Number(data.longVolUsd);
+  const shortVol = Number(data.shortVolUsd);
+  if (!Number.isFinite(longVol) || !Number.isFinite(shortVol) || longVol < 0 || shortVol < 0) return null;
+  if (longVol === 0 && shortVol === 0) return null;
+  return { ts: Date.now(), sellUsd: shortVol, buyUsd: longVol };
+}
+
+// CoinGlass fundingRate/list：data 为 [{ symbol, stableCoin:[{ exName, instrumentId, fundingRate, nextFundingTime, ... }] }]。
+// 注意口径：CoinGlass 的 fundingRate 是百分数值（例如 0.01 表示 0.01%），内部统一成 ratePct 与小数 rate。
+// 同一币种优先取与 instId 完全匹配的条目（如 OKX 的 BTC-USDT-SWAP），没有则取 OKX/Binance 的 USDT 合约。
+export function parseCoinGlassFundingList(data, opts = {}) {
+  const coin = String(opts.coin || '').toUpperCase();
+  const instId = String(opts.instId || '');
+  const list = Array.isArray(data) ? data : [];
+  const item = (coin && list.find((x) => x && String(x.symbol || '').toUpperCase() === coin)) || list[0];
+  const entries = item && Array.isArray(item.stableCoin) ? item.stableCoin : [];
+  if (!entries.length) return null;
+  let e = (instId && entries.find((x) => x && String(x.instrumentId || '') === instId)) || null;
+  if (!e) e = entries.find((x) => x && String(x.exName || '').toUpperCase() === 'OKX'
+    && (!coin || String(x.instrumentId || '').toUpperCase().startsWith(coin + '-'))
+    && /-SWAP$/i.test(String(x.instrumentId || ''))) || null;
+  if (!e) e = entries.find((x) => x && String(x.exName || '').toUpperCase() === 'OKX') || null;
+  if (!e && coin) e = entries.find((x) => x && String(x.instrumentId || '').toUpperCase() === coin + 'USDT') || null;
+  if (!e) e = entries.find((x) => x && Number.isFinite(Number(x.fundingRate))) || null;
+  if (!e) return null;
+  const ratePct = Number(e.fundingRate);
+  if (!Number.isFinite(ratePct)) return null;
+  return {
+    instId: String(e.instrumentId || instId || ''),
+    rate: ratePct / 100,
+    ratePct,
+    nextFundingTime: Number(e.nextFundingTime) || 0,
+    ts: Date.now(),
+  };
+}
+
+// CoinGlass futures/liquidation/today：24H 多单/空单强平金额（USD）。无价格档位明细，top 留空。
+export function parseCoinGlassLiquidation(data, opts = {}) {
+  if (!data || typeof data !== 'object') return null;
+  const longUsd = Number(data.longLiquidationUsd);
+  const shortUsd = Number(data.shortLiquidationUsd);
+  if (!Number.isFinite(longUsd) || !Number.isFinite(shortUsd) || longUsd < 0 || shortUsd < 0) return null;
+  if (longUsd === 0 && shortUsd === 0) return null;
+  const windowMs = 24 * 3600 * 1000;
+  return {
+    coin: String(opts.coin || '').toUpperCase(),
+    longUsd,
+    shortUsd,
+    totalUsd: longUsd + shortUsd,
+    count: 0,
+    top: null,
+    windowMs,
+    ts: Date.now(),
+  };
 }
 
 // OKX K 线（market/candles）：每行 [ts, open, high, low, close, ...]，最新一根在前。

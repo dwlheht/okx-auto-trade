@@ -1,18 +1,28 @@
 // ui/feed_refresher.js
 // 悬浮窗滚动区（快捷播报）的独立刷新子进程：拉公开行情/新闻写入 data/float_feed.json。
-// - 只读公开接口（OKX 公开 API + 中文加密货币新闻 RSS），不读凭据、不下单、不碰交易配置。
+// - 只读公开接口（OKX 公开 API + Binance 现货公开 API + CoinGlass 公开接口 + 新闻 RSS），
+//   不读凭据、不下单、不碰交易配置。
+// - 仓位/交易数据只来自 OKX：例如「当前开仓币种」只读 OKX 快照文件 readonly_snapshot-*.json；
+//   备用数据源只用于公开行情指标，绝不作为持仓/成交/交易依据。
+// - 健壮性：每个请求都有超时；OKX 网络异常/超时触发 60s 熔断（熔断期间直接走备用源，
+//   到期后自动重新探测恢复），单项失败保留上一轮结果，多源逐级回退。
 // - 主进程只读结果文件；本进程挂掉由 server.js 自动重启。
 // - 每 2 秒检查一次 ui_prefs.json 的 floatFeed 选项：选项变化立即按需刷新，否则按周期刷新。
-import { readFileSync, writeFileSync, existsSync, statSync, mkdirSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import https from 'node:https';
 import dns from 'node:dns';
 import net from 'node:net';
 import os from 'node:os';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import {
-  normalizeFloatFeed, parseRssItems, parseCandles, parseTakerVolume,
+  normalizeFloatFeed, parseRssItems, mergeNewsItems, parseCandles, parseTakerVolume,
   parseLongShortRatio, parseFundingRate, summarizeLiquidations,
+  parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
+  parseCoinGlassLongShortCard, parseCoinGlassTakerVolume,
+  parseCoinGlassFundingList, parseCoinGlassLiquidation,
 } from '../engine/float_feed.js';
 
 const [configPath, prefsPath, outFile, intervalArg] = process.argv.slice(2);
@@ -23,11 +33,24 @@ if (!configPath || !prefsPath || !outFile) {
 const REFRESH_MS = Math.max(5000, Number(intervalArg) || 15000);
 const POLL_MS = 2000;
 const OKX_HOST = 'www.okx.com';
-const RSS_URL = 'https://cn.cointelegraph.com/rss';
+const RSS_SOURCES = [
+  { id: 'cointelegraph-cn', url: 'https://cn.cointelegraph.com/rss' },
+  { id: 'cointelegraph', url: 'https://cointelegraph.com/rss' },
+];
+const BINANCE_SPOT_BASE = 'https://data-api.binance.vision';
+const COINGLASS_BASE = 'https://capi.coinglass.com';
+const REQUEST_TIMEOUT_MS = 6000;
+const OKX_REQUEST_TIMEOUT_MS = 5000;
+const OKX_COOLDOWN_MS = 60000;
+const ITEM_TIMEOUT_MS = 20000;
+const NEWS_TIMEOUT_MS = 8000;
 const HOME = process.env.HOME || os.homedir();
 const PILOT_BIN = process.env.OKX_PILOT_BINARY_PATH || join(HOME, '.okx', 'bin', 'okx-pilot');
 const PILOT_CACHE = process.env.OKX_PILOT_CACHE_PATH || join(HOME, '.okx', 'pilot-cache.json');
 const DATA_DIR = dirname(outFile);
+const CG_DECRYPT_KEYS = ['170b070da9654622', '863f08689c97435b', 'd6537d845a964081'];
+const BINANCE_BAR = { '1H': '1h', '4H': '4h', '1D': '1d', '1W': '1w' };
+const COINGLASS_BAR = { '1H': '1h', '4H': '4h', '1D': '1d', '1W': '1w' };
 
 function readJson(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
@@ -43,7 +66,7 @@ function readMode() {
   return String(cfg.mode || '').toLowerCase() === 'demo' ? 'demo' : 'live';
 }
 
-// 当前运行模式对应快照里的开仓持仓（只取当前模式，不混入另一盘）。
+// 当前运行模式对应 OKX 快照里的开仓持仓（只读 OKX 快照，不混入另一盘；仓位/交易数据仅来自 OKX）。
 function readOpenPositions() {
   const mode = readMode();
   const file = join(DATA_DIR, 'readonly_snapshot-' + mode + '.json');
@@ -116,25 +139,30 @@ function readCachedNode() {
   return null;
 }
 
+// 异步解析代理节点，避免 execFileSync 卡住整个进程/其它数据源请求。
 function resolveNode(exclude = []) {
-  try {
+  return new Promise((resolve) => {
     const args = ['--domain', OKX_HOST];
     if (exclude.length) args.push('--exclude', exclude.join(','));
-    const out = execFileSync(PILOT_BIN, args, { timeout: 15000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const j = JSON.parse(out);
-    if (j && j.code === 0 && j.data && j.data.host) {
-      return { host: j.data.host, ip: j.data.ip || j.data.host };
-    }
-  } catch { /* ignore */ }
-  return null;
+    execFile(PILOT_BIN, args, { timeout: 6000, encoding: 'utf8', maxBuffer: 256 * 1024 }, (err, stdout) => {
+      if (err) return resolve(null);
+      try {
+        const j = JSON.parse(stdout);
+        if (j && j.code === 0 && j.data && j.data.host) {
+          return resolve({ host: j.data.host, ip: j.data.ip || j.data.host });
+        }
+      } catch { /* ignore */ }
+      resolve(null);
+    });
+  });
 }
 
 let activeNode = null;
 let activeNodeAt = 0;
 const NODE_TTL_MS = 30000;
-function currentNode() {
+async function currentNode() {
   if (activeNode && Date.now() - activeNodeAt < NODE_TTL_MS) return activeNode;
-  activeNode = readCachedNode() || resolveNode();
+  activeNode = readCachedNode() || await resolveNode();
   activeNodeAt = Date.now();
   return activeNode;
 }
@@ -155,6 +183,21 @@ function createLookup(node) {
   };
 }
 
+let okxBlockedUntil = 0;
+let okxLastError = '';
+function okxBlocked() { return Date.now() < okxBlockedUntil; }
+function markOkxDown(e) {
+  okxBlockedUntil = Date.now() + OKX_COOLDOWN_MS;
+  okxLastError = String((e && e.message) || e || 'OKX 公开接口失败');
+  activeNode = null;
+  activeNodeAt = 0;
+}
+function markOkxUp() {
+  okxBlockedUntil = 0;
+  okxLastError = '';
+  activeNodeAt = Date.now();
+}
+
 function httpsGetJson(node, path) {
   return new Promise((resolve, reject) => {
     const req = https.request({
@@ -168,7 +211,7 @@ function httpsGetJson(node, path) {
         Accept: 'application/json',
       },
       lookup: createLookup(node),
-      timeout: 12000,
+      timeout: OKX_REQUEST_TIMEOUT_MS,
     }, (res) => {
       let body = '';
       res.setEncoding('utf8');
@@ -177,34 +220,59 @@ function httpsGetJson(node, path) {
         try {
           const j = JSON.parse(body);
           if (!j || String(j.code) !== '0') {
-            return reject(new Error((j && (j.code + ': ' + (j.msg || 'OKX API 返回异常'))) || 'OKX API 返回异常'));
+            const err = new Error((j && (j.code + ': ' + (j.msg || 'OKX API 返回异常'))) || 'OKX API 返回异常');
+            // 5xxxx 多为 OKX 系统繁忙/限流/超时，视同暂时不可用触发熔断。
+            err.network = !!(j && String(j.code || '').startsWith('5'));
+            return reject(err);
           }
           resolve(j.data);
-        } catch { reject(new Error('OKX 返回不是合法 JSON')); }
+        } catch {
+          const err = new Error('OKX 返回不是合法 JSON');
+          err.network = true;
+          reject(err);
+        }
+      });
+      res.on('error', (e) => {
+        const err = new Error(e && e.message ? e.message : 'OKX 响应错误');
+        err.network = true;
+        reject(err);
       });
     });
-    req.on('timeout', () => req.destroy(new Error('OKX 请求超时')));
-    req.on('error', reject);
+    req.on('timeout', () => {
+      const err = new Error('OKX 请求超时');
+      err.network = true;
+      req.destroy(err);
+    });
+    req.on('error', (e) => {
+      const err = e && e.network !== undefined ? e : Object.assign(new Error((e && e.message) || 'OKX 请求失败'), { network: true });
+      reject(err);
+    });
     req.end();
   });
 }
 
 async function okxGet(path) {
-  const tried = [];
-  let lastErr = null;
-  for (let i = 0; i < 3; i++) {
-    const node = i === 0 ? currentNode() : resolveNode(tried);
-    if (!node) { lastErr = lastErr || new Error('无法解析 OKX 代理节点'); continue; }
-    try {
-      return await httpsGetJson(node, path);
-    } catch (e) {
-      lastErr = e;
-      tried.push(node.ip || node.host);
-      activeNode = null;
-      activeNodeAt = 0;
-    }
+  if (okxBlocked()) {
+    const sec = Math.max(1, Math.ceil((okxBlockedUntil - Date.now()) / 1000));
+    const err = new Error('OKX 熔断中（约 ' + sec + 's 后重试）');
+    err.code = 'OKX_BLOCKED';
+    throw err;
   }
-  throw lastErr || new Error('无法连接 OKX 公开接口');
+  const node = await currentNode();
+  if (!node) {
+    const err = new Error('无法解析 OKX 代理节点');
+    err.network = true;
+    markOkxDown(err);
+    throw err;
+  }
+  try {
+    const data = await httpsGetJson(node, path);
+    markOkxUp();
+    return data;
+  } catch (e) {
+    if (e && e.network) markOkxDown(e);
+    throw e;
+  }
 }
 
 const instMetaCache = new Map();
@@ -223,13 +291,281 @@ async function getSwapMeta(instId) {
   return meta;
 }
 
-async function fetchNews() {
-  const r = await fetch(RSS_URL, {
-    headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, application/xml, text/xml' },
-    signal: AbortSignal.timeout(10000),
+// ---------------- 备用公开信息源：Binance（data-api 现货）与 CoinGlass ----------------
+function memoGet(map, key, ttlMs, fn) {
+  const now = Date.now();
+  const hit = map.get(key);
+  if (hit && hit.exp > now) return hit.p;
+  const p = Promise.resolve().then(fn);
+  map.set(key, { p, exp: now + ttlMs });
+  p.catch(() => {
+    const cur = map.get(key);
+    if (cur && cur.p === p) map.delete(key);
   });
-  if (!r.ok) throw new Error('新闻 RSS HTTP ' + r.status);
-  return parseRssItems(await r.text(), 8);
+  return p;
+}
+
+async function binanceGet(path) {
+  const r = await fetch(BINANCE_SPOT_BASE + path, {
+    headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!r.ok) throw new Error('Binance HTTP ' + r.status);
+  const j = await r.json();
+  if (j && !Array.isArray(j) && typeof j === 'object' && j.code !== undefined && Number(j.code) < 0) {
+    throw new Error('Binance: ' + String(j.code) + ' ' + String(j.msg || ''));
+  }
+  return j;
+}
+
+function binanceMemoGet(path) {
+  return memoGet(binanceCache, path, 10000, () => binanceGet(path));
+}
+const binanceCache = new Map();
+
+function cgDecryptBase64(b64, key) {
+  const d = crypto.createDecipheriv('aes-128-ecb', Buffer.from(key, 'utf8'), null);
+  d.setAutoPadding(true);
+  return Buffer.concat([d.update(Buffer.from(b64, 'base64')), d.final()]);
+}
+function cgStripQuotes(s) {
+  let t = String(s == null ? '' : s).trim();
+  if (t.startsWith('"')) t = t.slice(1);
+  if (t.endsWith('"')) t = t.slice(0, -1);
+  return t;
+}
+function cgDecodePayload(userHeader, dataB64, ts) {
+  const candidates = [...CG_DECRYPT_KEYS, String(ts)];
+  let lastErr = null;
+  for (const q of candidates) {
+    try {
+      const k1 = Buffer.from(q, 'utf8').toString('base64').slice(0, 16);
+      const userText = zlib.gunzipSync(cgDecryptBase64(String(userHeader || ''), k1)).toString('utf8');
+      const k2 = cgStripQuotes(userText);
+      if (!k2) continue;
+      const jsonText = zlib.gunzipSync(cgDecryptBase64(String(dataB64 || ''), k2)).toString('utf8');
+      return JSON.parse(cgStripQuotes(jsonText));
+    } catch (e) { lastErr = e; }
+  }
+  throw new Error('CoinGlass 响应解密失败' + (lastErr ? '：' + lastErr.message : ''));
+}
+
+async function cgFetch(path) {
+  const ts = Date.now();
+  const r = await fetch(COINGLASS_BASE + path, {
+    headers: {
+      Accept: 'application/json',
+      encryption: 'true',
+      'cache-ts-v2': String(ts),
+      language: 'en',
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
+      Referer: 'https://www.coinglass.com/',
+    },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!r.ok) throw new Error('CoinGlass HTTP ' + r.status);
+  const j = await r.json();
+  if (!j || String(j.code) !== '0') throw new Error('CoinGlass: ' + String((j && (j.msg || j.code)) || '返回异常'));
+  if (typeof j.data === 'string') return cgDecodePayload(r.headers.get('user'), j.data, ts);
+  if (j.data === undefined || j.data === null) throw new Error('CoinGlass 返回空数据');
+  return j.data;
+}
+function cgGet(path) {
+  return memoGet(cgCache, path, 10000, () => cgFetch(path));
+}
+const cgCache = new Map();
+
+async function fetchNews() {
+  const settled = await Promise.allSettled(RSS_SOURCES.map(async (src) => {
+    const r = await fetch(src.url, {
+      headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, application/xml, text/xml' },
+      signal: AbortSignal.timeout(NEWS_TIMEOUT_MS),
+      redirect: 'follow',
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return parseRssItems(await r.text(), 8, src.id);
+  }));
+  const lists = [];
+  const errs = [];
+  settled.forEach((x, i) => {
+    if (x.status === 'fulfilled') lists.push(x.value);
+    else errs.push(RSS_SOURCES[i].id + ': ' + String((x.reason && x.reason.message) || x.reason));
+  });
+  const items = mergeNewsItems(lists, 8);
+  if (!items.length) throw new Error('新闻源全部失败' + (errs.length ? '（' + errs.join('；') + '）' : ''));
+  return items;
+}
+
+// 按顺序尝试多个数据源，返回第一个成功的结果与来源名；全部失败把各自的错误拼起来抛出。
+async function chain(sources) {
+  const errs = [];
+  for (const [source, fn] of sources) {
+    try {
+      const value = await fn();
+      if (value !== undefined && value !== null) return { value, source };
+    } catch (e) {
+      errs.push(source + '=' + String((e && e.message) || e));
+    }
+  }
+  throw new Error(errs.join('；') || '无可用数据源');
+}
+
+function withTimeout(promise, ms, message) {
+  const p = Promise.resolve(promise);
+  p.catch(() => {});
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const e = new Error(message);
+      e.code = 'TIMEOUT';
+      reject(e);
+    }, ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function fetchLongShort(coin) {
+  const r = await chain([
+    ['okx', async () => {
+      const data = await okxGet('/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=' + encodeURIComponent(coin) + '&period=1D');
+      const x = parseLongShortRatio(data);
+      if (!x) throw new Error('24H 多空比数据为空');
+      return x;
+    }],
+    ['coinglass', async () => {
+      const data = await cgGet('/api/ls/card?time=h24');
+      const x = parseCoinGlassLongShortCard(data);
+      if (!x) throw new Error('24H 多空比数据为空');
+      return x;
+    }],
+  ]);
+  return { coin, ...r.value, source: r.source };
+}
+
+async function fetchFunding(open, prev) {
+  const insts = fundingInsts(open);
+  if (!insts.length) return [];
+  const prevArr = Array.isArray(prev && prev.funding) ? prev.funding : [];
+  const settled = await Promise.allSettled(insts.map(async (it) => {
+    const r = await chain([
+      ['okx', async () => {
+        const data = await okxGet('/api/v5/public/funding-rate?instId=' + encodeURIComponent(it.instId));
+        const x = parseFundingRate(data);
+        if (!x) throw new Error('资金费率数据为空');
+        return x;
+      }],
+      ['coinglass', async () => {
+        const data = await cgGet('/api/fundingRate/list?symbol=' + encodeURIComponent(it.coin) + '&pageSize=10&pageNum=1');
+        const x = parseCoinGlassFundingList(data, { coin: it.coin, instId: it.instId });
+        if (!x) throw new Error('资金费率数据为空');
+        return x;
+      }],
+    ]);
+    return { coin: it.coin, ...r.value, source: r.source };
+  }));
+  const byCoin = new Map();
+  const errs = [];
+  settled.forEach((x, i) => {
+    const it = insts[i];
+    if (x.status === 'fulfilled') byCoin.set(it.coin, x.value);
+    else {
+      errs.push(it.coin + ': ' + String((x.reason && x.reason.message) || x.reason));
+      const old = prevArr.find((y) => y && y.coin === it.coin);
+      if (old) byCoin.set(it.coin, old);
+    }
+  });
+  if (errs.length) console.error('[float-feed] 部分资金费率失败:', errs.join('；'));
+  const arr = insts.map((it) => byCoin.get(it.coin)).filter(Boolean);
+  if (!arr.length) throw new Error('资金费率全部失败：' + errs.join('；'));
+  return arr;
+}
+
+async function fetchTakerVolume(coin) {
+  const r = await chain([
+    ['okx', async () => {
+      const data = await okxGet('/api/v5/rubik/stat/taker-volume?ccy=' + encodeURIComponent(coin) + '&instType=CONTRACTS&period=1D');
+      const x = parseTakerVolume(data);
+      if (!x) throw new Error('主动买卖量数据为空');
+      return x;
+    }],
+    ['coinglass', async () => {
+      const data = await cgGet('/api/ls/card?time=h24');
+      const x = parseCoinGlassTakerVolume(data);
+      if (!x) throw new Error('主动买卖量数据为空');
+      return x;
+    }],
+    ['binance', async () => {
+      const data = await binanceMemoGet('/api/v3/klines?symbol=' + encodeURIComponent(coin + 'USDT') + '&interval=1h&limit=24');
+      const x = parseBinanceTakerVolume(data);
+      if (!x) throw new Error('主动买卖量数据为空');
+      return x;
+    }],
+  ]);
+  return { coin, ...r.value, source: r.source };
+}
+
+async function fetchKlines(primaryInst, coin) {
+  const bars = {};
+  const barSources = {};
+  const barErr = [];
+  for (const bar of ['1H', '4H', '1D', '1W']) {
+    try {
+      const r = await chain([
+        ['okx', async () => {
+          const data = await okxGet('/api/v5/market/candles?instId=' + encodeURIComponent(primaryInst) + '&bar=' + bar + '&limit=2');
+          const x = parseCandles(data);
+          if (!x) throw new Error('K线数据为空');
+          return x.pct;
+        }],
+        ['binance', async () => {
+          const data = await binanceMemoGet('/api/v3/klines?symbol=' + encodeURIComponent(coin + 'USDT') + '&interval=' + BINANCE_BAR[bar] + '&limit=2');
+          const x = parseBinanceKlines(data);
+          if (!x) throw new Error('K线数据为空');
+          return x.pct;
+        }],
+        ['coinglass', async () => {
+          const data = await cgGet('/api/price?symbol=' + encodeURIComponent(coin) + '&interval=' + COINGLASS_BAR[bar] + '&limit=3&minLimit=false');
+          const x = parseCoinGlassPrice(data);
+          if (!x) throw new Error('K线数据为空');
+          return x.pct;
+        }],
+      ]);
+      bars[bar] = r.value;
+      barSources[bar] = r.source;
+    } catch (e) {
+      barErr.push(bar + ': ' + String((e && e.message) || e));
+    }
+  }
+  if (!Object.keys(bars).length) throw new Error('K线全部失败：' + barErr.join('；'));
+  const srcs = Array.from(new Set(Object.values(barSources)));
+  return {
+    instId: primaryInst,
+    coin,
+    bars,
+    barSources,
+    source: srcs.length === 1 ? srcs[0] : 'mixed',
+  };
+}
+
+async function fetchLiquidation(primaryInst, coin) {
+  const r = await chain([
+    ['okx', async () => {
+      const meta = await getSwapMeta(primaryInst);
+      if (!meta || !(meta.ctVal > 0)) throw new Error('拿不到合约面值 ctVal');
+      const family = meta.instFamily || (coin + '-USDT');
+      const data = await okxGet('/api/v5/public/liquidation-orders?instType=SWAP&instFamily=' + encodeURIComponent(family) + '&state=filled');
+      const x = summarizeLiquidations(data, { instId: primaryInst, ctVal: meta.ctVal, nowMs: Date.now() });
+      if (!x) throw new Error('24h 内暂无清算数据');
+      return x;
+    }],
+    ['coinglass', async () => {
+      const data = await cgGet('/api/futures/liquidation/today?symbol=' + encodeURIComponent(coin));
+      const x = parseCoinGlassLiquidation(data, { coin });
+      if (!x) throw new Error('24h 内暂无清算数据');
+      return x;
+    }],
+  ]);
+  return { coin, ...r.value, source: r.source };
 }
 
 // ---------------- 一轮采集 ----------------
@@ -240,11 +576,12 @@ async function collect(selected, prev) {
   const coin = coinOf(primaryInst);
   const out = { ts: Date.now(), selected: [...selected] };
   const errors = {};
+  const sources = {};
 
   const run = async (key, fn) => {
     if (!selected.includes(key)) return;
     try {
-      const v = await fn();
+      const v = await withTimeout(Promise.resolve().then(fn), ITEM_TIMEOUT_MS, key + ' 采集超时');
       if (v !== undefined) out[key] = v;
     } catch (e) {
       errors[key] = String((e && e.message) || e);
@@ -253,48 +590,30 @@ async function collect(selected, prev) {
     }
   };
 
-  await run('news', fetchNews);
-  await run('longShort', async () => {
-    const data = await okxGet('/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=' + encodeURIComponent(coin) + '&period=1D');
-    const r = parseLongShortRatio(data);
-    if (!r) throw new Error('24H 多空比数据为空');
-    return { coin, ...r };
-  });
-  await run('funding', async () => {
-    const arr = [];
-    for (const it of fundingInsts(open)) {
-      const data = await okxGet('/api/v5/public/funding-rate?instId=' + encodeURIComponent(it.instId));
-      const r = parseFundingRate(data);
-      if (r) arr.push({ coin: it.coin, ...r });
-    }
-    return arr;
-  });
-  await run('takerVolume', async () => {
-    const data = await okxGet('/api/v5/rubik/stat/taker-volume?ccy=' + encodeURIComponent(coin) + '&instType=CONTRACTS&period=1D');
-    const r = parseTakerVolume(data);
-    if (!r) throw new Error('主动买卖量数据为空');
-    return { coin, ...r };
-  });
-  await run('klines', async () => {
-    const bars = {};
-    for (const bar of ['1H', '4H', '1D', '1W']) {
-      const data = await okxGet('/api/v5/market/candles?instId=' + encodeURIComponent(primaryInst) + '&bar=' + bar + '&limit=2');
-      const r = parseCandles(data);
-      if (r) bars[bar] = r.pct;
-    }
-    if (!Object.keys(bars).length) throw new Error('K线数据为空');
-    return { instId: primaryInst, coin, bars };
-  });
-  await run('liquidation', async () => {
-    const meta = await getSwapMeta(primaryInst);
-    if (!meta || !(meta.ctVal > 0)) throw new Error('拿不到合约面值 ctVal');
-    const family = meta.instFamily || (coin + '-USDT');
-    const data = await okxGet('/api/v5/public/liquidation-orders?instType=SWAP&instFamily=' + encodeURIComponent(family) + '&state=filled');
-    const r = summarizeLiquidations(data, { instId: primaryInst, ctVal: meta.ctVal, nowMs: Date.now() });
-    if (!r) throw new Error('24h 内暂无清算数据');
-    return { coin, ...r };
-  });
+  await Promise.all([
+    run('news', fetchNews),
+    run('longShort', () => fetchLongShort(coin)),
+    run('funding', () => fetchFunding(open, prev)),
+    run('takerVolume', () => fetchTakerVolume(coin)),
+    run('klines', () => fetchKlines(primaryInst, coin)),
+    run('liquidation', () => fetchLiquidation(primaryInst, coin)),
+  ]);
 
+  for (const key of selected) {
+    const v = out[key];
+    if (Array.isArray(v)) {
+      const srcs = Array.from(new Set(v.map((x) => x && x.source).filter(Boolean)));
+      if (srcs.length) sources[key] = srcs.join('+');
+    } else if (v && typeof v === 'object' && typeof v.source === 'string') {
+      sources[key] = v.source;
+    }
+  }
+  if (Object.keys(sources).length) out.sources = sources;
+  out.meta = {
+    okxBlocked: okxBlocked(),
+    okxBlockedUntil: okxBlocked() ? okxBlockedUntil : 0,
+    okxError: okxLastError || undefined,
+  };
   if (Object.keys(errors).length) out.errors = errors;
   return out;
 }
@@ -327,6 +646,7 @@ async function tick() {
       const next = await collect(selected, prev);
       prev = next;
       writeAtomic(outFile, JSON.stringify(next, null, 2) + '\n');
+      if (next.errors) console.error('[float-feed] 部分信息源失败:', JSON.stringify(next.errors));
     }
   } catch (e) {
     console.error('[float-feed] 刷新失败:', (e && e.message) || e);
@@ -334,6 +654,10 @@ async function tick() {
     running = false;
   }
 }
+
+process.on('unhandledRejection', (e) => {
+  console.error('[float-feed] unhandledRejection:', (e && e.message) || e);
+});
 
 tick();
 setInterval(tick, POLL_MS);

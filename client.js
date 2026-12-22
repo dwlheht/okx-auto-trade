@@ -170,6 +170,7 @@ window.__ModuleLoader__.load({
       if (!feed || typeof feed !== 'object') return '';
       const sel = Array.isArray(feed.selected) ? feed.selected : ['news'];
       const parts = [];
+      const srcTag = (s) => s === 'binance' ? '（Binance）' : s === 'coinglass' ? '（CoinGlass）' : s === 'mixed' ? '（多源）' : '';
       if (sel.includes('news') && Array.isArray(feed.news)) {
         for (const it of feed.news.slice(0, 5)) {
           const t = String((it && it.title) || '').trim();
@@ -179,7 +180,7 @@ window.__ModuleLoader__.load({
       if (sel.includes('longShort') && feed.longShort) {
         const ls = feed.longShort;
         if (Number.isFinite(Number(ls.ratio))) {
-          parts.push('24H多空比 ' + (ls.coin || '') + ' ' + Number(ls.ratio).toFixed(2));
+          parts.push('24H多空比 ' + (ls.coin || '') + ' ' + Number(ls.ratio).toFixed(2) + srcTag(ls.source));
         }
       }
       if (sel.includes('funding') && Array.isArray(feed.funding)) {
@@ -187,7 +188,7 @@ window.__ModuleLoader__.load({
           if (!f) continue;
           const pct = (Number(f.ratePct) >= 0 ? '+' : '') + Number(f.ratePct).toFixed(4) + '%';
           const t = feedTime(f.nextFundingTime);
-          parts.push('资金费率 ' + (f.coin || '') + ' ' + pct + (t ? '（下次 ' + t + '）' : ''));
+          parts.push('资金费率 ' + (f.coin || '') + ' ' + pct + (t ? '（下次 ' + t + '）' : '') + srcTag(f.source));
         }
         if (!feed.funding.length) parts.push('资金费率：当前无开仓币种');
       }
@@ -197,7 +198,7 @@ window.__ModuleLoader__.load({
         const sell = Number(tv.sellUsd);
         const total = buy + sell;
         const buyShare = total > 0 ? (buy / total * 100).toFixed(1) + '%' : '—';
-        parts.push('主动买卖 ' + (tv.coin || '') + ' 24H 买 ' + feedMoney(buy) + ' / 卖 ' + feedMoney(sell) + '（买占 ' + buyShare + '）');
+        parts.push('主动买卖 ' + (tv.coin || '') + ' 24H 买 ' + feedMoney(buy) + ' / 卖 ' + feedMoney(sell) + '（买占 ' + buyShare + '）' + srcTag(tv.source));
       }
       if (sel.includes('klines') && feed.klines && feed.klines.bars) {
         const b = feed.klines.bars;
@@ -205,7 +206,7 @@ window.__ModuleLoader__.load({
         for (const [k, label] of [['1W', '周线'], ['1D', '日线'], ['4H', '4H'], ['1H', '1H']]) {
           if (b[k] !== undefined && b[k] !== null) segs.push(label + ' ' + feedPct(b[k]));
         }
-        if (segs.length) parts.push('K线 ' + (feed.klines.coin || '') + ' ' + segs.join(' / '));
+        if (segs.length) parts.push('K线 ' + (feed.klines.coin || '') + ' ' + segs.join(' / ') + srcTag(feed.klines.source));
       }
       if (sel.includes('liquidation') && feed.liquidation) {
         const liq = feed.liquidation;
@@ -214,9 +215,9 @@ window.__ModuleLoader__.load({
           s += ' · 最密集 ' + feedMoney(liq.top.usd) + (liq.top.side === 'long' ? '（多单强平）' : '（空单强平）')
             + (liq.top.price ? ' @' + Number(liq.top.price).toLocaleString('en-US', { maximumFractionDigits: 2 }) : '');
         }
-        parts.push(s);
+        parts.push(s + srcTag(liq.source));
       }
-      return parts.join('　·　');
+      return parts.join('　　◆　　');
     }
 
     function FloatWidget() {
@@ -251,6 +252,15 @@ window.__ModuleLoader__.load({
       const [dualPos, setDualPos] = React.useState({ live: emptyBucket(), demo: emptyBucket() });
       // 各盘板块「显示/隐藏」偏好（纯 UI：只决定浮层里显不显示该盘行情，不碰交易循环）。
       const [showBoard, setShowBoard] = React.useState(loadBoards);
+      // 两个板块都隐藏时的提示只显示 5 秒，之后自动收掉，避免一直占着一条空占位。
+      const shownCount = (showBoard.live ? 1 : 0) + (showBoard.demo ? 1 : 0);
+      const [bothHiddenHint, setBothHiddenHint] = React.useState(false);
+      React.useEffect(() => {
+        if (shownCount > 0) { setBothHiddenHint(false); return undefined; }
+        setBothHiddenHint(false);
+        const timer = setTimeout(() => setBothHiddenHint(true), 5000);
+        return () => clearTimeout(timer);
+      }, [shownCount]);
       // 本次会话内手动点了「隐藏浮层」：只影响显示，不写后端 float.on。
       // 轮询据此不再把浮层拉回来；刷新页面后标记消失，浮层照常出现。
       const hiddenByMe = React.useRef(false);
@@ -768,7 +778,7 @@ window.__ModuleLoader__.load({
       const feedEmpty = feed && Array.isArray(feed.selected) && feed.selected.length === 0
         ? (zh ? '未选择滚动内容' : 'No feed selected')
         : (zh ? '播报加载中…' : 'Loading feed…');
-      const feedDur = Math.max(12, Math.min(60, Math.round((feedText || feedEmpty).length * 0.3)));
+      const feedDur = Math.max(12, Math.min(120, Math.round((feedText || feedEmpty).length * 0.5)));
       const toggleBtn = (extraStyle) => h('button', {
         onClick: () => {
           if (suppressToggleClick.current) return;
@@ -808,8 +818,8 @@ window.__ModuleLoader__.load({
         controlBar,
         collapsed ? null : (
           shown.length === 0
-            ? h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
-                zh ? '两个板块都已隐藏（交易不受影响）' : 'Both boards hidden (trading unaffected)')
+            ? (bothHiddenHint ? null : h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
+                zh ? '两个板块都已隐藏（交易不受影响）' : 'Both boards hidden (trading unaffected)'))
             : shown.map((k, i) => board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0))
         ),
       );

@@ -8,6 +8,9 @@ import {
   FLOAT_FEED_KEYS, FLOAT_FEED_DEFAULT, normalizeFloatFeed, validateFloatFeedList,
   decodeXmlEntities, parseRssItems, parseCandles, parseTakerVolume,
   parseLongShortRatio, parseFundingRate, summarizeLiquidations,
+  mergeNewsItems, parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
+  parseCoinGlassLongShortCard, parseCoinGlassTakerVolume,
+  parseCoinGlassFundingList, parseCoinGlassLiquidation,
 } from './float_feed.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -108,7 +111,50 @@ console.log('[6] 清算地图摘要');
   ok('instId 不匹配返回 null', summarizeLiquidations(items, { instId: 'ETH-USDT-SWAP', ctVal: 0.01, nowMs: now }) === null);
 }
 
-console.log('[7] 联动静态检查');
+console.log('[7] 多源解析（Binance / CoinGlass / 多路 RSS）');
+{
+  const k = parseBinanceKlines([
+    [1000, '1', '2', '0.5', '100', '0', '1999', '0'],
+    [2000, '1', '2', '0.5', '110', '0', '2999', '0'],
+  ]);
+  ok('Binance K线升序取最后两根', k && Math.abs(k.pct - 10) < 1e-9, JSON.stringify(k));
+  const cgPrice = parseCoinGlassPrice([
+    [1700000000, '1', '2', '0', '100', '0'],
+    [1700003600, '1', '2', '0', '105', '0'],
+  ]);
+  ok('CoinGlass 秒级K线涨跌幅', cgPrice && Math.abs(cgPrice.pct - 5) < 1e-9, JSON.stringify(cgPrice));
+  const cgUnsorted = parseCoinGlassPrice([
+    [1700003600, '1', '2', '0', '105', '0'],
+    [1700000000, '1', '2', '0', '100', '0'],
+  ]);
+  ok('CoinGlass 乱序K线也按时间升序处理', cgUnsorted && Math.abs(cgUnsorted.pct - 5) < 1e-9);
+  const bv = parseBinanceTakerVolume([
+    [0, 0, 0, 0, 0, 0, 0, '100', 0, 0, '60'],
+    [3600000, 0, 0, 0, 0, 0, 0, '200', 0, 0, '120'],
+  ]);
+  ok('Binance 主动买卖量（买/卖 USD）', bv && Math.abs(bv.buyUsd - 180) < 1e-9 && Math.abs(bv.sellUsd - 120) < 1e-9, JSON.stringify(bv));
+  const cgls = parseCoinGlassLongShortCard({ longVolUsd: 600, shortVolUsd: 400 });
+  ok('CoinGlass 24H 多空比（成交量）', cgls && Math.abs(cgls.ratio - 1.5) < 1e-9);
+  const ctv = parseCoinGlassTakerVolume({ longVolUsd: 600, shortVolUsd: 400 });
+  ok('CoinGlass 主动买卖量', ctv && ctv.buyUsd === 600 && ctv.sellUsd === 400);
+  const cgf = parseCoinGlassFundingList([{ symbol: 'BTC', stableCoin: [
+    { exName: 'Binance', instrumentId: 'BTCUSDT', fundingRate: 0.0123, nextFundingTime: 111 },
+    { exName: 'OKX', instrumentId: 'BTC-USDT-SWAP', fundingRate: 0.01, nextFundingTime: 222 },
+  ] }], { coin: 'BTC', instId: 'BTC-USDT-SWAP' });
+  ok('CoinGlass 资金费率优先匹配 OKX 永续', cgf && cgf.instId === 'BTC-USDT-SWAP' && Math.abs(cgf.ratePct - 0.01) < 1e-12 && Math.abs(cgf.rate - 0.0001) < 1e-12 && cgf.nextFundingTime === 222, JSON.stringify(cgf));
+  const cgl = parseCoinGlassLiquidation({ longLiquidationUsd: 100, shortLiquidationUsd: 50 }, { coin: 'BTC' });
+  ok('CoinGlass 清算摘要（24H 多/空）', cgl && cgl.longUsd === 100 && cgl.shortUsd === 50 && cgl.totalUsd === 150 && cgl.top === null && cgl.coin === 'BTC');
+  ok('CoinGlass 清算空数据返回 null', parseCoinGlassLiquidation({ longLiquidationUsd: 0, shortLiquidationUsd: 0 }) === null);
+  const n1 = parseRssItems('<rss><channel><item><title>来源一 A</title><link>https://a</link><pubDate>Mon, 22 Dec 2026 08:00:00 GMT</pubDate></item><item><title>Source B</title><link>https://b</link><pubDate>Mon, 22 Dec 2026 07:00:00 GMT</pubDate></item></channel></rss>', 8, 'cn');
+  const n2 = parseRssItems('<rss><channel><item><title>source b</title><link>https://b2</link><pubDate>Mon, 22 Dec 2026 09:00:00 GMT</pubDate></item><item><title>来源一 A</title><link>https://a2</link><pubDate>Mon, 22 Dec 2026 10:00:00 GMT</pubDate></item><item><title>来源二 C</title><link>https://c</link><pubDate>Mon, 22 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>', 8, 'en');
+  const merged = mergeNewsItems([n1, n2], 8);
+  ok('多路 RSS 合并去重（忽略大小写/链接）', merged.length === 3 && merged.every((x) => x.title), JSON.stringify(merged.map((x) => x.title)));
+  ok('新闻来源标记保留', n1[0].source === 'cn' && n2[0].source === 'en');
+  ok('合并按时间倒序', merged[0].ts >= merged[1].ts && merged[1].ts >= merged[2].ts);
+  ok('合并 limit 生效', mergeNewsItems([n1, n2], 2).length === 2);
+}
+
+console.log('[8] 联动静态检查');
 {
   const server = readFileSync(join(ROOT, 'ui', 'server.js'), 'utf8');
   const html = readFileSync(join(ROOT, 'ui', 'index.html'), 'utf8');
@@ -122,6 +168,10 @@ console.log('[7] 联动静态检查');
   ok('client 折叠与滚动动画', client.includes('setCollapsed') && client.includes('okx-feed-mq'));
   ok('子进程读偏好与输出', refresher.includes('normalizeFloatFeed') && refresher.includes('float_feed'));
   ok('子进程走 okx-pilot 代理', refresher.includes('okx-pilot') && refresher.includes('pilot-cache.json'));
+  ok('Binance/CoinGlass 备用源已接入', refresher.includes('data-api.binance.vision') && refresher.includes('capi.coinglass.com'));
+  ok('OKX 熔断与超时保护', refresher.includes('okxBlockedUntil') && refresher.includes('OKX_COOLDOWN_MS') && refresher.includes('withTimeout'));
+  ok('多路新闻 RSS', refresher.includes('cn.cointelegraph.com/rss') && refresher.includes('cointelegraph.com/rss') && refresher.includes('mergeNewsItems'));
+  ok('仓位数据只读 OKX 快照', refresher.includes('readonly_snapshot-') && refresher.includes('readOpenPositions'));
 }
 
 console.log(pass + ' passed, ' + fail + ' failed');
