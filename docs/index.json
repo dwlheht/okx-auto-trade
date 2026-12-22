@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.21.2",
+          "publishTimestamp": 1797958321,
+          "changelog": "常规发布：文档与设置页同步——修正 README/DETAIL/SKILL/INSTALL 中的页面归属（我的仓位在盯盘看板页，交易范围/仓位显示/同步开单/运行模式在实盘页）、配置页卡片顺序、风控 13 个控件说明、按钮名称与自动保存/AI 测试连通性说明。仅文档说明修正，不含代码与交易逻辑改动",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "72d579f0e1e3b33dca138c2a7efd07730bfde9bd"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.21.1",
           "publishTimestamp": 1797956895,
           "changelog": "常规发布：①实盘/模拟盘共用一套设置（策略、风控、交易范围、关注、预算、dryRun、allowHedge、UID 绑定同时写入两盘，仅交易循环启停各自独立）；②100U 最低可用资金硬规则（开新仓前校验 OKX USDT 可用余额 availBal，不足 100U 或取不到 fail-closed 拒单，自动与手动开单均适用，平仓/减仓不拦）；③「我的仓位」平仓后即时刷新（平仓/手动单成功立即拉取该盘真实持仓覆盖滞后只读快照，修复 remainSz 未定义假失败）；④配置页移除保存按钮、全部自动保存即时生效（含原始 JSON，仅合法 JSON 写入）；AI 设置卡新增测试连通性按钮（POST /api/ai/test），endpoint 根地址自动补全 /chat/completions；⑤悬浮窗 ETH 等持仓币补齐最新价与涨跌（/api/quotes positionQuotes + 前端行情池合并）；⑥多源回退增强（OKX 公开数据阻塞自动切 CoinGlass/Binance，仓位交易数据始终仅 OKX），英文新闻自动翻译中文。",
