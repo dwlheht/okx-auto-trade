@@ -19,7 +19,7 @@ import {
   changeBasisOf, changePct, refreshMsOf, REFRESH_MIN_MS, REFRESH_DEFAULT_MS,
   aiOf, instTypeOfId, futuresMainIds,
 } from '../engine/config.js';
-import { readAiCache } from '../engine/ai.js';
+import { readAiCache, testAiConnection } from '../engine/ai.js';
 import { market, account, trade } from '../engine/okx.js';
 import { watchOnce } from '../engine/watch.js';
 import { tradeOnce } from '../engine/trader.js';
@@ -38,11 +38,13 @@ import {
   classifyAuthError, diagnoseAuth, modeConsistency, autoFix as authAutoFix,
 } from '../engine/authfix.js';
 import { VERSION } from '../engine/version.js';
+import { mapExchangePositions } from '../engine/position_map.js';
 import { pidAlive as _pidAlivePure, parseLoopState, reconcileDecision, orphanTradePids, findTradeProcesses } from '../engine/loops.js';
 import { budgetOf, readLedger, writeLedger, makeClOrdId, netOwnFromFills, programExposureFromFills, programPositionVisible, applyCloseToLedger, exposureMatchesExchange, manualPositionsOf, manualSizeOf, applyViewOptions } from '../engine/budget.js';
 import { closePlan } from '../engine/position.js';
 import { roundToLot } from '../engine/indicators.js';
 import { emit, alert } from '../engine/events.js';
+import { checkMinOpenAvailable, usdtAvailableFromBalance, MIN_OPEN_AVAILABLE_USD } from '../engine/order-guard.js';
 import { mergeEventsByTime } from '../engine/event_merge.js';
 import { markClosedNow, isRecentlyClosed } from '../engine/close_converge.js';
 import { isTripped as safetyIsTripped, readTripMarker, setTripMarker } from '../engine/safety.js';
@@ -220,14 +222,18 @@ function readProfilesSafe() {
   return split;
 }
 
-// 把当前生效的配置写回它所属的 profile（保证两边同步，不互相覆盖）。
-function syncActiveProfile(config) {
+// 实盘/模拟盘共用一套设置：把当前配置同步写入两份 profile（只保留各自的 mode/profile）。
+function syncSharedProfiles(config) {
   try {
     const p = readProfilesSafe();
-    const id = activeProfileId(config);
-    p[id] = normalizeProfileConfig(id, config);
+    for (const id of PROFILE_IDS) {
+      const next = structuredClone(config);
+      next.mode = id;
+      next.profile = id;
+      p[id] = normalizeProfileConfig(id, next);
+    }
     writeProfiles(PROFILES_FILE, p);
-    return { ok: true, profile: id };
+    return { ok: true };
   } catch (e) {
     // profiles 写失败不应该阻断主流程（config.json 已经落盘了），只记录不抛。
     return { ok: false, error: String(e?.message || e) };
@@ -296,41 +302,84 @@ function profilesView() {
   };
 }
 
-// 分别设置实盘/模拟盘的程序可支配总金额。
-// 关键：两份预算互不影响，改哪份只动哪份；若改的是当前生效盘，同步 config.json；
-// 若该盘交易循环正在跑，顺带重建运行副本（进程需重启才真正生效，返回里标注）。
+// 设置两盘共用的程序可支配总金额（实盘/模拟盘共用一套设置）。
+// 写入两份 profile 的 engine.budgetUsd；同步 config.json 与两份运行副本。
 function setProfileBudget(profileId, value) {
-  const id = PROFILE_IDS.includes(String(profileId)) ? String(profileId) : null;
-  if (!id) throw new Error(`未知运行模式：${profileId}`);
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) throw new Error('请填一个大于 0 的金额（USDT）');
   const p = readProfilesSafe();
-  // 只改这一份的预算，绝不碰另一份（纯函数，便于回归测试）
-  const applied = setProfileBudgetValue(p, id, n);
-  writeProfiles(PROFILES_FILE, applied.profiles);
+  for (const id of PROFILE_IDS) {
+    const cur = p[id];
+    if (!cur || typeof cur !== 'object') continue;
+    p[id] = normalizeProfileConfig(id, {
+      ...cur,
+      engine: { ...(cur.engine || {}), budgetUsd: n },
+    });
+  }
+  writeProfiles(PROFILES_FILE, p);
 
   const cur = readConfig();
-  const active = activeProfileId(cur);
-  let configSynced = false;
-  if (active === id) {
-    // 当前生效的就是这一份 → 同步 config.json（引擎读的那份）
-    const next = structuredClone(cur);
-    next.engine = { ...(next.engine || {}), budgetUsd: n };
-    mkdirSync(dirname(CONFIG_FILE), { recursive: true });
-    writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
-    configSynced = true;
-  }
+  const next = structuredClone(cur);
+  next.engine = { ...(next.engine || {}), budgetUsd: n };
+  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
 
-  // 热更新：无论该盘循环是否在运行，都重建运行副本。交易循环每轮重读它，下一轮即生效。
-  const kind = 'trade:' + id;
-  const run = buildRunConfig(id);
-  const runConfigUpdated = run.ok;
+  // 热更新：重建两份运行副本，交易循环下一轮即生效。
+  const refreshed = {};
+  for (const id of PROFILE_IDS) {
+    const run = buildRunConfig(id);
+    refreshed[id] = { ok: run.ok, error: run.ok ? null : run.error };
+  }
   return {
-    ok: true, profile: id, label: PROFILE_LABELS[id], budgetUsd: n,
-    configSynced, runConfigUpdated,
-    // 兼容旧前端字段：now 表示热更新，不再需要重启循环。
+    ok: true, budgetUsd: n, shared: true,
+    configSynced: true,
+    runConfigUpdated: refreshed,
     needRestart: false,
-    running: loopAlive(kind),
+    running: loopAlive('trade:' + activeProfileId(cur)),
+    profiles: profilesView(),
+  };
+}
+
+// 设置两盘共用的引擎开关（dryRun / allowHedge）：同时写入两份 profile。
+// 同步 config.json，并重建两份运行副本让正在跑的循环下一轮即生效。
+function setProfileEngine(profileId, patch) {
+  const fields = [];
+  if (patch && typeof patch === 'object') {
+    if ('dryRun' in patch) fields.push('dryRun');
+    if ('allowHedge' in patch) fields.push('allowHedge');
+  }
+  if (!fields.length) throw new Error('没有可更新的开关字段（dryRun / allowHedge）');
+  const p = readProfilesSafe();
+  const vals = {};
+  for (const f of fields) vals[f] = patch[f] === true;
+  for (const id of PROFILE_IDS) {
+    const cur = p[id];
+    if (!cur || typeof cur !== 'object') continue;
+    const eng = { ...(cur.engine || {}) };
+    for (const f of fields) eng[f] = vals[f];
+    p[id] = normalizeProfileConfig(id, { ...cur, engine: eng });
+  }
+  writeProfiles(PROFILES_FILE, p);
+
+  const cur = readConfig();
+  const c = structuredClone(cur);
+  c.engine = { ...(c.engine || {}) };
+  for (const f of fields) c.engine[f] = vals[f];
+  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2) + '\n', 'utf8');
+  const refreshed = {};
+  for (const id of PROFILE_IDS) {
+    const run = buildRunConfig(id);
+    refreshed[id] = { ok: run.ok, error: run.ok ? null : run.error };
+  }
+  const after = p.live?.engine || {};
+  return {
+    ok: true,
+    dryRun: after.dryRun === true,
+    allowHedge: after.allowHedge === true,
+    configSynced: true,
+    shared: true,
+    runConfigUpdated: refreshed,
     profiles: profilesView(),
   };
 }
@@ -657,7 +706,19 @@ function cachedIdentity(config) {
 let positionsFallback = { ok: true, positions: [] };
 function cachedPositions(config, snap) {
   // 只读快照（数据由 data_refresher 子进程拉好）。
-  const s = snap || readSnapshot();
+  // 平仓/手动买卖后的即时刷新（freshPositions）优先于滞后快照，
+  // 让「我的仓位」立即反映真实持仓，而不是最多等 refresher 下一轮（3s+）。
+  let s = snap;
+  if (!s) {
+    s = readSnapshot();
+    const mode = convergeModeOf(config);
+    const f = freshPositions.get(mode);
+    if (f) {
+      const snapTs = Number(s?.ts) || 0;
+      if (Date.now() - f.at > FRESH_POSITIONS_TTL_MS || snapTs >= f.at) freshPositions.delete(mode);
+      else s = { ...(s && typeof s === 'object' ? s : {}), positions: f.rows };
+    }
+  }
   if (Array.isArray(s.positions)) {
     positionsFallback = { ok: true, positions: s.positions };
     return positionsFallback;
@@ -709,6 +770,38 @@ const closeConvergeStore = new Map();
 function convergeModeOf(config) {
   const m = String(config?.profile || config?.mode || '').toLowerCase();
   return m === 'live' || m === 'demo' ? m : 'live';
+}
+
+// 平仓/手动买卖成功后的即时持仓覆盖（memory only）：
+//   - 仍在进行中的那一笔操作成功后立即 account.positions(config) 拉一次真实持仓，
+//     按与 data_refresher 相同的映射存 rows；
+//   - readFreshSnapshot 在快照尚未追上（snap.ts < f.at）时用 fresh rows 替换 positions；
+//   - 一旦 refresher 写出的新快照 ts >= f.at，或超过 120s，就自动丢弃覆盖；
+//   - 不参与风控/预算/台账，仅用于「我的仓位」等展示读取，重启即清空。
+const FRESH_POSITIONS_TTL_MS = 120000;
+const freshPositions = new Map(); // mode -> { at, rows }
+function readFreshSnapshot(mode, file) {
+  const snap = readSnapshot(file);
+  const f = freshPositions.get(mode);
+  if (!f) return snap;
+  const snapTs = Number(snap?.ts) || 0;
+  if (Date.now() - f.at > FRESH_POSITIONS_TTL_MS || snapTs >= f.at) {
+    freshPositions.delete(mode);
+    return snap;
+  }
+  return { ...(snap && typeof snap === 'object' ? snap : {}), positions: f.rows };
+}
+function refreshPositionsNow(config) {
+  const mode = convergeModeOf(config);
+  try {
+    const r = account.positions(config);
+    if (!r || !r.ok || !Array.isArray(r.data)) return false;
+    freshPositions.set(mode, { at: Date.now(), rows: mapExchangePositions(r.data) });
+    return true;
+  } catch {
+    // 刷新失败：保留旧快照，由下一轮 refresher / 下一次轮询接管。
+    return false;
+  }
 }
 
 function programPositions(config, snap) {
@@ -924,7 +1017,7 @@ function dualProgramPositions() {
   for (const id of ['live', 'demo']) {
     const cfg = runConfigOf(id);
     const snapFile = id === 'live' ? SNAPSHOT_LIVE : SNAPSHOT_DEMO;
-    const snap = readSnapshot(snapFile);
+    const snap = readFreshSnapshot(id, snapFile);
     const has = Object.keys(snap || {}).length > 0;
     const pos = programPositions(cfg, has ? snap : readSnapshot());
     (pos.positions || []).forEach((x) => { x.mode = id; });
@@ -1037,7 +1130,9 @@ function closeMyPosition(config, body) {
   if (closed.fullClose && w.ok) {
     markClosedNow(closeConvergeStore, Date.now(), convergeModeOf(config), instId, posSide);
   }
-  return { ok: true, instId, posSide, sz: filledSz, remainSz, ordId: ord?.ordId || null, ledgerUpdated: w.ok };
+  // 平仓成功后立即拉真实持仓覆盖滞后快照，让「我的仓位」秒级刷新，不把已平仓再次显示。
+  refreshPositionsNow(config);
+  return { ok: true, instId, posSide, sz: filledSz, remainSz: closed.remainSz, ordId: ord?.ordId || null, ledgerUpdated: w.ok };
 }
 
 // 代平「手动仓」（2026-12-04 用户明确授权，仅「我的仓位」平仓按钮可触发）。
@@ -1154,6 +1249,8 @@ function closeManualPosition(config, body) {
     reason: '代平手动仓（用户点「我的仓位」平仓按钮）',
     source: 'manual', strategyId: null, tier: null,
   });
+  // 代平手动仓成功 → 立即刷新该盘真实持仓覆盖快照，前端 loadPositions 立刻拿到新状态。
+  refreshPositionsNow(config);
   return {
     ok: true, instId, posSide, sz: filledSz,
     remainSz: Math.max(0, exchangeSz - filledSz),
@@ -1222,6 +1319,19 @@ function manualOrder(config, body) {
     });
     return { ok: false, error: '自动买卖门禁未通过，未真实下单：\n' + pf.blockers.join('\n') };
   }
+  // 最低可用资金硬规则（用户 2026-12-22 要求）：账户可用 USDT 不到 100U 不开新单。
+  // 现货卖出属于卖出/减仓，不受此限；其余手动单（现货买入、合约开多/开空、期权买方）都要检查。
+  // 不依赖配置开关，低余额或取不到 → fail-closed 拒单。
+  if (!(isSpot && side === 'sell')) {
+    const availUsd = usdtAvailableFromBalance(account.balance(config));
+    const minAvail = checkMinOpenAvailable({ availableUsd: availUsd });
+    if (!minAvail.pass) {
+      emit(config, 'min_available_blocked', {
+        ...order, source: 'manual', availableUsd: availUsd, minUsd: MIN_OPEN_AVAILABLE_USD, reason: minAvail.reason,
+      });
+      return { ok: false, error: minAvail.reason, availableUsd: availUsd, minUsd: MIN_OPEN_AVAILABLE_USD };
+    }
+  }
   // 走 placeManual：手动单不写程序台账、程序不代管；自动路径走 trade.place（同一白名单，期权仅买方）。
   const res = trade.placeManual(config, instType, { ...order, clOrdId });
   if (!res.ok) {
@@ -1236,6 +1346,8 @@ function manualOrder(config, body) {
       ? '用户手动期权买方单：不写入程序台账，程序不代管其风控/平仓'
       : '用户手动单，不写入程序台账，程序不代管其风控/平仓',
   });
+  // 手动买卖也会改变持仓 → 立即刷新该盘真实持仓覆盖快照。
+  refreshPositionsNow(config);
   return { ok: true, instId, instType, side, sz, ordId: ord?.ordId || null, clOrdId };
 }
 
@@ -1397,6 +1509,19 @@ function quotes() {
   const config = readConfig();
   const pf = preflight(config);
   const idx = tickerIndex(config);
+  // 持仓币种行情（两盘 + 共享快照兜底，按 instId 去重）：持仓币不在关注/主流列表时也要有最新价与涨跌。
+  const posIds = new Map();
+  const addPosRows = (rows) => {
+    for (const p of (Array.isArray(rows) ? rows : [])) {
+      const id = String(p?.instId || '').trim().toUpperCase();
+      if (!id || posIds.has(id)) continue;
+      posIds.set(id, instTypeOfId(id) || 'SWAP');
+    }
+  };
+  addPosRows(readFreshSnapshot('live', SNAPSHOT_LIVE).positions);
+  addPosRows(readFreshSnapshot('demo', SNAPSHOT_DEMO).positions);
+  addPosRows(readSnapshot().positions);
+  const posList = [...posIds.entries()].slice(0, 100).map(([instId, instType]) => ({ instId, instType, sector: '持仓' }));
   return {
     ts: beijingISO(),
     mode: config.mode,
@@ -1404,6 +1529,7 @@ function quotes() {
     custom: rowsOf(pf.watchList.slice(0, 100), config, idx),
     confirmed: rowsOf(pf.tradeTargets.slice(0, 60), config, idx),
     board: rowsOf(MAINSTREAM_CONTRACT.slice(0, 4), config, idx),
+    positionQuotes: rowsOf(posList, config, idx),
   };
 }
 
@@ -1916,13 +2042,21 @@ function checklist() {
 // ---------- 账户绑定（UID）----------
 // 用户只填 OKX 账户 UID；这里调官方 `okx account config` 读回真实 uid 比对，
 // 一致才写盘（回填 perm/mainUid/label 与 permissions 说明），不一致一字不改。
-function accountStatus() {
-  const config = readConfig();
+function accountStatus(profileId) {
+  let config = readConfig();
+  let profile = activeProfileId(config);
+  if (profileId && PROFILE_IDS.includes(String(profileId))) {
+    profile = String(profileId);
+    const p = readProfilesSafe();
+    if (p[profile] && typeof p[profile] === 'object') config = normalizeProfileConfig(profile, p[profile]);
+  }
   const a = config.account || {};
   const claimed = String(a.uid ?? '').trim();
   const bound = accountBound(config);
   const live = cachedIdentity(config);
   return {
+    profile,
+    profileLabel: PROFILE_LABELS[profile],
     claimedUid: claimed,
     verifiedAt: a.verifiedAt || '',
     permissions: a.permissions || '',
@@ -1941,19 +2075,82 @@ function accountStatus() {
 }
 
 function bindAccount(body) {
-  const config = readConfig();
+  // 实盘与模拟盘共用一套设置：一次填 UID，分别用 live / demo 配置校验同一账户，
+  // 两盘都匹配才同时写入两份 profile；任一份失败整体拒绝，不写任何配置。
+  // 保留旧接口兼容：body.profile 传入时仍只绑定该盘（界面不再使用）。
   const want = String(body?.uid ?? '').trim();
-  const r = verifyBinding(config, want);
-  if (!r.ok) return { ok: false, error: r.error, actualUid: r.actualUid || null };
-  const c = structuredClone(config);
-  c.account = withBinding(c.account, r.identity, r.permissions);
-  saveConfig(c);
-  const pf = preflight(readConfig());
+  const wantProfile = String(body?.profile ?? body?.mode ?? '').trim();
+  if (wantProfile) {
+    const id = PROFILE_IDS.includes(wantProfile) ? wantProfile : null;
+    if (!id) return { ok: false, error: `未知运行模式：${wantProfile}` };
+    const p = readProfilesSafe();
+    const src = p[id];
+    if (!src || typeof src !== 'object') return { ok: false, error: `没有 ${PROFILE_LABELS[id]} 这份配置` };
+    const config = normalizeProfileConfig(id, src);
+    const r = verifyBinding(config, want);
+    if (!r.ok) return { ok: false, error: r.error, actualUid: r.actualUid || null };
+    const c = structuredClone(config);
+    c.account = withBinding(c.account, r.identity, r.permissions);
+    p[id] = normalizeProfileConfig(id, c);
+    writeProfiles(PROFILES_FILE, p);
+    const cur = readConfig();
+    if (activeProfileId(cur) === id) {
+      mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+      writeFileSync(CONFIG_FILE, JSON.stringify(p[id], null, 2) + '\n', 'utf8');
+    }
+    refreshRunConfigs();
+    const after = normalizeProfileConfig(id, readProfilesSafe()[id]);
+    const pf = preflight(after);
+    return {
+      ok: true,
+      message: `已绑定${PROFILE_LABELS[id]}账户 ${r.identity.uid}${r.identity.mainUid === r.identity.uid ? '（主账户）' : `（子账户，主账户 ${r.identity.mainUid}）`}`,
+      profile: id,
+      account: after.account,
+      profiles: profilesView(),
+      pf: pfView(pf),
+    };
+  }
+
+  const p = readProfilesSafe();
+  const cur = readConfig();
+  const active = activeProfileId(cur);
+  const results = {};
+  for (const id of PROFILE_IDS) {
+    const src = p[id];
+    if (!src || typeof src !== 'object') return { ok: false, error: `没有 ${PROFILE_LABELS[id]} 这份配置` };
+    const cfg = normalizeProfileConfig(id, src);
+    const r = verifyBinding(cfg, want);
+    if (!r.ok) {
+      return {
+        ok: false,
+        error: `${PROFILE_LABELS[id]}账户绑定校验失败：${r.error}`,
+        actualUid: r.actualUid || null,
+      };
+    }
+    results[id] = r;
+  }
+  // 校验通过：以当前配置为共享模板同步两盘，account 用各盘自己的校验结果。
+  for (const id of PROFILE_IDS) {
+    const r = results[id];
+    const c = structuredClone(cur);
+    c.mode = id;
+    c.profile = id;
+    c.account = withBinding(c.account, r.identity, r.permissions);
+    p[id] = normalizeProfileConfig(id, c);
+  }
+  writeProfiles(PROFILES_FILE, p);
+  mkdirSync(dirname(CONFIG_FILE), { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(p[active], null, 2) + '\n', 'utf8');
+  refreshRunConfigs();
+  const liveR = results.live;
+  const after = p[active];
   return {
     ok: true,
-    message: `已绑定账户 ${r.identity.uid}${r.identity.mainUid === r.identity.uid ? '（主账户）' : `（子账户，主账户 ${r.identity.mainUid}）`}`,
-    account: readConfig().account,
-    pf: pfView(pf),
+    message: `已绑定实盘与模拟盘账户 ${liveR.identity.uid}${liveR.identity.mainUid === liveR.identity.uid ? '（主账户）' : `（子账户，主账户 ${liveR.identity.mainUid}）`}`,
+    profile: 'shared',
+    account: after.account,
+    profiles: profilesView(),
+    pf: pfView(preflight(after)),
   };
 }
 
@@ -2001,9 +2198,9 @@ function saveConfig(obj, opts = {}) {
   }
   mkdirSync(dirname(CONFIG_FILE), { recursive: true });
   writeFileSync(CONFIG_FILE, JSON.stringify(obj, null, 2) + '\n', 'utf8');
-  // 同步写回当前 profile：实盘/模拟盘各自存一份，谁在用谁被更新，另一份不受影响。
+  // 同步写回两份 profile（实盘/模拟盘共用一套设置，只保留各自的 mode/profile）。
   // opts.skipProfileSync 只在「正在切 profile」时用（避免把旧 profile 覆盖回去）。
-  if (!opts.skipProfileSync) syncActiveProfile(obj);
+  if (!opts.skipProfileSync) syncSharedProfiles(obj);
   // 热更新：重建双盘运行副本。所有走 saveConfig 的写路径（/api/config、关注/范围勾选、
   // 预设应用、账户绑定、鉴权修复）都统一在这里重建，交易循环每轮重读运行副本即生效。
   // skipProfileSync 表示「正在切 profile」，那种场景由 switchProfile 自己管理副本，不在这里重建。
@@ -2288,7 +2485,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/symbols') return send(res, 200, symbolCatalog());
       if (p === '/api/strategy') return send(res, 200, strategyCatalog());
       if (p === '/api/regime') return send(res, 200, regime());
-      if (p === '/api/account') return send(res, 200, accountStatus());
+      if (p === '/api/account') return send(res, 200, accountStatus(q.get('profile') || ''));
       if (p === '/api/positions') return send(res, 200, cachedPositions(readConfig()));
       if (p === '/api/my-positions') {
         // 双盘合并：实盘 + 模拟盘各读自己的台账/快照，每条带 mode 供前端标注盘别。
@@ -2337,8 +2534,8 @@ const server = http.createServer(async (req, res) => {
           const cfgLive = readRunConfig('live');
           const cfgDemo = readRunConfig('demo');
           // 每盘各自的只读快照（refresher 按盘起）：拿不到就退回共享快照
-          const snapLive = readSnapshot(SNAPSHOT_LIVE);
-          const snapDemo = readSnapshot(SNAPSHOT_DEMO);
+          const snapLive = readFreshSnapshot('live', SNAPSHOT_LIVE);
+          const snapDemo = readFreshSnapshot('demo', SNAPSHOT_DEMO);
           const hasLive = Object.keys(snapLive || {}).length > 0;
           const hasDemo = Object.keys(snapDemo || {}).length > 0;
           const livePos = programPositions(cfgLive, hasLive ? snapLive : readSnapshot());
@@ -2411,10 +2608,22 @@ const server = http.createServer(async (req, res) => {
           return send(res, 200, r);
         } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
       }
+      if (p === '/api/profile/engine') {
+        try {
+          return send(res, 200, setProfileEngine(body?.profile, body));
+        } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
       if (p === '/api/trade-sync') {
         try {
           return send(res, 200, setTradeSync(body?.enabled === true));
         } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      }
+      if (p === '/api/ai/test') {
+        // AI 设置卡「测试连通性」按钮：按当前已保存的 AI 配置发一次极小真实请求（不写判定缓存、不发事件）。
+        try {
+          const r = await testAiConnection(readConfig());
+          return send(res, 200, r);
+        } catch (e) { return send(res, 400, { ok: false, error: String(e.message || e) }); }
       }
 
       if (p === '/api/config') {

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   parseAiVerdict, isAllowedEndpoint, aiGateSync, aiFire,
   readAiCache, writeAiCache, buildAiContext, RETRY_THROTTLE_MS,
+  aiChatUrl, testAiConnection,
 } from './ai.js';
 import { aiOf, aiEnabled } from './config.js';
 
@@ -183,6 +184,48 @@ try {
     eq(c.refPrice, 100, '带 refPrice');
     ok(c.time, '带时间戳');
     eq(c.instructions, undefined, '不接受任意指令字段（防注入）');
+  }
+
+  // ---- [7] aiChatUrl / testAiConnection ----
+  group('7 aiChatUrl / testAiConnection');
+  {
+    eq(aiChatUrl('https://api.deepseek.com'), 'https://api.deepseek.com/chat/completions', '根地址补 /chat/completions');
+    eq(aiChatUrl('https://api.deepseek.com/'), 'https://api.deepseek.com/chat/completions', '带尾斜杠根地址');
+    eq(aiChatUrl('https://api.deepseek.com/v1'), 'https://api.deepseek.com/v1/chat/completions', '带 /v1 根地址');
+    eq(aiChatUrl('https://api.deepseek.com/v1/chat/completions'), 'https://api.deepseek.com/v1/chat/completions', '完整路径保持不变');
+    eq(aiChatUrl('http://127.0.0.1:11434/v1'), 'http://127.0.0.1:11434/v1/chat/completions', '本地 /v1 补全');
+
+    // 成功：请求发到补全后的 URL，带 Bearer，返回回复；不写缓存、不发事件
+    let seenUrl = '', seenHeaders = {}, seenBody = null;
+    fetchStub = async (url, init) => {
+      seenUrl = url;
+      seenHeaders = init.headers || {};
+      seenBody = JSON.parse(init.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '正常' } }] }) };
+    };
+    writeAiCache({}, CACHE);
+    const cfgRoot = { ...baseConfig, ai: { ...baseConfig.ai, endpoint: 'https://api.deepseek.com', apiKey: 'sk-test' } };
+    const rOk = await testAiConnection(cfgRoot);
+    eq(rOk.ok, true, '连通性测试成功');
+    eq(rOk.reply, '正常', '返回回复文本');
+    eq(seenUrl, 'https://api.deepseek.com/chat/completions', '请求走补全后的端点');
+    eq(seenHeaders.authorization, 'Bearer sk-test', '带 Bearer 头');
+    eq(seenBody.model, 'test-model', '请求带 model');
+    eq(readAiCache(CACHE)['X'], undefined, '不写缓存');
+
+    // 失败：HTTP 401 带错误详情
+    fetchStub = async () => ({ ok: false, status: 401, text: async () => JSON.stringify({ error: { message: 'invalid key' } }) });
+    const rBad = await testAiConnection(cfgRoot);
+    eq(rBad.ok, false, '失败 ok=false');
+    ok(String(rBad.error).includes('401'), '带 HTTP 状态');
+    ok(String(rBad.error).includes('invalid key'), '带错误详情');
+
+    // 白名单外：不发请求
+    fetchStub = null;
+    const rBlocked = await testAiConnection({ ...baseConfig, ai: { ...baseConfig.ai, endpoint: 'http://evil.com/v1' } });
+    eq(rBlocked.ok, false, '白名单外 ok=false');
+    ok(String(rBlocked.error).includes('白名单'), '白名单外返回原因');
+    fetchStub = null;
   }
 } finally {
   globalThis.fetch = origFetch;

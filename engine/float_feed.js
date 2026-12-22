@@ -50,6 +50,22 @@ export function decodeXmlEntities(s) {
     .replace(/&apos;/g, "'");
 }
 
+// 新闻标题必须含中文汉字（用户 2026-12-22 要求：新闻全部用中文显示）。
+// 只用于新闻过滤，不参与其它字段校验。
+export function isChineseNewsTitle(title) {
+  return /[\u4e00-\u9fff]/.test(String(title || ''));
+}
+
+// 解析 MyMemory 免费翻译接口的返回：仅接受 responseStatus===200、配额未用尽、
+// 且译文确实含中文汉字的标题；其余一律返回空串（调用方丢弃英文原文，保持全中文显示）。
+export function parseTranslatedTitle(resp) {
+  if (!resp || typeof resp !== 'object') return '';
+  if (Number(resp.responseStatus) !== 200) return '';
+  if (resp.quotaFinished === true) return '';
+  const text = String(resp?.responseData?.translatedText || '').replace(/\s+/g, ' ').trim();
+  return isChineseNewsTitle(text) ? text : '';
+}
+
 // 解析 RSS 2.0 的 <item>（标题/链接/发布时间），最多 limit 条。不依赖第三方库。
 export function parseRssItems(xml, limit = 8, source = '') {
   const text = String(xml == null ? '' : xml);

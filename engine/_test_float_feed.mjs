@@ -10,7 +10,7 @@ import {
   parseLongShortRatio, parseFundingRate, summarizeLiquidations,
   mergeNewsItems, parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
   parseCoinGlassLongShortCard, parseCoinGlassTakerVolume,
-  parseCoinGlassFundingList, parseCoinGlassLiquidation,
+  parseCoinGlassFundingList, parseCoinGlassLiquidation, isChineseNewsTitle, parseTranslatedTitle,
 } from './float_feed.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -150,6 +150,15 @@ console.log('[7] 多源解析（Binance / CoinGlass / 多路 RSS）');
   const merged = mergeNewsItems([n1, n2], 8);
   ok('多路 RSS 合并去重（忽略大小写/链接）', merged.length === 3 && merged.every((x) => x.title), JSON.stringify(merged.map((x) => x.title)));
   ok('新闻来源标记保留', n1[0].source === 'cn' && n2[0].source === 'en');
+  ok('中文标题判定：中文通过', isChineseNewsTitle('比特币突破十万美元') === true);
+  ok('中文标题判定：中英混排通过', isChineseNewsTitle('BTC 现货 ETF 净流入') === true);
+  ok('中文标题判定：纯英文被过滤', isChineseNewsTitle('Bitcoin hits $100k') === false);
+  ok('中文标题判定：空值被过滤', isChineseNewsTitle('') === false && isChineseNewsTitle(null) === false);
+  ok('翻译结果解析：正常中文译文', parseTranslatedTitle({ responseStatus: 200, responseData: { translatedText: '比特币突破 10 万美元' } }) === '比特币突破 10 万美元');
+  ok('翻译结果解析：配额用尽丢弃', parseTranslatedTitle({ responseStatus: 200, quotaFinished: true, responseData: { translatedText: '比特币' } }) === '');
+  ok('翻译结果解析：非 200 丢弃', parseTranslatedTitle({ responseStatus: 403, responseData: { translatedText: '比特币' } }) === '');
+  ok('翻译结果解析：译文仍是英文丢弃', parseTranslatedTitle({ responseStatus: 200, responseData: { translatedText: 'Bitcoin hits 100k' } }) === '');
+  ok('翻译结果解析：异常结构丢弃', parseTranslatedTitle(null) === '' && parseTranslatedTitle('x') === '');
   ok('合并按时间倒序', merged[0].ts >= merged[1].ts && merged[1].ts >= merged[2].ts);
   ok('合并 limit 生效', mergeNewsItems([n1, n2], 2).length === 2);
 }
@@ -170,7 +179,8 @@ console.log('[8] 联动静态检查');
   ok('子进程走 okx-pilot 代理', refresher.includes('okx-pilot') && refresher.includes('pilot-cache.json'));
   ok('Binance/CoinGlass 备用源已接入', refresher.includes('data-api.binance.vision') && refresher.includes('capi.coinglass.com'));
   ok('OKX 熔断与超时保护', refresher.includes('okxBlockedUntil') && refresher.includes('OKX_COOLDOWN_MS') && refresher.includes('withTimeout'));
-  ok('多路新闻 RSS', refresher.includes('cn.cointelegraph.com/rss') && refresher.includes('cointelegraph.com/rss') && refresher.includes('mergeNewsItems'));
+  ok('中英文 RSS 来源与英文翻译接入', refresher.includes("url: 'https://cn.cointelegraph.com/rss'") && refresher.includes("url: 'https://cointelegraph.com/rss'") && refresher.includes('mymemory.translated.net') && refresher.includes('translateToChinese') && refresher.includes('parseTranslatedTitle') && refresher.includes('isChineseNewsTitle'));
+  ok('新闻展示前再次校验中文', refresher.includes('mergeNewsItems(lists, 8).filter((it) => isChineseNewsTitle(it.title))'));
   ok('仓位数据只读 OKX 快照', refresher.includes('readonly_snapshot-') && refresher.includes('readOpenPositions'));
 }
 

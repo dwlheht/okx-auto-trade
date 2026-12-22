@@ -22,7 +22,7 @@ import {
   parseLongShortRatio, parseFundingRate, summarizeLiquidations,
   parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
   parseCoinGlassLongShortCard, parseCoinGlassTakerVolume,
-  parseCoinGlassFundingList, parseCoinGlassLiquidation,
+  parseCoinGlassFundingList, parseCoinGlassLiquidation, isChineseNewsTitle, parseTranslatedTitle,
 } from '../engine/float_feed.js';
 
 const [configPath, prefsPath, outFile, intervalArg] = process.argv.slice(2);
@@ -34,9 +34,17 @@ const REFRESH_MS = Math.max(5000, Number(intervalArg) || 15000);
 const POLL_MS = 2000;
 const OKX_HOST = 'www.okx.com';
 const RSS_SOURCES = [
+  // 用户 2026-12-22 要求：新闻全部用中文显示；英文消息翻译成中文新闻后展示。
+  // 中英文 RSS 都抓取；英文标题经 MyMemory 免费翻译接口译为中文，
+  // 翻译失败的英文条目丢弃（绝不原样显示英文），保证展示的全部是中文。
   { id: 'cointelegraph-cn', url: 'https://cn.cointelegraph.com/rss' },
   { id: 'cointelegraph', url: 'https://cointelegraph.com/rss' },
 ];
+const TRANSLATE_URL = 'https://api.mymemory.translated.net/get';
+const TRANSLATE_TIMEOUT_MS = 4000;
+const TRANSLATE_MAX_PER_SOURCE = 6;
+const TRANSLATE_CONCURRENCY = 4;
+const TRANSLATE_FAIL_COOLDOWN_MS = 60000;
 const BINANCE_SPOT_BASE = 'https://data-api.binance.vision';
 const COINGLASS_BASE = 'https://capi.coinglass.com';
 const REQUEST_TIMEOUT_MS = 6000;
@@ -375,6 +383,60 @@ function cgGet(path) {
 }
 const cgCache = new Map();
 
+// 英文新闻标题 → 中文：MyMemory 免费翻译接口（无需 key），带缓存与失败冷却。
+// 成功译文缓存（避免每 15 秒重复翻译同一条）；失败条目冷却 60 秒内不再重试，防止刷爆接口。
+const translateCache = new Map();
+const translateFailedAt = new Map();
+const TRANSLATE_CACHE_MAX = 500;
+
+function rememberTranslation(en, zh) {
+  if (translateCache.size >= TRANSLATE_CACHE_MAX) {
+    const first = translateCache.keys().next().value;
+    if (first !== undefined) translateCache.delete(first);
+  }
+  translateCache.set(en, zh);
+}
+
+async function translateToChinese(text) {
+  const title = String(text || '').trim();
+  if (!title) return '';
+  if (isChineseNewsTitle(title)) return title;
+  if (translateCache.has(title)) return translateCache.get(title);
+  const failedAt = Number(translateFailedAt.get(title)) || 0;
+  if (Date.now() - failedAt < TRANSLATE_FAIL_COOLDOWN_MS) return '';
+  try {
+    const url = TRANSLATE_URL + '?q=' + encodeURIComponent(title.slice(0, 450)) + '&langpair=' + encodeURIComponent('en|zh-CN');
+    const r = await fetch(url, {
+      headers: { 'user-agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(TRANSLATE_TIMEOUT_MS),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const zh = parseTranslatedTitle(await r.json());
+    if (!zh) throw new Error('翻译结果无中文');
+    rememberTranslation(title, zh);
+    translateFailedAt.delete(title);
+    return zh;
+  } catch {
+    if (translateFailedAt.size >= TRANSLATE_CACHE_MAX) translateFailedAt.clear();
+    translateFailedAt.set(title, Date.now());
+    return '';
+  }
+}
+
+// 限并发执行，避免同时向免费翻译接口发太多请求。
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      try { out[i] = await fn(items[i], i); } catch { out[i] = null; }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return out;
+}
+
 async function fetchNews() {
   const settled = await Promise.allSettled(RSS_SOURCES.map(async (src) => {
     const r = await fetch(src.url, {
@@ -383,15 +445,31 @@ async function fetchNews() {
       redirect: 'follow',
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    return parseRssItems(await r.text(), 8, src.id);
+    const parsed = parseRssItems(await r.text(), 16, src.id);
+    const zhItems = parsed.filter((it) => isChineseNewsTitle(it.title));
+    const foreign = parsed.filter((it) => !isChineseNewsTitle(it.title));
+    if (!foreign.length) return { items: zhItems, transErr: null };
+    // 英文标题翻译成中文后保留；翻译失败的丢弃（绝不显示英文原文）。
+    const translated = await mapLimit(foreign.slice(0, TRANSLATE_MAX_PER_SOURCE), TRANSLATE_CONCURRENCY, async (it) => {
+      const zh = await translateToChinese(it.title);
+      return zh ? { ...it, title: zh, source: src.id, translated: true } : null;
+    });
+    const okTranslated = translated.filter(Boolean);
+    const lost = foreign.slice(0, TRANSLATE_MAX_PER_SOURCE).length - okTranslated.length;
+    return {
+      items: zhItems.concat(okTranslated),
+      transErr: lost > 0 ? src.id + ': ' + lost + ' 条英文标题翻译失败（已丢弃）' : null,
+    };
   }));
   const lists = [];
   const errs = [];
   settled.forEach((x, i) => {
-    if (x.status === 'fulfilled') lists.push(x.value);
-    else errs.push(RSS_SOURCES[i].id + ': ' + String((x.reason && x.reason.message) || x.reason));
+    if (x.status === 'fulfilled') {
+      lists.push(x.value.items);
+      if (x.value.transErr) errs.push(x.value.transErr);
+    } else errs.push(RSS_SOURCES[i].id + ': ' + String((x.reason && x.reason.message) || x.reason));
   });
-  const items = mergeNewsItems(lists, 8);
+  const items = mergeNewsItems(lists, 8).filter((it) => isChineseNewsTitle(it.title));
   if (!items.length) throw new Error('新闻源全部失败' + (errs.length ? '（' + errs.join('；') + '）' : ''));
   return items;
 }

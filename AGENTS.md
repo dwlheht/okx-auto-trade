@@ -20,15 +20,16 @@
 
 | 改动性质 | 改哪一段 | 例子 |
 |---|---|---|
-| **大版本更新** | 第一段 | `1.4.2` → `2.0.0`（次版本、修订号归零） |
-| **功能更新** | 中间段 | `1.4.2` → `1.5.0`（修订号归零） |
-| **bug 修复** | 最后一段 | `1.4.2` → `1.4.3` |
+| **大版本更新** | 第一段 | `1.4.2` → `2.0.0`（不兼容/架构级变更，次版本、修订号归零，须用户明确要求） |
+| **里程碑功能升级** | 中间段 | `1.4.2` → `1.5.0`（修订号归零，仅用户明确要求升中间号时使用） |
+| **常规发布（默认）** | 最后一段 | `1.4.2` → `1.4.3`（普通新功能、bug 修复、优化、界面/文案/文档调整，一律默认只递增末尾修订号） |
 
 补充约束：
 
 - 不写 `v` 前缀、不写四段、不写 `-beta`/`+build` 后缀、不用日期当版本号。
 - 只递增、不回退；同一版本号不得重复发布不同内容。
-- 一次改动既有功能又有修复 ⇒ 按**最高等级**取段。
+- **日常发布一律默认只升末尾修订号（patch）**；不得自行把包含新功能的更新升为中间段（minor）。只有用户明确要求升中间段或第一段时才升 minor/major。
+- 历史已发布版本号不追溯修改；新规则从下一次发布起生效（当前 `2.21.0` 的下一次常规发布为 `2.21.1`）。
 
 ### 单一事实源
 
@@ -46,7 +47,7 @@
 
 用户明确同意后，按以下顺序执行：
 
-1. 用 `bumpVersion(v, 'major'|'minor'|'patch')` 算出新版本（不要手敲，避免进位算错）。
+1. 按上表决定 `major` / `minor` / `patch`，用 `bumpVersion()` 算出新版本（不要手敲，避免进位算错）；常规发布用 `patch`。
 2. 改 `package.json` 的 `version`。
 3. 同步 `skills/okx-auto-trade/SKILL.md` 的 `metadata.version`。
 4. 跑 `npm test` —— `engine/_test_version.mjs` 会校验格式合法、代码与 `package.json` 一致、skill 与 `package.json` 一致。
@@ -56,6 +57,7 @@
 
 ## 3. 交易安全边界（不得放宽）
 
+- **最低可用资金硬规则（2026-12-22 用户要求，不得放宽）**：开新仓前必须校验 OKX 账户 USDT 可用余额 `availBal`；**可用资金不到 100 USDT，或可用余额取不到（null/非数值/负数），一律 fail-closed 拒绝开新单**。自动开单（`engine/trader.js`）与手动开单（`ui/server.js` `manualOrder`）都要过这道闸（`engine/order-guard.js` 的 `checkMinOpenAvailable` / `MIN_OPEN_AVAILABLE_USD=100`）。**平仓/减仓不受此限**：`reduceOnly` 平仓、现货卖出、程序代平手动仓等减仓操作不拦。不得通过 `engine.orderGuard.checkAvailableBalance` 等任何配置开关关闭或放宽本规则。
 - 可交易类型四种：`SWAP`（永续）、`FUTURES`（交割）、`SPOT`（现货）、`OPTION`（期权）。
   - `SPOT` 限制：**只做多、不加杠杆（不调 leverage）、`tdMode=cash`、不传 `posSide`/`reduceOnly`**；`sell` 信号一律跳过。
     - 现货**买入必须按 USDT 金额下单**（`--sz <金额> --tgtCcy quote_ccy`）：统一账户用币数量即使金额远超最小额也报 `51020`（2026-12-02 demo 实测）。卖出按币数量，平仓用真实余额币数。
@@ -81,6 +83,12 @@
   - 走 preflight 门禁 + `confirm=true` + `x-okx-ui` 同源保护；张数/方向取不到一律 fail-closed 拒绝。
   - 自动买卖循环**永远**不会调这个入口——它只由用户点「我的仓位」的平仓按钮触发。
 - 改版本号、改文案都不许顺手改这些边界。
+
+### 3.0 实盘 / 模拟盘共用一套设置（2026-12-22 用户要求，取代“两盘独立配置”）
+
+- 实盘与模拟盘**共用一套设置**：策略、风控、交易范围、关注货币、预算（`engine.budgetUsd`）、只演练（`engine.dryRun`）、允许同币种多空并存（`engine.allowHedge`）、账户 UID 绑定都只有一份，任何表单保存同时写入 `live` 与 `demo` 两份 profile（`syncSharedProfiles`），两盘同时生效；不得再出现只改某一盘配置的保存/切换入口。
+- **只有交易循环启停各自独立**：实盘可单独启动/停止，模拟盘可单独启动/停止，可同时运行，互不影响（进程、台账、日志、只读快照仍按盘分开）。
+- 界面对应：循环 `POST /api/loop/start|stop {kind:'trade:live'|'trade:demo'}`（`f_runLive`/`f_runDemo`）；共用开关 `POST /api/profile/engine {dryRun|allowHedge}`（`f_dryRun`/`f_allowHedge`，同时写两盘）；共用预算 `POST /api/profile/budget {budgetUsd}`（`f_budget`，同时写两盘）；账户绑定 `POST /api/account/bind {uid}` → 界面「绑定账户」，实盘与模拟盘都校验通过才同时写入。界面无「编辑实盘配置 / 编辑模拟盘配置」及「配置编辑对象」卡（`/api/mode/switch` 仅保留兼容）。
 
 ### 3.1 资金上限硬约束（2026-11-26 事故后新增，不得放宽）
 

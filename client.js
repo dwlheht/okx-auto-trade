@@ -291,14 +291,38 @@ window.__ModuleLoader__.load({
           }
         }
         setUplSum({ total: ut, has: uh });
+        // 悬浮窗行情池：关注 + 交易目标 + 主流看板 + 持仓行情（后端 positionQuotes）。
+        // 持仓币不在关注/主流列表时（如 ETH），也要有最新价与涨跌，不能显示 null。
+        const quotePool = [];
+        const poolSeen = new Set();
+        for (const list of [q.custom, q.confirmed, q.board, q.positionQuotes]) {
+          if (!Array.isArray(list)) continue;
+          for (const x of list) {
+            if (!x || !x.ok) continue;
+            const k = String(x.instId || '').toUpperCase();
+            if (!k || poolSeen.has(k)) continue;
+            poolSeen.add(k);
+            quotePool.push(x);
+          }
+        }
+        const quoteById = new Map(quotePool.map((x) => [String(x.instId).toUpperCase(), x]));
         const watched = (Array.isArray(q.custom) ? q.custom.filter((x) => x && x.ok) : [])
           .map((x) => ({ ...x, __pos: posMap[String(x.instId).toUpperCase()] || [] }));
         const seen = new Set(watched.map((x) => String(x.instId).toUpperCase()));
         const extra = Object.keys(posMap)
           .filter((k) => !seen.has(k))
-          .map((k) => { const p = posMap[k][0]; return { instId: p.instId, ok: true, last: null, changePct: null, __pos: posMap[k] }; });
+          .map((k) => {
+            const p = posMap[k][0];
+            const qq = quoteById.get(String(p.instId).toUpperCase());
+            return {
+              instId: p.instId, ok: true,
+              last: qq && typeof qq.last === 'number' ? qq.last : null,
+              changePct: qq && typeof qq.changePct === 'number' ? qq.changePct : null,
+              __pos: posMap[k],
+            };
+          });
         setRows(sortByOrder(watched.concat(extra).slice(0, 50), orderRef.current));
-        setQuotes(watched);
+        setQuotes(quotePool);
       }, []);
 
       // 单独拉行情 + 持仓 + 程序仓位（供瞬时开关消息用）。

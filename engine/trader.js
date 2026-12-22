@@ -33,6 +33,7 @@ import { aiGateSync } from './ai.js';
 import {
   orderGuardOf, readCooldowns, writeCooldowns, checkCooldown, markCooldown,
   checkRecentActivity, checkAvailableBalance, usdtAvailableFromBalance,
+  checkMinOpenAvailable, MIN_OPEN_AVAILABLE_USD,
 } from './order-guard.js';
 import {
   safetyConfigOf, readSafetyState, writeSafetyState, readTripMarker, setTripMarker,
@@ -717,6 +718,21 @@ export function tradeOnce(config, { limiter } = {}) {
       summary.rejected++;
       summary.budgetBlocked = (summary.budgetBlocked || 0) + 1;
       emit(config, 'budget_rejected', { instId: s.instId, reason: bc.reason });
+      continue;
+    }
+
+    // 1.5) 最低可用资金硬规则（用户 2026-12-22 要求）：账户可用 USDT 不到 100U 不开新单。
+    //      独立于 orderGuard.checkAvailableBalance 开关（该开关不能关闭或放宽本规则）；
+    //      这里只走开新仓路径，平仓/减仓不经过本闸。可用余额取不到 → fail-closed 拒单。
+    const minAvailUsd = usdtAvailableFromBalance(eq.ok ? { ok: true, data: [eq.raw] } : null);
+    const minAvail = checkMinOpenAvailable({ availableUsd: minAvailUsd });
+    if (!minAvail.pass) {
+      summary.rejected++;
+      summary.minAvailableBlocked = (summary.minAvailableBlocked || 0) + 1;
+      emit(config, 'min_available_blocked', {
+        instId: s.instId, instType: s.instType, side: s.side, posSide: s.posSide,
+        availableUsd: minAvailUsd, minUsd: MIN_OPEN_AVAILABLE_USD, reason: minAvail.reason,
+      });
       continue;
     }
 

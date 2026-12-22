@@ -1,19 +1,14 @@
 // engine/profiles.js
-// 实盘 / 模拟盘 两份配置分开保存。
-//
-// 为什么要分两份：
-//   同一台机器上，实盘与模拟盘的配置天然不同 —— 账户 UID 不同、可交易标的不同
-//   （OKX 沙盒不提供部分合约，例如 OKB-USDT-SWAP 在沙盒里不存在）、
-//   预算与风控微调也可能不同。若共用一份 config.json，每次切模式都要手工
-//   改 mode / dryRun / 交易范围 / 预算，很容易漏改，把实盘配置带进沙盒或反之。
+// 实盘 / 模拟盘 配置结构：config.profiles.json 保留 live / demo 两份运行副本。
+// 2026-12-22 用户要求两盘共用一套设置：界面任何保存都会把同一份配置同步写入两份
+// profile（见 ui/server.js syncSharedProfiles），只有交易循环启停按盘独立。
+// 两份结构仍保留是为了运行副本/台账/快照按盘分开，并兼容旧配置读取。
 //
 // 机制：
-//   config.profiles.json —— { live: {…}, demo: {…} }，各存一份完整配置。
-//   config.json         —— 「当前生效」的运行时配置，引擎照旧读它（引擎零改动）。
-//   切模式 = 把目标 profile 整份写入 config.json，并把 config.json 的 mode/dryRun
-//   校正成该 profile 的语义（live ⇒ mode=live；demo ⇒ mode=demo）。
-//   任何对 config.json 的保存（设置页、风控、勾选标的…）都会同步写回当前 profile，
-//   所以两边的改动不会互相覆盖。
+//   config.profiles.json —— { live: {…}, demo: {…} }，两份完整的运行配置（共享写入时同值）。
+//   config.json         —— 共享配置源，引擎照旧读它（引擎零改动）；保存时同步两份 profile。
+//   buildRunConfig(profileId) 生成 data/run/<盘>.json，把 mode/profile 改成对应盘；
+//   策略、风控、范围、预算、dryRun、allowHedge、account 两盘共用。
 //
 // mode 与 dryRun 是两件事，不要混为一谈：
 //   mode      —— 走哪套交易所接口。'live' → 实盘域名真钱；'demo' → 沙盒域名假钱。
@@ -153,7 +148,7 @@ export function writeProfiles(file, profiles) {
 
 // 当前生效的是哪个 profile：以 config.json 的 mode 为准（mode 缺失时按 dryRun 推断）。
 // 只修改指定 profile 的预算，返回新的 profiles 对象（不改另一份）。
-// 纯函数，便于单测「两份预算互不影响」。校验失败抛错。
+// 纯函数，便于单测预算金额校验。
 export function setProfileBudgetValue(profiles, profileId, value) {
   const id = PROFILE_IDS.includes(String(profileId)) ? String(profileId) : null;
   if (!id) throw new Error(`未知运行模式：${profileId}`);

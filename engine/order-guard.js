@@ -187,3 +187,21 @@ export function usdtAvailableFromBalance(res) {
   }
   return null;
 }
+
+// 最低可用资金硬规则（用户 2026-12-22 要求）：账户可用 USDT 不到 100U 不开新单。
+// 独立于 orderGuard.checkAvailableBalance 开关（该开关不能关闭或放宽本规则）；
+// 只用于开单路径，平仓/减仓不受此限。可用资金取不到 → fail-closed 拒开单。
+export const MIN_OPEN_AVAILABLE_USD = 100;
+export function checkMinOpenAvailable({ availableUsd }) {
+  if (availableUsd === null || availableUsd === undefined || availableUsd === '') {
+    return { pass: false, reason: `账户可用 USDT 取不到 → 无法校验最低可用资金 ${MIN_OPEN_AVAILABLE_USD}U，fail-closed 拒开单` };
+  }
+  const avail = Number(availableUsd);
+  if (!Number.isFinite(avail) || avail < 0) {
+    return { pass: false, reason: `账户可用 USDT 取不到 → 无法校验最低可用资金 ${MIN_OPEN_AVAILABLE_USD}U，fail-closed 拒开单` };
+  }
+  if (avail < MIN_OPEN_AVAILABLE_USD) {
+    return { pass: false, reason: `账户可用资金 ${avail.toFixed(2)}U 不到 ${MIN_OPEN_AVAILABLE_USD}U → 不开单` };
+  }
+  return { pass: true, reason: null };
+}

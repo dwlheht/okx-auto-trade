@@ -4,7 +4,7 @@ import { strict as assert } from 'node:assert';
 import {
   DEFAULT_COOLDOWN_MS, orderGuardOf, cooldownPath, readCooldowns, writeCooldowns,
   checkCooldown, markCooldown, checkRecentActivity, checkAvailableBalance,
-  usdtAvailableFromBalance,
+  usdtAvailableFromBalance, checkMinOpenAvailable, MIN_OPEN_AVAILABLE_USD,
 } from './order-guard.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -128,6 +128,22 @@ console.log('[6] 从 balance 提取 USDT 可用余额');
   ok('接口失败 → null', usdtAvailableFromBalance({ ok: false, error: 'x' }) === null);
   const wrapped = { ok: true, data: [{ data: [{ details: [{ ccy: 'USDT', availBal: '99' }] }] }] };
   ok('嵌套 data 结构也能提取', usdtAvailableFromBalance(wrapped) === 99);
+}
+
+console.log('[7] 最低可用资金规则：可用 USDT 不到 100U 不开单');
+{
+  ok('常量 MIN_OPEN_AVAILABLE_USD=100', MIN_OPEN_AVAILABLE_USD === 100);
+  ok('可用=100 → 通过（刚好 100U）', checkMinOpenAvailable({ availableUsd: 100 }).pass === true);
+  ok('可用=123.45 → 通过', checkMinOpenAvailable({ availableUsd: 123.45 }).pass === true);
+  ok('可用=99.99 → 拒绝', checkMinOpenAvailable({ availableUsd: 99.99 }).pass === false);
+  ok('可用=0 → 拒绝', checkMinOpenAvailable({ availableUsd: 0 }).pass === false);
+  ok('可用负数 → 拒绝（fail-closed）', checkMinOpenAvailable({ availableUsd: -1 }).pass === false);
+  ok('可用 null → fail-closed 拒绝', checkMinOpenAvailable({ availableUsd: null }).pass === false);
+  ok('可用 undefined → fail-closed 拒绝', checkMinOpenAvailable({ availableUsd: undefined }).pass === false);
+  ok('可用空串 → fail-closed 拒绝', checkMinOpenAvailable({ availableUsd: '' }).pass === false);
+  ok('可用非数字 → fail-closed 拒绝', checkMinOpenAvailable({ availableUsd: 'abc' }).pass === false);
+  ok('拒绝原因含 100U', /100/.test(checkMinOpenAvailable({ availableUsd: 50 }).reason || ''));
+  ok('拒绝原因含实际不足金额', /50\.00/.test(checkMinOpenAvailable({ availableUsd: 50 }).reason || ''));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

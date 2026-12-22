@@ -122,9 +122,9 @@ okx config init
 
 | 改动性质 | 改哪一段 |
 |---|---|
-| 大版本更新 | 第一段（次/修归零） |
-| 功能更新 | 中间段（修归零） |
-| bug 修复 | 最后一段 |
+| 大版本更新 | 第一段（次/修归零，须用户明确要求） |
+| 里程碑功能升级 | 中间段（修归零，仅用户明确要求时） |
+| 常规发布（默认） | 最后一段（普通新功能、bug 修复、优化、界面/文案/文档调整一律只升末尾修订号） |
 
 单一事实源是 `package.json` 的 `version`：界面页脚、`engine/version.js` 的 `VERSION`、skill 元数据都从它派生。改版本只改 `package.json`（用 `bumpVersion()` 算，别手敲），然后 `npm test` 校验一致性。详见 `docs/VERSIONING.md`、`AGENTS.md`。
 

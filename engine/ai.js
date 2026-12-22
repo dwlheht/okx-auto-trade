@@ -92,6 +92,88 @@ export function isAllowedEndpoint(url) {
   );
 }
 
+// 兼容「填服务根地址」的写法：https://api.deepseek.com 或 https://host/v1
+// 自动补 /chat/completions；已经完全指向 /chat/completions 的地址保持原样。
+export function aiChatUrl(endpoint) {
+  const raw = String(endpoint || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    const p = u.pathname.replace(/\/+$/, '');
+    if (p === '' || p === '/v1') u.pathname = `${p}/chat/completions`;
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
+// 「测试连通性」按钮专用：对当前配置的 endpoint/model/apiKey 发一次极小的真实请求。
+// 不写判定缓存、不 emit 事件、不影响交易门控；成功返回回复文本，失败返回原因。
+export async function testAiConnection(config, opts = {}) {
+  const ai = aiOf(config);
+  const url = aiChatUrl(ai.endpoint);
+  const t0 = Date.now();
+  if (!url || !isAllowedEndpoint(url)) {
+    return { ok: false, error: 'endpoint 未配置或不在白名单（仅允许 https:// 或 127.0.0.1/localhost）', ms: 0, endpoint: url };
+  }
+  if (!ai.model) return { ok: false, error: 'ai.model 为空', ms: 0, endpoint: url };
+  const timeoutMs = Math.max(1000, Math.min(Number(ai.timeoutMs) || 20000, 15000));
+  const fetchImpl = opts.fetchImpl || fetch;
+  let timer;
+  try {
+    const ctrl = new AbortController();
+    timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(ai.apiKey ? { authorization: `Bearer ${ai.apiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model: ai.model,
+        temperature: 0,
+        // 推理型模型（如 deepseek-flash）会先消耗 reasoning tokens，16 会被推理吃光导致 content 为空；
+        // 给 128 足以拿到「正常」两个字，同时仍是一次极小的测试请求。
+        max_tokens: 128,
+        messages: [
+          { role: 'system', content: '你是连通性测试助手。只回复两个字：正常。' },
+          { role: 'user', content: '连通性测试，请回复：正常' },
+        ],
+      }),
+      signal: ctrl.signal,
+    });
+    const text = await res.text();
+    const ms = Date.now() - t0;
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const j = JSON.parse(text);
+        detail = j?.error?.message ? `：${String(j.error.message).slice(0, 200)}` : '';
+      } catch { /* 非 JSON 错误体 */ }
+      return { ok: false, status: res.status, error: `HTTP ${res.status}${detail}`, ms, model: ai.model, endpoint: url };
+    }
+    let reply = text;
+    try {
+      const j = JSON.parse(text);
+      const msg = j?.choices?.[0]?.message;
+      // content 为空的推理模型：回退到 reasoning_content 的首段，至少能证明端点确实返回了响应。
+      reply = msg?.content || msg?.reasoning_content || text;
+    } catch { /* 按纯文本处理 */ }
+    return {
+      ok: true, status: res.status, ms, model: ai.model,
+      reply: String(reply ?? '').trim().slice(0, 200), endpoint: url,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      error: e.name === 'AbortError' ? `超时（${timeoutMs}ms）` : String(e.message || e),
+      ms: Date.now() - t0, model: ai.model, endpoint: url,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ---- 判定缓存（持久化；交易循环重启后仍生效）----
 export function readAiCache(file = AI_CACHE_FILE) {
   try {
@@ -196,7 +278,8 @@ export function aiGateSync(config, ctx, opts = {}) {
 export async function aiFire(config, ctx, opts = {}) {
   const ai = aiOf(config);
   const now = Date.now();
-  if (!ai.endpoint || !isAllowedEndpoint(ai.endpoint)) {
+  const url = aiChatUrl(ai.endpoint);
+  if (!url || !isAllowedEndpoint(url)) {
     return recordError(config, ctx, ai, 'endpoint 未配置或不在白名单（仅允许 https:// 或 127.0.0.1/localhost）', now, opts);
   }
   if (!ai.model) return recordError(config, ctx, ai, 'ai.model 为空', now, opts);
@@ -212,16 +295,20 @@ export async function aiFire(config, ctx, opts = {}) {
     };
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), Math.max(1000, ai.timeoutMs));
-    const res = await fetch(ai.endpoint, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(ai.apiKey ? { authorization: `Bearer ${ai.apiKey}` } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: ctrl.signal,
-    });
-    clearTimeout(timer);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(ai.apiKey ? { authorization: `Bearer ${ai.apiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     const text = await res.text();
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let content = text;
