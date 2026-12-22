@@ -100,7 +100,7 @@ td.num{font-family:var(--mono);text-align:right}
 .foot{color:var(--dim);font-size:12px;text-align:center;margin-top:26px;line-height:1.8}
 .spin{display:inline-block;width:10px;height:10px;border:2px solid var(--line);border-top-color:var(--yellow);border-radius:50%;animation:s 1s linear infinite}
 @keyframes s{to{transform:rotate(360deg)}}
-/* ---- 行情首页：合约/现货切换 + 主流行情 + 涨跌% ---- */
+/* ---- 行情首页：合约/现货切换 + 我的关注行情 + 涨跌% ---- */
 .seg{display:inline-flex;gap:0;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:var(--panel2)}
 .seg button{background:none;border:0;color:var(--dim);padding:8px 22px;font-size:14px;font-weight:600;cursor:pointer}
 .seg button.on{background:var(--yellow);color:#0b0e13}
@@ -291,7 +291,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       <span class="mkt-ts" id="mktTs">—</span>
     </div>
 
-    <div class="sub-h">主流 <span class="badge" id="mainCount"></span></div>
+    <div class="sub-h">我的关注 <span class="badge" id="mainCount"></span></div>
     <table class="mkt-table"><thead><tr><th style="text-align:center">标的</th><th style="text-align:center">类型</th><th style="text-align:center">最新价</th>
       <th style="text-align:center" id="chgHead1">今日涨跌</th><th style="text-align:center">24h 高 / 低</th><th></th></tr></thead>
       <tbody id="mainRows"><tr><td colspan="6"><span class="spin"></span> 读取中</td></tr></tbody></table>
@@ -352,6 +352,19 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       <button class="ghost" id="btnFloatOff" onclick="stopFloat()">关闭</button>
       <span class="note" id="floatNow">读取中…</span>
     </div>
+    <div class="row" style="align-items:center;margin-top:10px">
+      <span class="note">滚动内容</span>
+      <span id="floatFeedSeg" style="display:flex;flex-wrap:wrap;gap:4px 14px">
+        <label class="ck" style="display:inline-flex;padding:2px 0;border-bottom:0"><input type="checkbox" data-feed="news" oninput="event.stopPropagation()" onchange="setFloatFeed(this);event.stopPropagation()"><span>即时大新闻</span></label>
+        <label class="ck" style="display:inline-flex;padding:2px 0;border-bottom:0"><input type="checkbox" data-feed="longShort" oninput="event.stopPropagation()" onchange="setFloatFeed(this);event.stopPropagation()"><span>24H 多空比</span></label>
+        <label class="ck" style="display:inline-flex;padding:2px 0;border-bottom:0"><input type="checkbox" data-feed="funding" oninput="event.stopPropagation()" onchange="setFloatFeed(this);event.stopPropagation()"><span>资金费率（开仓币种）</span></label>
+        <label class="ck" style="display:inline-flex;padding:2px 0;border-bottom:0"><input type="checkbox" data-feed="takerVolume" oninput="event.stopPropagation()" onchange="setFloatFeed(this);event.stopPropagation()"><span>主动买卖量</span></label>
+        <label class="ck" style="display:inline-flex;padding:2px 0;border-bottom:0"><input type="checkbox" data-feed="klines" oninput="event.stopPropagation()" onchange="setFloatFeed(this);event.stopPropagation()"><span>周线 / 日线 / 4H / 1H</span></label>
+        <label class="ck" style="display:inline-flex;padding:2px 0;border-bottom:0"><input type="checkbox" data-feed="liquidation" oninput="event.stopPropagation()" onchange="setFloatFeed(this);event.stopPropagation()"><span>清算地图</span></label>
+      </span>
+      <span class="note" id="floatFeedNow"></span>
+    </div>
+    <div class="note">默认显示加密货币即时大新闻；勾选多项后在悬浮窗时间后轮流滚动，多币种资金费率会依次显示并标注币种。</div>
     <div class="msg" id="winMsg"></div>
   </div>
   <div class="card">
@@ -703,11 +716,36 @@ function paintTheme(t){
   }
 }
 
+const FEED_KEYS = ['news','longShort','funding','takerVolume','klines','liquidation'];
+let CUR_FLOAT_FEED = ['news'];
+
+function paintFloatFeed(list){
+  const set = new Set(Array.isArray(list) ? list.filter(k=>FEED_KEYS.includes(k)) : ['news']);
+  if (!Array.isArray(list)) set.add('news');
+  CUR_FLOAT_FEED = FEED_KEYS.filter(k=>set.has(k));
+  document.querySelectorAll('#floatFeedSeg input[data-feed]').forEach(inp=>{
+    inp.checked = set.has(inp.dataset.feed);
+  });
+  const now = document.getElementById('floatFeedNow');
+  if (now) now.textContent = CUR_FLOAT_FEED.length ? '' : '未选择（滚动区不显示内容）';
+}
+
+async function setFloatFeed(input){
+  const seg = document.getElementById('floatFeedSeg');
+  if (seg) {
+    const list = [...seg.querySelectorAll('input[data-feed]')].filter(i=>i.checked).map(i=>i.dataset.feed);
+    paintFloatFeed(list);
+    try{ await post('/api/prefs',{floatFeed:list}); }
+    catch(e){ /* 存不下来也不影响本次显示 */ }
+  }
+}
+
 async function loadPrefs(){
   try{
     const p = await get('/api/prefs');
     paintTheme(p.theme||'system');
-  }catch(e){ paintTheme('system'); }
+    paintFloatFeed(p.floatFeed||['news']);
+  }catch(e){ paintTheme('system'); paintFloatFeed(['news']); }
 }
 
 async function setTheme(t){
@@ -945,7 +983,7 @@ function renderCkGrid(boxId, presets, sel, fnName){
   }).join('') || '<div class="note">没有候选标的，请手动添加。</div>';
 }
 
-// 行情价格索引：把 /api/market 已加载的主流+关注两页拍平成 {INSTID: row}
+// 行情价格索引：把 /api/market 已加载的主流+关注两页拍平成 {INSTID: row}（看板展示关注清单，主流仅作兜底数据）
 function priceMap(){
   const out = {};
   if(MKT && typeof MKT === 'object'){
@@ -1273,7 +1311,23 @@ async function loadRegime(){
 }
 
 function selectStrategy(id){ SEL_STRAT = (SEL_STRAT===id? null : id); markDirty(); renderStrategyPick(); scheduleAutoSave(); }
-function selectTier(id){ SEL_TIER = (SEL_TIER===id? null : id); markDirty(); renderStrategyPick(); scheduleAutoSave(); }
+function selectTier(id){
+  SEL_TIER = (SEL_TIER===id? null : id);
+  if(SEL_TIER) fillRiskFromTier(SEL_TIER);
+  markDirty(); renderStrategyPick(); scheduleAutoSave();
+}
+// 选档位即把该档位的风控边界填进「风控边界」输入框（体现该档位设计参数，之后仍可手动微调）。
+function fillRiskFromTier(tierId){
+  const t = (STRAT_CAT?.tiers||[]).find(x=>x.id===tierId);
+  if(!t) return;
+  for(const k of RISK_KEYS){
+    if(t[k] == null) continue;
+    const el = document.getElementById('f_rk_'+k);
+    if(!el) continue;
+    if(k==='circuitBreaker') el.value = t[k] === true ? 'true' : 'false';
+    else el.value = t[k];
+  }
+}
 
 function renderStrategyPick(){
   if(!STRAT_CAT) return;
@@ -1308,7 +1362,7 @@ function renderStrategyPick(){
   const curS = (STRAT_CAT.strategies||[]).find(x=>x.id===SEL_STRAT);
   if(tbox) tbox.innerHTML = (STRAT_CAT.tiers||[]).map(t=>{
     const tail = t.positionPct!=null
-      ? `${t.positionPct}% · ${t.leverage}x · 止损${t.stopLossPct}% · 止盈${t.takeProfitPct}%`
+      ? `${t.positionPct}% · ${t.leverage}x · 止损${t.stopLossPct}% · 止盈${t.takeProfitPct}% · 两段${t.partialTakePct}/${t.partialTakePct2}%`
       : esc(t.desc||'');
     return `<div class="tbtn ${SEL_TIER===t.id?'on':''}" onclick="selectTier('${esc(t.id)}')">
       <div class="tn">${esc(t.name)}</div><div class="tv">${tail}</div></div>`;
@@ -1332,7 +1386,9 @@ function renderDerivedNote(){
   const el = document.getElementById('derivedNote');
   if(!el) return;
   const tier = (STRAT_CAT?.tiers||[]).find(t=>t.id===SEL_TIER);
-  el.textContent = tier ? `「${tier.name}」单笔名义上限 = 权益 × 仓位% × 杠杆` : '';
+  el.textContent = tier
+    ? `「${tier.name}」单笔名义上限 = 权益 × 仓位% × 杠杆 · 单笔风险 ${tier.riskPerTradePct}% · 止损 ${tier.stopLossPct}% · 两段止盈 ${tier.partialTakePct}/${tier.partialTakePct2}%（第一段平 ${Math.round((tier.partialTakeFrac||0)*100)}%）· 最大回撤 ${tier.maxDrawdownPct}% · 每分钟上限 ${tier.maxOrdersPerMinute}`
+    : '';
 }
 
 // 账户绑定：填 UID → 调官方 CLI 读回真实 uid 比对，一致才写盘。
@@ -2037,7 +2093,7 @@ function bindAutoSave(){
   if(syncEl) syncEl.addEventListener('change', saveTradeSync);
 }
 
-// ---------- 行情首页（合约 / 现货 切换 + 主流/关注 + 涨跌%） ----------
+// ---------- 行情首页（合约 / 现货 切换 + 我的关注 + 涨跌%） ----------
 let MKT = null;                 // 最近一次 /api/market 数据
 let MKT_KIND = 'swap';          // 当前页签：swap | futures | spot | option
 
@@ -2107,11 +2163,12 @@ function renderMarket(){
   };
   document.getElementById('mktHint').textContent = HINT[MKT_KIND] || '只读';
   document.getElementById('mktTs').textContent = beijingClock(MKT.ts);
-  document.getElementById('mainCount').textContent = d.mainstream.length+' 个';
-  const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无主流清单）';
-  document.getElementById('mainRows').innerHTML = mktTableHtml(d.mainstream,false,mainEmpty,6);
+  const favs = d.favorites || [];
+  document.getElementById('mainCount').textContent = favs.length+' 个';
+  const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（暂无关注币种，请在设置页「关注的交易货币」添加）';
+  document.getElementById('mainRows').innerHTML = mktTableHtml(favs,false,mainEmpty,6);
   // 涨跌基准：表头与下拉都跟着后端返回的 changeBasis 走，避免标题与数值口径不一致
-  const basis = (d.mainstream[0]||{}).changeBasis || (d.favorites[0]||{}).changeBasis || 'today';
+  const basis = (favs[0]||{}).changeBasis || (d.mainstream[0]||{}).changeBasis || 'today';
   const basisLabel = basis==='24h' ? '24h 涨跌' : '今日涨跌';
   { const el=document.getElementById('chgHead1'); if(el) el.textContent=basisLabel; }
   const sel = document.getElementById('chgBasis');
@@ -2134,11 +2191,11 @@ const CHART = { instId:null, instType:null, bar:'15m', data:null, loading:false 
 // 程序仓位币种池（来自 /api/my-positions），折线图按它轮询
 let PROG_POS = [];
 
-// 当前页「第一个币种」= 主流表第一行，没有就退到关注表第一行。
+// 当前页「第一个币种」= 关注表第一行（看板展示的就是关注清单）。
 function firstOfPage(kind){
   if(!MKT) return null;
   const d = MKT[kind] || {mainstream:[],favorites:[]};
-  return (d.mainstream&&d.mainstream[0]) || (d.favorites&&d.favorites[0]) || null;
+  return (d.favorites&&d.favorites[0]) || null;
 }
 
 // 程序仓位的币种池：优先用这些币种画图并轮询显示。
@@ -2182,7 +2239,7 @@ function instTypeOf(instId){
 async function syncChart(){
   const prog = programPool();
   const d = MKT && MKT[MKT_KIND];
-  const mktPool = d ? [...(d.mainstream||[]), ...(d.favorites||[])] : [];
+  const mktPool = d ? (d.favorites||[]) : [];
   const valid = (id) => !!id && (prog.some(x=>x.instId===id) || mktPool.some(x=>x.instId===id));
   if(valid(CHART.instId)){ highlightRows(); return; }
   const first = prog[0] || firstOfPage(MKT_KIND);

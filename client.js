@@ -141,7 +141,82 @@ window.__ModuleLoader__.load({
         const id = setInterval(() => setText(fmt()), 1000);
         return () => clearInterval(id);
       }, []);
-      return h('span', { style: { fontSize: 11, fontVariantNumeric: 'tabular-nums', opacity: .7, marginLeft: 6 } }, text);
+      return h('span', { style: { fontSize: 11, lineHeight: '16px', fontVariantNumeric: 'tabular-nums', opacity: .7, marginLeft: 2 } }, text);
+    }
+
+    // 滚动播报文本：把已勾选的各类公开数据拼成一条跑马灯文本。
+    // 多币种资金费率按币种逐条显示并标注币种；K线按「周线/日线/4H/1H」顺序。
+    function feedMoney(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return '—';
+      const abs = Math.abs(n);
+      if (abs >= 1e8) return '$' + (n / 1e8).toFixed(2) + '亿';
+      if (abs >= 1e4) return '$' + (n / 1e4).toFixed(1) + '万';
+      return '$' + n.toFixed(0);
+    }
+    function feedTime(ts) {
+      const n = Number(ts);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      const d = new Date(n + 8 * 3600 * 1000);
+      const p = (x) => String(x).padStart(2, '0');
+      return p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+    }
+    function feedPct(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return '—';
+      return (n >= 0 ? '+' : '') + n.toFixed(2) + '%';
+    }
+    function buildFeedText(feed) {
+      if (!feed || typeof feed !== 'object') return '';
+      const sel = Array.isArray(feed.selected) ? feed.selected : ['news'];
+      const parts = [];
+      if (sel.includes('news') && Array.isArray(feed.news)) {
+        for (const it of feed.news.slice(0, 5)) {
+          const t = String((it && it.title) || '').trim();
+          if (t) parts.push('新闻：' + t);
+        }
+      }
+      if (sel.includes('longShort') && feed.longShort) {
+        const ls = feed.longShort;
+        if (Number.isFinite(Number(ls.ratio))) {
+          parts.push('24H多空比 ' + (ls.coin || '') + ' ' + Number(ls.ratio).toFixed(2));
+        }
+      }
+      if (sel.includes('funding') && Array.isArray(feed.funding)) {
+        for (const f of feed.funding) {
+          if (!f) continue;
+          const pct = (Number(f.ratePct) >= 0 ? '+' : '') + Number(f.ratePct).toFixed(4) + '%';
+          const t = feedTime(f.nextFundingTime);
+          parts.push('资金费率 ' + (f.coin || '') + ' ' + pct + (t ? '（下次 ' + t + '）' : ''));
+        }
+        if (!feed.funding.length) parts.push('资金费率：当前无开仓币种');
+      }
+      if (sel.includes('takerVolume') && feed.takerVolume) {
+        const tv = feed.takerVolume;
+        const buy = Number(tv.buyUsd);
+        const sell = Number(tv.sellUsd);
+        const total = buy + sell;
+        const buyShare = total > 0 ? (buy / total * 100).toFixed(1) + '%' : '—';
+        parts.push('主动买卖 ' + (tv.coin || '') + ' 24H 买 ' + feedMoney(buy) + ' / 卖 ' + feedMoney(sell) + '（买占 ' + buyShare + '）');
+      }
+      if (sel.includes('klines') && feed.klines && feed.klines.bars) {
+        const b = feed.klines.bars;
+        const segs = [];
+        for (const [k, label] of [['1W', '周线'], ['1D', '日线'], ['4H', '4H'], ['1H', '1H']]) {
+          if (b[k] !== undefined && b[k] !== null) segs.push(label + ' ' + feedPct(b[k]));
+        }
+        if (segs.length) parts.push('K线 ' + (feed.klines.coin || '') + ' ' + segs.join(' / '));
+      }
+      if (sel.includes('liquidation') && feed.liquidation) {
+        const liq = feed.liquidation;
+        let s = '清算地图 ' + (liq.coin || '') + ' 24h 多单 ' + feedMoney(liq.longUsd) + ' / 空单 ' + feedMoney(liq.shortUsd);
+        if (liq.top && Number.isFinite(Number(liq.top.usd))) {
+          s += ' · 最密集 ' + feedMoney(liq.top.usd) + (liq.top.side === 'long' ? '（多单强平）' : '（空单强平）')
+            + (liq.top.price ? ' @' + Number(liq.top.price).toLocaleString('en-US', { maximumFractionDigits: 2 }) : '');
+        }
+        parts.push(s);
+      }
+      return parts.join('　·　');
     }
 
     function FloatWidget() {
@@ -170,6 +245,7 @@ window.__ModuleLoader__.load({
       const [pos, setPos] = React.useState({ x: null, y: 96 }); // 右上角为基准；x=null 表示贴右
       const [uplSum, setUplSum] = React.useState({ total: 0, has: false }); // 全部持仓的未实现总盈亏（右上角关闭钮左侧显示）
       const drag = React.useRef(null);        // 标题栏拖动
+      const suppressToggleClick = React.useRef(false); // 拖动结束后抑制那次补发的 click，避免误展开
       // 双盘持仓：每盘只保留 program(程序仓) 桶；手动仓一律不显示（2026-12-03 用户要求）。
       const emptyBucket = () => ({ program: [], manual: [] });
       const [dualPos, setDualPos] = React.useState({ live: emptyBucket(), demo: emptyBucket() });
@@ -178,6 +254,9 @@ window.__ModuleLoader__.load({
       // 本次会话内手动点了「隐藏浮层」：只影响显示，不写后端 float.on。
       // 轮询据此不再把浮层拉回来；刷新页面后标记消失，浮层照常出现。
       const hiddenByMe = React.useRef(false);
+      // 悬浮窗时间后的滚动播报（即时新闻/多空比/资金费率/主动买卖量/K线/清算地图）。
+      const [feed, setFeed] = React.useState(null);
+      const [collapsed, setCollapsed] = React.useState(false); // 「显示行情」点一下折叠，再点展开
       const orderRef = React.useRef(loadOrder()); // 行显示顺序（instId[]）
       const rowDrag = React.useRef(null);     // 行排序拖动源索引
 
@@ -284,6 +363,25 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('message', onMsg);
       }, [refreshRows]);
 
+      // 滚动播报数据：子进程每 15s 刷新写 data/float_feed.json，这里每 5s 拉一次即可。
+      React.useEffect(() => {
+        if (!on) return undefined;
+        let alive = true;
+        let timer = null;
+        const tick = async () => {
+          try {
+            const r = await fetch(UI_URL + '/api/float-feed', { cache: 'no-store' });
+            if (r.ok) {
+              const j = await r.json();
+              if (alive) setFeed(j);
+            }
+          } catch (_) { /* 面板未启动时不打扰 */ }
+          if (alive) timer = setTimeout(tick, 5000);
+        };
+        tick();
+        return () => { alive = false; if (timer) clearTimeout(timer); };
+      }, [on]);
+
       // 行拖拽排序：重排顺序并持久化；立即更新本地 rows，不等下次轮询。
       const onRowDrop = (idx) => (e) => {
         e.preventDefault();
@@ -310,13 +408,26 @@ window.__ModuleLoader__.load({
         // getBoundingClientRect 返回的是 transform 缩放后的实际视觉尺寸，
         // 夹取边界用它才准（缩放后浮层变窄，可拖范围随之变大）。
         const r = box.getBoundingClientRect();
-        drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height };
+        drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height, sx: e.clientX, sy: e.clientY, moved: false };
         e.preventDefault();
+      };
+      // 折叠后「显示行情」按钮是唯一可见控件，按住它也能拖动浮层；
+      // 不调用 preventDefault，短按仍会触发 click 展开，移动超过阈值则抑制那次 click。
+      const onToggleDragStart = (e) => {
+        if (!collapsed || e.button !== 0) return;
+        const box = e.currentTarget.closest('[data-okx-float]');
+        if (!box) return;
+        const r = box.getBoundingClientRect();
+        drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height, sx: e.clientX, sy: e.clientY, moved: false };
       };
       React.useEffect(() => {
         const move = (e) => {
           const d = drag.current;
           if (!d) return;
+          if (!d.moved && Math.abs(e.clientX - d.sx) + Math.abs(e.clientY - d.sy) > 4) {
+            d.moved = true;
+            suppressToggleClick.current = true;
+          }
           // 按浮层实际宽高夹取，保证整块（含标题栏）始终留在程序窗口内，
           // 不会像旧版那样往下拖出窗口后抓不到。
           const maxX = Math.max(0, window.innerWidth - (d.w || 470));
@@ -325,7 +436,11 @@ window.__ModuleLoader__.load({
           const y = Math.max(0, Math.min(maxY, e.clientY - d.dy));
           setPos({ x, y });
         };
-        const up = () => { drag.current = null; };
+        const up = () => {
+          const d = drag.current;
+          drag.current = null;
+          if (d && d.moved) setTimeout(() => { suppressToggleClick.current = false; }, 0);
+        };
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up);
         window.addEventListener('pointercancel', up);
@@ -345,7 +460,9 @@ window.__ModuleLoader__.load({
       // 贴右时以右上角为变换原点，缩放后右边缘仍贴视口右侧；拖过后以左上角为原点，
       // 坐标与拖拽夹取一致，不会出现缩放后位置跳变。
       const maxX = Math.max(0, vpW - FLOAT_DESIGN_W * uiScale - 8);
-      const leftPx = pinRight ? undefined : Math.max(0, Math.min(maxX, pos.x));
+      // 折叠态宽度是 fit-content（仅「显示行情」按钮），允许贴到视口任意位置；
+      // 展开态才按完整浮层宽度夹取。拖动时 move 已按实际宽高夹取，不会越界。
+      const leftPx = pinRight ? undefined : (collapsed ? Math.max(0, pos.x) : Math.max(0, Math.min(maxX, pos.x)));
       // 外层只负责定位与字体；边框/背景/圆角都下放到每个板块（两个板块各是一份原窗口样式）。
       const boxStyle = {
         position: 'fixed',
@@ -629,7 +746,7 @@ window.__ModuleLoader__.load({
           return next;
         });
       };
-      // 控制栏常驻：每个盘一个「显示/隐藏」按钮，只控制板块显隐，不动交易。
+      // 控制栏常驻：实盘/模拟盘各一个单字开关（「实」「虚」），只控制板块显隐，不动交易。
       const ctrlBtn = (pid) => {
         const meta = BOARD_META[pid];
         const visible = !!showBoard[pid];
@@ -638,37 +755,63 @@ window.__ModuleLoader__.load({
           title: `${meta.label} · ${visible ? (zh ? '点击隐藏该盘行情（不影响交易）' : 'click to hide (trading unaffected)') : (zh ? '点击显示该盘行情' : 'click to show')}`,
           onClick: () => toggleBoard(pid),
           style: {
-            display: 'inline-flex', alignItems: 'center', gap: 4,
-            padding: '3px 8px', borderRadius: 5, cursor: 'pointer',
-            font: '11px/1.4 ' + FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            minWidth: 22, padding: '2px 6px', borderRadius: 4, cursor: 'pointer',
+            font: '11px/16px ' + FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
             background: visible ? meta.bg : 'transparent',
             border: '1px solid ' + (visible ? meta.accent : '#2b323d'),
             color: meta.accent,
           },
-        },
-          h('span', { style: { fontSize: 10 } }, visible ? '◉' : '○'),
-          meta.label,
-          h('span', { style: { opacity: .7 } }, visible ? (zh ? '显示' : 'show') : (zh ? '隐藏' : 'hide')),
-        );
+        }, zh ? (pid === 'live' ? '实' : '虚') : meta.label);
       };
-      const controlBar = h('div', {
-        onPointerDown: onFloatDragStart,
-        style: { ...boardStyle, padding: '6px 8px', marginBottom: 8,
-          display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'space-between', cursor: 'move' },
-      },
-        h('span', { style: { fontSize: 11, opacity: .75, whiteSpace: 'nowrap', display: 'flex', alignItems: 'center' } },
-          zh ? '显示行情' : 'Show boards',
-          h(BeijingClock)),
-        h('span', { style: { display: 'flex', gap: 6 } }, ['live', 'demo'].map(ctrlBtn)),
-      );
+      const feedText = buildFeedText(feed);
+      const feedEmpty = feed && Array.isArray(feed.selected) && feed.selected.length === 0
+        ? (zh ? '未选择滚动内容' : 'No feed selected')
+        : (zh ? '播报加载中…' : 'Loading feed…');
+      const feedDur = Math.max(12, Math.min(60, Math.round((feedText || feedEmpty).length * 0.3)));
+      const toggleBtn = (extraStyle) => h('button', {
+        onClick: () => {
+          if (suppressToggleClick.current) return;
+          setCollapsed((c) => !c);
+        },
+        onPointerDown: collapsed ? onToggleDragStart : undefined,
+        title: collapsed ? (zh ? '点击展开悬浮窗，按住可拖动' : 'click to expand, hold to drag') : (zh ? '点击隐藏悬浮窗' : 'click to collapse'),
+        style: { flex: 'none', padding: '2px 5px', borderRadius: 4, cursor: collapsed ? 'move' : 'pointer', touchAction: 'none',
+          font: '11px/16px ' + FONT_FAMILY, background: 'transparent',
+          border: '1px solid #2b323d', color: '#c8ced8', whiteSpace: 'nowrap', ...extraStyle },
+      }, zh ? '显示行情' : 'Show boards');
+      const controlBar = collapsed
+        ? h('div', {
+            onPointerDown: onFloatDragStart,
+            style: { ...boardStyle, padding: '4px 6px', marginBottom: 0,
+              display: 'inline-flex', alignItems: 'center', cursor: 'move', touchAction: 'none' },
+          }, toggleBtn())
+        : h('div', {
+            onPointerDown: onFloatDragStart,
+            style: { ...boardStyle, padding: '4px 6px', marginBottom: 8,
+              display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'space-between', cursor: 'move', minWidth: 0 },
+          },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 } },
+              toggleBtn(),
+              h(BeijingClock),
+              h('div', { style: { flex: 1, minWidth: 0, overflow: 'hidden', height: 20, display: 'flex', alignItems: 'center', color: '#ffffff', font: '700 14px/20px ' + FONT_FAMILY } },
+                feedText
+                  ? h('span', { style: { display: 'inline-block', whiteSpace: 'nowrap', paddingLeft: '100%', fontSize: 14, lineHeight: '20px', fontWeight: 700, color: '#ffffff', animation: `okx-feed-mq ${feedDur}s linear infinite`, willChange: 'transform' } }, feedText)
+                  : h('span', { style: { fontSize: 12, opacity: .8, whiteSpace: 'nowrap' } }, feedEmpty)),
+            ),
+            h('span', { style: { display: 'flex', gap: 4, flexShrink: 0, marginLeft: 'auto' } }, ['live', 'demo'].map(ctrlBtn)),
+          );
       // 按显示偏好渲染板块（纯 UI），与后台交易是否运行无关。
       const shown = ['live', 'demo'].filter((k) => showBoard[k]);
-      return h('div', { 'data-okx-float': '1', style: boxStyle },
+      return h('div', { 'data-okx-float': '1', style: { ...boxStyle, ...(collapsed ? { width: 'fit-content' } : {}) } },
+        h('style', null, '@keyframes okx-feed-mq{0%{transform:translateX(0)}100%{transform:translateX(-100%)}}'),
         controlBar,
-        shown.length === 0
-          ? h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
-              zh ? '两个板块都已隐藏（交易不受影响）' : 'Both boards hidden (trading unaffected)')
-          : shown.map((k, i) => board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0)),
+        collapsed ? null : (
+          shown.length === 0
+            ? h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
+                zh ? '两个板块都已隐藏（交易不受影响）' : 'Both boards hidden (trading unaffected)')
+            : shown.map((k, i) => board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0))
+        ),
       );
     }
 

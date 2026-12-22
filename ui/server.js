@@ -51,6 +51,7 @@ import {
   PROFILE_IDS, PROFILE_LABELS, readProfiles, writeProfiles,
   splitIntoProfiles, normalizeProfileConfig, activeProfileId, setProfileBudgetValue,
 } from '../engine/profiles.js';
+import { normalizeFloatFeed, validateFloatFeedList } from '../engine/float_feed.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -70,6 +71,9 @@ const REFRESHER_SCRIPT = join(HERE, 'data_refresher.js');
 // 覆盖浮层所有关注币，让价格数字几秒内就变化。与低频快照分开，互不拖累。
 const PRICE_SNAPSHOT_FILE = join(ROOT, 'data', 'price_snapshot.json');
 const PRICE_REFRESHER_SCRIPT = join(HERE, 'ws_price.js');
+// 悬浮窗滚动区（快捷播报）数据：由独立子进程 ui/feed_refresher.js 写入，主进程只读。
+const FLOAT_FEED_FILE = join(ROOT, 'data', 'float_feed.json');
+const FLOAT_FEED_SCRIPT = join(HERE, 'feed_refresher.js');
 const THEMES = Object.freeze(['system', 'light', 'dark']);
 const HOST = process.env.OKX_UI_HOST || '127.0.0.1';
 const PORT = Number(process.env.OKX_UI_PORT || 8765);
@@ -371,7 +375,7 @@ function setTradeSync(enabled) {
 
 // ---------------- 界面偏好（主题） ----------------
 // 只读/只写 ui_prefs.json；任何异常都退回默认值，绝不让界面因为偏好文件坏掉而打不开。
-const UI_PREFS_DEFAULT = Object.freeze({ theme: 'system' });
+const UI_PREFS_DEFAULT = Object.freeze({ theme: 'system', floatFeed: ['news'] });
 
 function readUiPrefs() {
   let raw = {};
@@ -381,7 +385,8 @@ function readUiPrefs() {
     raw = {};
   }
   const theme = THEMES.includes(raw.theme) ? raw.theme : UI_PREFS_DEFAULT.theme;
-  return { theme };
+  const floatFeed = normalizeFloatFeed(raw.floatFeed);
+  return { theme, floatFeed };
 }
 
 function saveUiPrefs(patch) {
@@ -392,9 +397,23 @@ function saveUiPrefs(patch) {
     if (!THEMES.includes(t)) throw new Error(`主题只能是 ${THEMES.join(' / ')}`);
     next.theme = t;
   }
+  if (patch && typeof patch === 'object' && 'floatFeed' in patch) {
+    next.floatFeed = validateFloatFeedList(patch.floatFeed);
+  }
   mkdirSync(dirname(UI_PREFS_FILE), { recursive: true });
   writeFileSync(UI_PREFS_FILE, JSON.stringify(next, null, 2) + '\n', 'utf8');
   return next;
+}
+
+// 悬浮窗滚动区的数据文件（子进程写入）；读不到就返回空壳，界面自行显示「暂无数据」。
+function readFloatFeed() {
+  try {
+    if (existsSync(FLOAT_FEED_FILE)) {
+      const raw = JSON.parse(readFileSync(FLOAT_FEED_FILE, 'utf8'));
+      if (raw && typeof raw === 'object') return raw;
+    }
+  } catch { /* ignore */ }
+  return { ts: 0, selected: readUiPrefs().floatFeed };
 }
 
 // 任何从 CLI 回来的错误串都先脱敏，避免密钥/口令经界面回显。
@@ -1583,9 +1602,13 @@ function strategyCatalog() {
         leverage: rp.leverage,
         stopLossPct: rp.stopLossPct,
         takeProfitPct: rp.takeProfitPct,
+        partialTakePct: rp.partialTakePct,
+        partialTakePct2: rp.partialTakePct2,
+        partialTakeFrac: rp.partialTakeFrac,
         riskPerTradePct: rp.riskPerTradePct,
         maxDrawdownPct: rp.maxDrawdownPct,
         maxOrdersPerMinute: rp.maxOrdersPerMinute,
+        circuitBreaker: rp.circuitBreaker,
       };
     }),
     strategies: STRATEGIES.map((s) => ({
@@ -2235,6 +2258,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/state') return send(res, 200, state());
       if (p === '/api/prefs') return send(res, 200, readUiPrefs());
+      if (p === '/api/float-feed') return send(res, 200, readFloatFeed());
       if (p === '/api/profiles') return send(res, 200, { ok: true, profiles: profilesView() });
       if (p === '/api/quotes') return send(res, 200, quotes());
       if (p === '/api/market') return send(res, 200, marketHome(readConfig()));
@@ -2579,6 +2603,7 @@ server.listen(PORT, HOST, () => {
   startDataRefresher();
   startProfileRefreshers();
   startPriceRefresher();
+  startFloatFeed();
 });
 
 // 双盘只读快照：实盘 / 模拟盘 各起一个 refresher，各写各的快照文件。
@@ -2662,6 +2687,25 @@ function startPriceRefresher() {
   }
 }
 
+// 启动悬浮窗播报子进程：拉即时新闻/多空比/资金费率/主动买卖量/K线/清算地图写 data/float_feed.json。
+let feedProc = null;
+function startFloatFeed() {
+  try {
+    feedProc = spawn(process.execPath, [FLOAT_FEED_SCRIPT, CONFIG_FILE, UI_PREFS_FILE, FLOAT_FEED_FILE, '15000'], {
+      detached: true, stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    feedProc.unref();
+    console.log(`[okx-ui] 悬浮窗播报进程已启动 pid=${feedProc.pid}`);
+    feedProc.on('exit', () => {
+      feedProc = null;
+      setTimeout(startFloatFeed, 3000);
+    });
+  } catch (e) {
+    console.error(`[okx-ui] 播报进程启动失败: ${redact(e.message)}`);
+    setTimeout(startFloatFeed, 5000);
+  }
+}
+
 // 插件一启动就自动跑：盯盘必开（只读，无风险）。
 // 自动买卖循环默认仍要手动点「开始」——真钱下单不该在每次重启时静默发生。
 // 想让买卖也随启动自动开：config.json 里设 engine.autoStartTrade = true（且门禁必须全绿）。
@@ -2713,6 +2757,7 @@ function shutdown() {
   if (refresherProc) { try { refresherProc.kill(); } catch { /* ignore */ } refresherProc = null; }
   try { stopProfileRefreshers(); } catch { /* ignore */ }
   if (priceProc) { try { priceProc.kill(); } catch { /* ignore */ } priceProc = null; }
+  if (feedProc) { try { feedProc.kill(); } catch { /* ignore */ } feedProc = null; }
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
