@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.21.0",
+          "publishTimestamp": 1797923523,
+          "changelog": "功能更新：行情看板合并单表 + 期权提示收缩 + 原始配置兜底修复。①行情看板四页签（永续/交割/现货/期权）合并为一张行情表：主流只显示前 5 个币种，本类型「我的关注」排在后面并按 instId 去重，表头计数显示合并后的总条数；②期权提示删除「不列主流；请在「关注的交易货币」里」，改为「期权合约太多，手动添加期权合约后，可在悬浮窗与折线图查看行情。」；③行情表格限制 max-width:100%，提示单元格允许自动换行，避免撑破卡片；④「原始配置」textarea 在 fillForm 开头回填，展开卡片时为空或 undefined 自动回填当前配置；⑤同步 README / SKILL 文档。纯显示与设置页改动，交易安全边界、风控、预算与下单逻辑不动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "38be919bac82a99d4982eb4470683127a15743eb"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.20.0",
           "publishTimestamp": 1797917571,
           "changelog": "功能更新：悬浮窗播报多源回退与健壮性 + 行情首页恢复主流/关注双表 + 悬浮窗播报优化。①ui/feed_refresher.js 重构为多源采集：OKX 公开接口为主，请求 5s 超时/失败/限频触发 60s 熔断后自动切换 CoinGlass（多空比、资金费率、主动买卖量、清算、价格 K 线）与 Binance（data-api.binance.vision 现货 K 线/主动买卖量）；新闻抓取 CoinTelegraph 中英文 RSS 合并去重；逐项失败保留上一轮缓存，输出 sources/meta/errors 并在悬浮窗标注来源（OKX 不标）；仓位与交易数据始终只读取 OKX 快照，绝不由第三方提供。②engine/float_feed.js 新增 Binance/CoinGlass 解析与新闻合并，engine/_test_float_feed.mjs 扩至 68 项。③悬浮窗滚动播报条目分隔符加宽为 ◆、滚动时长上限 120s、两个板块都隐藏后占位提示 5 秒自动消失。④行情首页恢复「主流 + 我的关注 · 本类型」双表（四页签共用；主流只读，关注清单来自「配置 → 关注的交易货币」；坐标图合并两表、默认优先主流第一行）。⑤README 增加功能预览截图（9 张）与仓库根 screenshots.json（8 张）供插件市场说明与列表卡片展示。纯显示/行情/文档改动，交易安全边界、风控闸、预算与下单逻辑不动。",
