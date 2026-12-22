@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.19.0",
+          "publishTimestamp": 1797907853,
+          "changelog": "功能更新：悬浮窗滚动播报 + 折叠自由拖动 + 行情首页只看关注。①悬浮窗折叠与自由拖动：点「显示行情」可隐藏悬浮窗，最小化后只保留「显示行情」按钮，再次点击展开；折叠态按住按钮可自由拖到页面任意位置（移动超 4px 不触发点击），展开态按住标题栏拖动；实盘/模拟盘切换改为单字「实」/「虚」；标题栏文字字号/行高统一为 11px/16px；②北京时间后新增滚动播报区（14px/20px 粗体白字），默认显示加密货币即时大新闻；设置面板「配置 → 外观 → 滚动内容」可自定义勾选并轮流滚动：即时大新闻、24H 多空比、当前开仓币种资金费率（多币种依次显示并标注币种）、主动买卖量、周线/日线/4H/1H 线、清算地图（未选则不显示）；新增 engine/float_feed.js、ui/feed_refresher.js（独立子进程每 15s 刷新写 data/float_feed.json）、GET /api/float-feed、ui_prefs.floatFeed 默认 ['news']；engine/_test_float_feed.mjs 51 项测试接入 npm test；③行情首页看板表格直接展示「我的关注」，不再展示固定主流清单（四页签共用，无关注时显示空态，期权保留提示）；④strategyCatalog 补齐 partialTakePct/partialTakePct2/partialTakeFrac/circuitBreaker 字段，选档位时风控边界完整带入。纯显示/设置/行情改动，交易安全边界不动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "e198a62a81852e303d7d3a44214d77ce271032e9"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.18.0",
           "publishTimestamp": 1797790163,
           "changelog": "功能更新：两段式部分止盈 + 强制止损闸 + 悬浮窗显示优化。①两段式部分止盈：第一段浮盈达 partialTakePct% 平 partialTakeFrac（默认 70%），第二段达 partialTakePct2% 平剩余全部；按 partialStage 0→1→2 推进并落盘，兼容旧台账；三档触发点按 210 天 15m BTC 回测网格重定（aggressive 5.0/7.0、balanced 4.5/6.5、steady 4.0/6.0），第一段统一 70%；ATR 归一化联动 partialPct2；设置页风控边界新增二段止盈触发% 输入。②强制止损闸：新增 stopLossGuard，SWAP/FUTURES/SPOT 开仓必须有合法止损位（有限正数且在开仓价正确一侧），期权买方豁免，trader 在下单前 fail-closed 拒单并发 stop_loss_blocked 事件。③悬浮窗：未持仓的币不显示；币名多=红/空=绿；币名后显示「程序/手动」来源标签；列宽调整为 144/56/48/38/62/44、表头居中、2~5 列左移、第 6 列多移；窄屏等比缩放（FLOAT_DESIGN_W=427，390 视口缩放 0.81→0.876）；实盘/模拟盘文字左移、删除右边空白。④文档与工具：新增打包/发布需用户明确同意的门禁（OKX_PACK_APPROVED=1）；README 参数表重新生成；新增回测扫描工具 engine/scan-partial.mjs 与 scripts/fetch-candles.mjs。",
