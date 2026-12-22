@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "2.20.0",
+          "publishTimestamp": 1797917571,
+          "changelog": "功能更新：悬浮窗播报多源回退与健壮性 + 行情首页恢复主流/关注双表 + 悬浮窗播报优化。①ui/feed_refresher.js 重构为多源采集：OKX 公开接口为主，请求 5s 超时/失败/限频触发 60s 熔断后自动切换 CoinGlass（多空比、资金费率、主动买卖量、清算、价格 K 线）与 Binance（data-api.binance.vision 现货 K 线/主动买卖量）；新闻抓取 CoinTelegraph 中英文 RSS 合并去重；逐项失败保留上一轮缓存，输出 sources/meta/errors 并在悬浮窗标注来源（OKX 不标）；仓位与交易数据始终只读取 OKX 快照，绝不由第三方提供。②engine/float_feed.js 新增 Binance/CoinGlass 解析与新闻合并，engine/_test_float_feed.mjs 扩至 68 项。③悬浮窗滚动播报条目分隔符加宽为 ◆、滚动时长上限 120s、两个板块都隐藏后占位提示 5 秒自动消失。④行情首页恢复「主流 + 我的关注 · 本类型」双表（四页签共用；主流只读，关注清单来自「配置 → 关注的交易货币」；坐标图合并两表、默认优先主流第一行）。⑤README 增加功能预览截图（9 张）与仓库根 screenshots.json（8 张）供插件市场说明与列表卡片展示。纯显示/行情/文档改动，交易安全边界、风控闸、预算与下单逻辑不动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "da41ac09adafb184543378b019cd3feaca0a8669"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "2.19.0",
           "publishTimestamp": 1797907853,
           "changelog": "功能更新：悬浮窗滚动播报 + 折叠自由拖动 + 行情首页只看关注。①悬浮窗折叠与自由拖动：点「显示行情」可隐藏悬浮窗，最小化后只保留「显示行情」按钮，再次点击展开；折叠态按住按钮可自由拖到页面任意位置（移动超 4px 不触发点击），展开态按住标题栏拖动；实盘/模拟盘切换改为单字「实」/「虚」；标题栏文字字号/行高统一为 11px/16px；②北京时间后新增滚动播报区（14px/20px 粗体白字），默认显示加密货币即时大新闻；设置面板「配置 → 外观 → 滚动内容」可自定义勾选并轮流滚动：即时大新闻、24H 多空比、当前开仓币种资金费率（多币种依次显示并标注币种）、主动买卖量、周线/日线/4H/1H 线、清算地图（未选则不显示）；新增 engine/float_feed.js、ui/feed_refresher.js（独立子进程每 15s 刷新写 data/float_feed.json）、GET /api/float-feed、ui_prefs.floatFeed 默认 ['news']；engine/_test_float_feed.mjs 51 项测试接入 npm test；③行情首页看板表格直接展示「我的关注」，不再展示固定主流清单（四页签共用，无关注时显示空态，期权保留提示）；④strategyCatalog 补齐 partialTakePct/partialTakePct2/partialTakeFrac/circuitBreaker 字段，选档位时风控边界完整带入。纯显示/设置/行情改动，交易安全边界不动。",
