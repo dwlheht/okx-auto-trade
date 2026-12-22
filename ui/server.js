@@ -617,7 +617,7 @@ function marketHome(config) {
       // 期权有 800+ 合约，不能列「主流」（会拖垮页面）；只显示关注里的，并给提示。
       mainstream: [],
       favorites: rowsOf(favGroup('OPTION'), config, idx),
-      hint: '期权合约太多，不列主流；请在「关注的交易货币」里手动添加期权合约后，可在悬浮窗与折线图查看行情。',
+      hint: '期权合约太多，手动添加期权合约后，可在悬浮窗与折线图查看行情。',
     },
     // 兼容旧前端：contract = 非现货（永续+交割+期权）、spot = 现货。
     contract: {

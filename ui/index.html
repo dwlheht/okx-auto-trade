@@ -60,7 +60,7 @@ button.danger:disabled{opacity:.4;cursor:not-allowed}
 .msg.err{background:#f6465d18;color:var(--red);border:1px solid #f6465d44}
 table{width:100%;border-collapse:collapse;font-size:13px;table-layout:auto}
 /* 盯盘行情表：按内容宽度靠左排列，列间距收紧、不撑满卡片，右侧留白方便以后加列 */
-table.mkt-table{width:auto;min-width:60%;table-layout:auto}
+table.mkt-table{width:auto;min-width:60%;max-width:100%;table-layout:auto}
 table.mkt-table th,table.mkt-table td{padding:8px 13px}
 table.mkt-table th:first-child,table.mkt-table td:first-child{padding-left:2px}
 /* 第二列「类型」统一宽度：合约/现货/交割/期权切换时列宽不再跳动 */
@@ -68,6 +68,7 @@ table.mkt-table th:nth-child(2),table.mkt-table td:nth-child(2){width:82px;min-w
 table.mkt-table .mkt-spare,table.mkt-table th:last-child{width:56px;min-width:56px;padding:0}
 th,td{text-align:left;padding:7px 7px;border-bottom:1px solid var(--line)}
 th:last-child,td:last-child{white-space:nowrap}
+table.mkt-table td.note{white-space:normal;overflow-wrap:anywhere}
 td.mono{white-space:nowrap}
 th{color:var(--dim);font-weight:500;font-size:12px;white-space:nowrap}
 /* 窄容器（如 DSH 设置页侧栏）里隐藏标的后缀，只留主币名，悬停看全名 */
@@ -295,11 +296,6 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <table class="mkt-table"><thead><tr><th style="text-align:center">标的</th><th style="text-align:center">类型</th><th style="text-align:center">最新价</th>
       <th style="text-align:center" id="chgHead1">今日涨跌</th><th style="text-align:center">24h 高 / 低</th><th></th></tr></thead>
       <tbody id="mainRows"><tr><td colspan="6"><span class="spin"></span> 读取中</td></tr></tbody></table>
-
-    <div class="sub-h" style="margin-top:12px">我的关注 · 本类型 <span class="badge" id="favCount"></span></div>
-    <table class="mkt-table"><thead><tr><th style="text-align:center">标的</th><th style="text-align:center">类型</th><th style="text-align:center">最新价</th>
-      <th style="text-align:center" id="chgHead2">今日涨跌</th><th style="text-align:center">24h 高 / 低</th><th></th></tr></thead>
-      <tbody id="favRows"><tr><td colspan="6" class="note">读取中</td></tr></tbody></table>
 
     <div class="mkt-note">
       涨跌% 基准：
@@ -819,6 +815,16 @@ if(window.matchMedia){
 // 自动刷新此时只更新状态胶囊，不覆盖表单（否则刚点选的策略/档位会被冲掉）。
 document.getElementById('tab-config').addEventListener('input', markDirty);
 document.getElementById('tab-config').addEventListener('change', markDirty);
+// 原始配置卡片展开时兜底回填：状态加载时序/空值导致 textarea 空白时立即补上当前配置
+const rawCardEl = document.getElementById('rawCard');
+if (rawCardEl) rawCardEl.addEventListener('toggle', () => {
+  if (!rawCardEl.open) return;
+  const el = document.getElementById('f_raw');
+  if (!el || document.activeElement === el) return;
+  if (!el.value.trim() || el.value.trim() === 'undefined') {
+    el.value = JSON.stringify(CUR || {}, null, 2);
+  }
+});
 
 // ---------- pills / state ----------
 // 刷新节奏：值由服务端下发（config.watch.refreshMs），最小 2000ms。
@@ -1624,6 +1630,9 @@ async function applyPreset(){
 
 function fillForm(c){
   const g=(id)=>document.getElementById(id);
+  // 原始配置：第一时间回填，避免后续字段渲染异常或状态加载时序导致 textarea 空白
+  const rawEl = g('f_raw');
+  if(rawEl) rawEl.value = JSON.stringify(c ?? {}, null, 2);
   g('f_uid').value = c.account?.uid && !String(c.account.uid).includes('[待补充') ? c.account.uid : '';
   g('f_interval').value = c.watch?.intervalMs ?? 1000;
   // 行情刷新间隔：数值才显示；正在输入时不要覆盖（自动刷新会把半截数字冲掉）
@@ -1686,7 +1695,6 @@ function fillForm(c){
   if(bl && document.activeElement !== bl) bl.value = budgetOf('live');
   const bd = g('f_budgetDemo');
   if(bd && document.activeElement !== bd) bd.value = budgetOf('demo');
-  g('f_raw').value = JSON.stringify(c,null,2);
 }
 
 // ---------- 运行模式（实盘 / 模拟盘，可同时开） ----------
@@ -2168,25 +2176,29 @@ function renderMarket(){
   };
   document.getElementById('mktHint').textContent = HINT[MKT_KIND] || '只读';
   document.getElementById('mktTs').textContent = beijingClock(MKT.ts);
-  const mains = d.mainstream || [];
+  const mains = (d.mainstream || []).slice(0, 5);
   const favs = d.favorites || [];
-  document.getElementById('mainCount').textContent = mains.length+' 个';
-  const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无主流清单）';
-  document.getElementById('mainRows').innerHTML = mktTableHtml(mains,false,mainEmpty,6);
-  const favCountEl = document.getElementById('favCount');
-  if(favCountEl) favCountEl.textContent = favs.length+' 个';
-  const favEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无关注标的 · 在「配置 → 关注的交易货币」里勾选）';
-  const favRowsEl = document.getElementById('favRows');
-  if(favRowsEl) favRowsEl.innerHTML = mktTableHtml(favs,false,favEmpty,6);
+  // 合并到一张表：主流只取前 5 个，我的关注排在其后；同一 instId 只出现一次
+  const seen = new Set();
+  const merged = [];
+  for (const i of mains.concat(favs)) {
+    if (!i || !i.instId || seen.has(i.instId)) continue;
+    seen.add(i.instId);
+    merged.push(i);
+  }
+  document.getElementById('mainCount').textContent = merged.length+' 个';
+  const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无行情）';
+  document.getElementById('mainRows').innerHTML = mktTableHtml(merged,false,mainEmpty,6);
   // 涨跌基准：表头与下拉都跟着后端返回的 changeBasis 走，避免标题与数值口径不一致
   const basis = (mains[0]||{}).changeBasis || (favs[0]||{}).changeBasis || 'today';
   const basisLabel = basis==='24h' ? '24h 涨跌' : '今日涨跌';
-  ['chgHead1','chgHead2'].forEach(id=>{ const el=document.getElementById(id); if(el) el.textContent=basisLabel; });
+  const chgHead = document.getElementById('chgHead1');
+  if(chgHead) chgHead.textContent = basisLabel;
   const sel = document.getElementById('chgBasis');
   if(sel && sel.value!==basis) sel.value = basis;
   highlightRows();   // 表格重建后恢复「当前图表标的」的高亮
   renderFocus();     // 勾选格的实时价格跟着行情刷新
-  try{ watchNarrow((favRowsEl||document.getElementById('mainRows'))?.closest('.card')); }catch(e){}
+  try{ watchNarrow(document.getElementById('mainRows')?.closest('.card')); }catch(e){}
 }
 function switchMarket(k){ MKT_KIND=k; renderMarket(); syncChart(); }
 async function loadMarket(){
@@ -2194,8 +2206,6 @@ async function loadMarket(){
   catch(e){
     const msg = `<tr><td colspan="6" class="note">行情读取失败: ${esc(e.message)}（下一轮刷新重试）</td></tr>`;
     document.getElementById('mainRows').innerHTML = msg;
-    const fv = document.getElementById('favRows');
-    if(fv) fv.innerHTML = msg;
   }
 }
 
