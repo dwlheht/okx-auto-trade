@@ -208,11 +208,20 @@ details.card[open]>summary::before{content:'▾'}
 .chart-box .spin{margin-right:6px}
 .chart-wrap{display:flex;gap:0;align-items:stretch}
 .chart-y{display:flex;flex-direction:column;justify-content:space-between;font:11px var(--mono);color:var(--dim);
-  padding:2px 6px 2px 0;text-align:right;flex:none;min-width:64px}
-.chart-svg{flex:1;min-width:0;display:block}
-.chart-x{position:relative;height:15px;font:11px var(--mono);color:var(--dim);margin-top:4px;margin-left:70px;white-space:nowrap}
+  padding:2px 2px 2px 0;text-align:left;flex:none;width:58px;white-space:nowrap}
+.chart-svg{flex:1;min-width:0;display:block;cursor:grab}
+.chart-box.chart-dragging{user-select:none}
+.chart-box.chart-dragging .chart-svg{cursor:grabbing}
+.chart-x{position:relative;height:15px;font:11px var(--mono);color:var(--dim);margin-top:4px;margin-left:58px;white-space:nowrap}
 .chart-x span{position:absolute;top:0;white-space:nowrap}
 .chart-hover-tip{font:12px var(--mono);color:var(--txt);margin-top:6px;min-height:18px}
+.chart-tip{position:absolute;display:none;z-index:5;pointer-events:none;min-width:150px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--txt);font:12px/1.55 var(--mono);box-shadow:0 4px 16px rgba(0,0,0,.35);white-space:nowrap}
+.chart-tip .ct-time{color:var(--dim);font-size:11px;margin-bottom:4px}
+.chart-tip .ct-grid{display:grid;grid-template-columns:auto auto;gap:1px 12px}
+.chart-tip .ct-grid span{color:var(--dim)}
+.chart-tip .ct-grid b{font-weight:600;text-align:right}
+.chart-tip .ct-up{color:#f6465d}
+.chart-tip .ct-down{color:#2ebd85}
 /* 表格行可点选（当前图表标的） */
 tr.mktrow{cursor:pointer}
 tr.mktrow:hover td{background:#ffffff08}
@@ -324,7 +333,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
       </span>
     </h2>
     <div id="chartBox" class="chart-box"><span class="spin"></span> 读取 K 线中</div>
-    <div class="mkt-note">红涨绿跌 · 影线=最高最低，实心=开收盘 · 有程序仓位时在这几个币种间轮询</div>  </div>
+    <div class="mkt-note">红涨绿跌 · 影线=最高最低，实心=开收盘 · 滚轮缩放 / 按住拖动平移 · 有程序仓位时在这几个币种间轮询</div>  </div>
 
   <div class="card">
     <h2>我的仓位 <span class="hint">实时持仓 · 每秒刷新</span></h2>
@@ -2222,7 +2231,7 @@ async function loadMarket(){
 // ---------- 坐标图（K 线）----------
 // 规则：有程序仓位时，在这些币种之间轮询显示；没有程序仓位时回退到当前页第一行。
 // 点任意一行仍可立刻切过去（下一轮轮询会继续走）。
-const CHART = { instId:null, instType:null, bar:'15m', data:null, loading:false };
+const CHART = { instId:null, instType:null, bar:'15m', data:null, loading:false, view:null, viewKey:null };
 // 程序仓位币种池（来自 /api/my-positions），折线图按它轮询
 let PROG_POS = [];
 
@@ -2325,6 +2334,7 @@ function highlightRows(){
 }
 
 function renderChartEmpty(txt){
+  CHART.view = null; CHART.viewKey = null;
   document.getElementById('chartBox').innerHTML = `<div class="note">${esc(txt)}</div>`;
   document.getElementById('chartTitle').textContent = '坐标图';
   document.getElementById('chartSub').textContent = '点上面任意一行切换';
@@ -2342,8 +2352,11 @@ async function loadChart(){
   }
   try{
     const r = await get(`/api/chart?instId=${encodeURIComponent(CHART.instId)}&bar=${encodeURIComponent(CHART.bar)}`);
-    // 期间标的又被切走了：丢弃这次结果，别把旧标的图画到新标题下
+    // 期间标的或周期又被切走了：丢弃这次结果，别把旧图画到新标题下
     if(r.instId && r.instId !== CHART.instId) return;
+    if(r.bar && r.bar !== CHART.bar) return;
+    const viewKey = `${CHART.instId}|${CHART.bar}`;
+    if(CHART.viewKey !== viewKey){ CHART.view = null; CHART.viewKey = viewKey; }
     CHART.data = r;
     if(!r.ok){ box.innerHTML = `<div class="note bad">K 线读取失败：${esc(r.error||'未知错误')}</div>`; return; }
     drawChart(r.candles||[]);
@@ -2353,26 +2366,44 @@ async function loadChart(){
 }
 
 // 纯 SVG 手画蜡烛图（零依赖）。红涨绿跌；未收盘那根半透明。
+// 支持鼠标滚轮缩放（以指针位置为锚点）与按住拖动平移；切换标的/周期时重置视图。
 function drawChart(candles){
   const box = document.getElementById('chartBox');
   if(!candles || !candles.length){ renderChartEmpty('（这段周期没有 K 线数据）'); return; }
   const W = Math.max(320, box.clientWidth - 22), H = 260;
   const PAD = {t:10, r:8, b:6, l:0};
   const iw = W - PAD.l - PAD.r, ih = H - PAD.t - PAD.b;
+  const n = candles.length;
+  const minCount = Math.min(12, n);
+  let v = CHART.view;
+  if(!v || !Number.isFinite(v.start) || !Number.isFinite(v.count)) v = { start: 0, count: n, follow: true };
+  if(v.follow !== false){ v.follow = true; v.count = n; v.start = 0; }
+  v.count = Math.max(minCount, Math.min(n, v.count));
+  v.start = Math.max(0, Math.min(n - v.count, v.start));
+  if(v.count >= n){ v.follow = true; v.start = 0; }
+  CHART.view = v;
+  const viewStart = v.start, viewCount = v.count, viewEnd = viewStart + viewCount;
+  const firstIdx = Math.max(0, Math.floor(viewStart));
+  const lastIdx = Math.min(n - 1, Math.ceil(viewEnd) - 1);
   let hi = -Infinity, lo = Infinity;
-  for(const c of candles){ if(c.high>hi)hi=c.high; if(c.low<lo)lo=c.low; }
+  for(let i=firstIdx;i<=lastIdx;i++){
+    const c = candles[i];
+    if(c.high>hi)hi=c.high; if(c.low<lo)lo=c.low;
+  }
   if(!Number.isFinite(hi)||!Number.isFinite(lo)||hi<=lo){ renderChartEmpty('（价格区间异常，暂时画不了）'); return; }
   const pad = (hi-lo)*0.06; hi+=pad; lo-=pad;
   const y = v => PAD.t + (hi - v)/(hi-lo)*ih;
-  const n = candles.length, step = iw/n, bw = Math.max(1.2, Math.min(9, step*0.62));
+  const step = iw / viewCount, bw = Math.max(0.8, Math.min(9, step*0.62));
   const parts = [];
   // 横向网格 + 价格标签另画在左侧列，这里只画线
   for(let i=0;i<=4;i++){
     const gy = PAD.t + ih*i/4;
     parts.push(`<line x1="0" y1="${gy.toFixed(1)}" x2="${iw}" y2="${gy.toFixed(1)}" stroke="#283041" stroke-width="1" stroke-dasharray="3 4"/>`);
   }
-  candles.forEach((c,i)=>{
-    const cx = step*i + step/2;
+  for(let i=0;i<n;i++){
+    const cx = (i - viewStart)*step + step/2;
+    if(cx < -bw || cx > iw + bw) continue;
+    const c = candles[i];
     const up = c.close >= c.open;             // 红涨绿跌
     const col = up ? '#f6465d' : '#2ebd85';
     const op = c.confirmed===false ? 0.45 : 1;
@@ -2380,15 +2411,15 @@ function drawChart(candles){
     const bh = Math.max(1, bodyBot-bodyTop);
     parts.push(`<line x1="${cx.toFixed(1)}" y1="${y(c.high).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${y(c.low).toFixed(1)}" stroke="${col}" stroke-width="1" opacity="${op}"/>`);
     parts.push(`<rect x="${(cx-bw/2).toFixed(1)}" y="${bodyTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" opacity="${op}" rx="0.5"/>`);
-  });
+  }
   const svg = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="none">${parts.join('')}</svg>`;
   const fmt = v => Math.abs(v)>=1000 ? v.toFixed(1) : (Math.abs(v)>=1 ? v.toFixed(2) : v.toFixed(6));
   const yl = `<div class="chart-y">${[0,1,2,3,4].map(i=>{
     const v = hi - (hi-lo)*i/4;
     return `<div>${fmt(v)}</div>`;
   }).join('')}</div>`;
-  const first = candles[0], last = candles[n-1];
-  const chg = first.open ? (last.close-first.open)/first.open*100 : null;
+  const firstVis = candles[firstIdx], lastVis = candles[lastIdx], latest = candles[n-1];
+  const chg = firstVis.open ? (lastVis.close-firstVis.open)/firstVis.open*100 : null;
   // 横坐标：按所选周期显示多个对齐时间刻度，格式随周期自适应
   const pad2 = v => String(v).padStart(2,'0');
   const fmtTick = ts => {
@@ -2399,20 +2430,132 @@ function drawChart(candles){
     if (CHART.bar === '1H') return `${mm}-${dd} ${hh}:00`;
     return `${mm}-${dd} ${hh}:${mi}`; // 15m
   };
-  // 标签数量随宽度自适应，首尾贴边、中间居中，避免溢出
+  // 标签数量随宽度自适应，首尾贴边、中间按可见区间位置排布，避免溢出
   const tickCount = Math.max(2, Math.min(7, Math.floor(iw / 110)));
   const xLabels = [];
   for (let k = 0; k < tickCount; k++){
-    const idx = tickCount === 1 ? 0 : Math.round(k * (n - 1) / (tickCount - 1));
-    const pct = n === 1 ? 0 : idx / (n - 1) * 100;
-    const style = k === 0 ? 'left:0' : (k === tickCount - 1 ? 'right:0' : `left:${pct.toFixed(2)}%;transform:translateX(-50%)`);
+    const idx = tickCount === 1 ? firstIdx : Math.round(firstIdx + (lastIdx - firstIdx) * k / (tickCount - 1));
+    const pct = viewCount <= 1 ? 0 : (idx + 0.5 - viewStart) / viewCount * 100;
+    const clampedPct = Math.max(0, Math.min(100, pct));
+    const style = k === 0 ? 'left:0' : (k === tickCount - 1 ? 'right:0' : `left:${clampedPct.toFixed(2)}%;transform:translateX(-50%)`);
     xLabels.push(`<span style="${style}">${fmtTick(candles[idx].ts)}</span>`);
   }
   box.innerHTML = `<div class="chart-wrap">${yl}${svg}</div>
     <div class="chart-x">${xLabels.join('')}</div>
-    <div class="chart-hover-tip">${n} 根 · 最新 <b class="mono">${fmt(last.close)}</b>
+    <div class="chart-hover-tip">${n} 根 · 显示 ${Math.round(viewCount)} 根 · 最新 <b class="mono">${fmt(latest.close)}</b>
       区间涨跌 ${chgHtml(chg)} · 高 ${fmt(hi-(hi-lo)*0.06)} / 低 ${fmt(lo+(hi-lo)*0.06)}
-      ${last.confirmed===false?'· <span class="mini">最后一根未收盘</span>':''}</div>`;
+      · 滚轮缩放 / 拖动平移
+      ${latest.confirmed===false?'· <span class="mini">最后一根未收盘</span>':''}</div>
+    <div class="chart-tip"></div>`;
+}
+
+// 坐标图鼠标交互：滚轮缩放（以指针位置为锚点）、按住左键拖动平移
+function bindChartInteractions(){
+  const box = document.getElementById('chartBox');
+  if(!box || box.dataset.chartBound) return;
+  box.dataset.chartBound = '1';
+  const getSvgRect = () => {
+    const svg = box.querySelector('svg');
+    return svg ? svg.getBoundingClientRect() : null;
+  };
+  box.addEventListener('wheel', (e) => {
+    if(!CHART.data || !CHART.data.candles || !CHART.data.candles.length) return;
+    const rect = getSvgRect();
+    if(!rect || rect.width <= 0) return;
+    if(!e.deltaY) return;
+    e.preventDefault();
+    const n = CHART.data.candles.length;
+    const minCount = Math.min(12, n);
+    const v = CHART.view || { start: 0, count: n, follow: true };
+    const f = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const factor = Math.exp(Math.max(-0.5, Math.min(0.5, e.deltaY / 800)));
+    const nextCount = Math.max(minCount, Math.min(n, v.count * factor));
+    if(Math.abs(nextCount - v.count) < 0.01) return;
+    const anchor = v.start + f * v.count;
+    CHART.view = { start: Math.max(0, Math.min(n - nextCount, anchor - f * nextCount)), count: nextCount, follow: nextCount >= n - 1e-9 };
+    drawChart(CHART.data.candles);
+  }, { passive: false });
+  const tipPrice = v => Math.abs(v)>=1000 ? v.toFixed(1) : (Math.abs(v)>=1 ? v.toFixed(2) : v.toFixed(6));
+  const tipTime = ts => {
+    const d = new Date(ts), p2 = v => String(v).padStart(2,'0');
+    return `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  };
+  const tipVol = v => {
+    if(!Number.isFinite(v)) return '-';
+    if(Math.abs(v) >= 1e8) return (v/1e8).toFixed(2) + '亿';
+    if(Math.abs(v) >= 1e4) return (v/1e4).toFixed(2) + '万';
+    return v.toFixed(2);
+  };
+  // 鼠标悬停到某根 K 线上：弹出该根的价格信息（时间/开高低收/涨跌/成交量）
+  box.addEventListener('pointermove', (e) => {
+    const tip = box.querySelector('.chart-tip');
+    if(!tip) return;
+    if(box.classList.contains('chart-dragging') || !CHART.data || !CHART.data.candles || !CHART.data.candles.length || !CHART.view){ tip.style.display = 'none'; return; }
+    const rect = getSvgRect();
+    if(!rect || rect.width <= 0){ tip.style.display = 'none'; return; }
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    if(x < 0 || x > rect.width || y < 0 || y > rect.height){ tip.style.display = 'none'; return; }
+    const n = CHART.data.candles.length, v = CHART.view;
+    const idx = Math.max(0, Math.min(n - 1, Math.round(v.start + (x / rect.width) * v.count - 0.5)));
+    const c = CHART.data.candles[idx];
+    if(!c){ tip.style.display = 'none'; return; }
+    const up = c.close >= c.open;
+    const cls = up ? 'ct-up' : 'ct-down';
+    const pct = c.open ? (c.close - c.open) / c.open * 100 : null;
+    tip.innerHTML = `<div class="ct-time">${tipTime(c.ts)}${c.confirmed === false ? ' · 未收盘' : ''}</div>
+      <div class="ct-grid">
+        <span>开盘</span><b>${tipPrice(c.open)}</b>
+        <span>最高</span><b>${tipPrice(c.high)}</b>
+        <span>最低</span><b>${tipPrice(c.low)}</b>
+        <span>收盘</span><b class="${cls}">${tipPrice(c.close)}</b>
+        <span>涨跌</span><b class="${cls}">${pct == null ? '-' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%'}</b>
+        <span>成交量</span><b>${tipVol(c.vol)}</b>
+      </div>`;
+    tip.style.display = 'block';
+    const boxRect = box.getBoundingClientRect();
+    const mx = e.clientX - boxRect.left, my = e.clientY - boxRect.top;
+    const tw = tip.offsetWidth || 170, th = tip.offsetHeight || 140;
+    let left = mx + 16;
+    if(left + tw > boxRect.width - 8) left = mx - tw - 16;
+    if(left < 8) left = 8;
+    let top = my - th - 14;
+    if(top < 8) top = my + 16;
+    if(top + th > boxRect.height - 8) top = Math.max(8, boxRect.height - th - 8);
+    tip.style.left = Math.round(left) + 'px';
+    tip.style.top = Math.round(top) + 'px';
+  });
+  box.addEventListener('pointerleave', () => {
+    const tip = box.querySelector('.chart-tip');
+    if(tip) tip.style.display = 'none';
+  });
+  box.addEventListener('pointerdown', (e) => {
+    if(e.button !== 0 || e.pointerType === 'touch') return;
+    if(!CHART.data || !CHART.data.candles || !CHART.data.candles.length || !CHART.view) return;
+    const rect = getSvgRect();
+    if(!rect || e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
+    e.preventDefault();
+    const n = CHART.data.candles.length;
+    const startView = { ...CHART.view };
+    const startX = e.clientX;
+    box.classList.add('chart-dragging');
+    try{ box.setPointerCapture(e.pointerId); }catch(_){}
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX;
+      const pxPerBar = rect.width / startView.count;
+      const newStart = Math.max(0, Math.min(n - startView.count, startView.start - dx / Math.max(0.001, pxPerBar)));
+      CHART.view = { start: newStart, count: startView.count, follow: false };
+      drawChart(CHART.data.candles);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      box.classList.remove('chart-dragging');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  });
 }
 
 // ---------- actions ----------
@@ -2526,6 +2669,7 @@ async function loadEvents(){
 }
 
 // ---------- boot ----------
+bindChartInteractions();   // 坐标图：滚轮缩放 + 拖动平移
 loadPrefs();   // 背景色偏好：先画上，避免闪一下默认主题
 async function refresh(){ FORM_DIRTY=false; await Promise.all([loadState(),loadMarket(),loadEvents(),loadPositions()]); }
 // 首次加载完成后再挂定时器；间隔由 /api/state 下发的 watch.refreshMs 决定（applyRefreshMs）。

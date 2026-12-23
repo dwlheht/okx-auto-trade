@@ -682,7 +682,7 @@ function marketHome(config) {
 // 官方支持：1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 2D 3D 1W 1M 3M。
 // 这里只放常用四档，够看趋势又不会一次拉太多数据。
 const BAR_WHITELIST = Object.freeze(['15m', '1H', '4H', '1D']);
-const CANDLE_LIMIT = 120;      // 一根像素像素都画得清；再多的挤在一起看不清
+const CANDLE_LIMIT = 300;      // 官方单次最多 300 根；左侧价格刻度左对齐后给 K 线留出更多宽度
 
 // 8 秒缓存：K 线不用跟行情一样勤，避免同一根 K 线反复打官方接口。
 const candleCache = new Map();
