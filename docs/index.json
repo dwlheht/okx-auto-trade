@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "3.2.1",
+          "publishTimestamp": 1798193536,
+          "changelog": "常规发布：策略选择「九选一」文案与文档同步 + 移除系统设置「原始配置」。①策略选择提示由「十一选一」改为「九选一」，同步 engine/config.js、config.example.json、README.md、INSTALL.md、SKILL.md、回溯报告，补齐三档风控梯度与停用策略说明；②系统设置页移除「原始配置」折叠卡及整份 JSON 提交分支，所有设置继续走分区表单自动保存，避免手改整份 JSON 覆盖刚勾选的范围/关注导致异常；③engine/_test_ui_tabs.mjs 新增静态断言。纯界面与文档整改，交易安全边界、风控闸、预算与下单逻辑未动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "dd1cde15ea6f5d24cd89882d30b52dcf008c9014"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "3.2.0",
           "publishTimestamp": 1798192753,
           "changelog": "中版本更新：悬浮窗控制栏布局重构。①去掉悬浮窗时间（移除 BeijingClock 组件与每秒刷新）；②「显示行情」右侧滚动播报改为带边框、浅底色的独立滚动窗口，宽度 114px→193px；③滚动窗口右侧六个板块按钮（实/虚/合网/合马/现网/现马）继续压缩间距并右对齐（gap 4→2、内边距 2px 4px→1px 3px、最小宽 20→18、justifyContent flex-end），按钮组宽度 180px→158px；同步 README 与设置页文案。纯显示改动，交易安全边界、风控闸、预算与下单逻辑未动。",
