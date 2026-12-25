@@ -40,6 +40,19 @@ if [ "$PKG_VERSION" != "$VERSION" ]; then
   exit 1
 fi
 
+# 0) 工作区必须干净：下面只从已提交快照取文件（git archive HEAD），
+#    工作区里的未提交改动不会进包。
+#    历史事故（2026-12-25 3.2.1）：改了 README/ui/index.html 但还没提交就打包，
+#    结果包内是上一版的旧内容（连 package.json 版本都停在上一版），
+#    用户装完才发现界面还是旧文案。这里直接中止，逼着先提交再打包。
+DIRTY="$(git status --porcelain | grep -v -E '^\?\? (data/|ui_server\.log)' || true)"
+if [ -n "$DIRTY" ]; then
+  echo "[pack] 中止：工作区有未提交改动。打包只取已提交快照（git archive HEAD），这些改动不会进包：" >&2
+  echo "$DIRTY" >&2
+  echo "[pack] 请先 git add + git commit，再重新打包。" >&2
+  exit 1
+fi
+
 # 1) README 校验（单文件；含作者声明、策略原理、安全边界）
 node scripts/readme-variants.mjs
 
@@ -94,6 +107,15 @@ find "$WORK/pkg" -type d -empty -print0 2>/dev/null | xargs -0 -r rmdir 2>/dev/n
 
 COUNT=$(cd "$WORK/pkg" && find . -type f | wc -l)
 
+# 打包前最后一道自检：快照里的 package.json 版本必须等于目标版本，
+# 且关键文案必须是当前版本（历史事故 3.2.1：包内停在 3.2.0，界面还是「十一选一」）。
+SNAP_VER="$(node -p "require('$WORK/pkg/package.json').version" 2>/dev/null || echo '')"
+if [ "$SNAP_VER" != "$VERSION" ]; then
+  echo "[pack] 中止：快照 package.json 版本是 $SNAP_VER，与目标版本 $VERSION 不一致。" >&2
+  echo "[pack] HEAD 快照落后于工作区 —— 先把改动提交再打包。" >&2
+  exit 1
+fi
+
 echo "[pack] 收集 $COUNT 个文件"
 
 # 3) 打包
@@ -105,6 +127,26 @@ TMP_ZIP="$WORK/out.zip"
 mv -f "$TMP_ZIP" "$OUT"
 chmod 644 "$OUT"
 echo "[pack] 已生成 $OUT（$(stat -c %s "$OUT") 字节）"
+
+# 5) 打包后自检（脚本内直接做，不靠人肉看）
+#    历史事故（2026-12-25 3.2.1）：包内是上一版快照，README/界面文案全旧，
+#    用户装完才发现。这里把包解开，逐个关键文件与 HEAD 快照比对，并核对版本号。
+VERIFY_DIR="$WORK/verify"
+mkdir -p "$VERIFY_DIR"
+unzip -q -o "$OUT" -d "$VERIFY_DIR"
+V_VER="$(node -p "require('$VERIFY_DIR/package.json').version" 2>/dev/null || echo '')"
+if [ "$V_VER" != "$VERSION" ]; then
+  echo "[pack] 自检失败：包内 package.json 版本是 $V_VER，目标版本 $VERSION。中止。" >&2
+  exit 1
+fi
+for rel in README.md ui/index.html engine/strategies.js engine/config.js ui/server.js; do
+  [ -f "$VERIFY_DIR/$rel" ] || { echo "[pack] 自检失败：包内缺 $rel" >&2; exit 1; }
+  if ! diff -q "$VERIFY_DIR/$rel" "$WORK/pkg/$rel" >/dev/null; then
+    echo "[pack] 自检失败：包内 $rel 与快照不一致" >&2
+    exit 1
+  fi
+done
+echo "[pack] 自检通过：包内版本 $V_VER，关键文件与快照一致"
 
 # 4) 验证提示
 cat <<EOF
