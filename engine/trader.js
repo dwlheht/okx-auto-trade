@@ -8,8 +8,9 @@
 //   3) 下单前统一把止损止盈挂上（slTriggerPx / tpTriggerPx），不是裸市价单
 //   4) 只用「程序自己的仓位」算已用敞口 —— 用户手工开的仓既不计额度、也不阻拦程序
 //   5) 新增 engine.budgetUsd 硬上限：程序累计占用保证金不能超过这笔钱
-import { preflight, isAllowedInstType, deriveRiskCaps, reloadLoopConfig, ALLOWED_INST_TYPES, resolveTdMode } from './config.js';
+import { preflight, isAllowedInstType, deriveRiskCaps, reloadLoopConfig, ALLOWED_INST_TYPES, resolveTdMode, allowedBotTypes, botInstTypesFor } from './config.js';
 import { scanDetailed, equityOf, contractSpec, lastPrice, underlyingUsdOf } from './strategy.js';
+import { scanBotStrategies, noteBotOrder } from './bot-strategies.js';
 import { computeSize, computeOptionSize } from './sizing.js';
 import { riskCheck } from './risk.js';
 import { trade, account } from './okx.js';
@@ -185,6 +186,8 @@ function checkPartialTakes(config, pf, rows, rec) {
   let changed = false;
   let count = 0;
   for (const e of rec.kept) {
+    // 机器人策略（网格/马丁）的仓位由策略状态机自己管理平仓，不走两段式部分止盈。
+    if (String(e.strategyId || '').startsWith('bot:')) continue;
     const row = (rows || []).find((r) => r
       && String(r.instId).toUpperCase() === String(e.instId).toUpperCase()
       && normalizePosSide(r.posSide) === normalizePosSide(e.posSide));
@@ -545,13 +548,28 @@ export function tradeOnce(config, { limiter } = {}) {
     summary.syncPending = pending.orders.length;
     if (!shared.ok) summary.syncReadReason = shared.reason;
   } else {
-    const detailed = scanDetailed(config, targets, {
+    // 交易范围新增的四类机器人策略（2026-12-25 用户要求）：合约网格/合约马丁格尔作用于 SWAP，
+    // 现货网格/现货马丁格尔作用于 SPOT。机器人优先于技术策略：被机器人隐含类型覆盖的标的
+    // 不再跑技术策略，避免同一标的两个策略同时开仓/互相干扰。
+    const botTypes = allowedBotTypes(config);
+    const botInsts = new Set(botInstTypesFor(botTypes));
+    const techTargets = targets.filter((t) => !botInsts.has(String(t.instType).toUpperCase()));
+    const botTargets = targets.filter((t) => botInsts.has(String(t.instType).toUpperCase()));
+    const detailed = scanDetailed(config, techTargets, {
       equity: sizingEquity,
       currentNotional: rec.notional,
       maxMargin: remainBudgetMargin,
     });
-    signals = detailed.signals;
-    skips = detailed.skips;
+    const bot = scanBotStrategies(config, botTargets, {
+      equity: sizingEquity,
+      currentNotional: rec.notional,
+      maxOrderSize: caps.maxOrderSize,
+      maxTotalPosition: caps.maxTotalPosition,
+      maxMargin: remainBudgetMargin,
+    });
+    signals = [...detailed.signals, ...bot.signals];
+    skips = [...detailed.skips, ...bot.skips];
+    summary.botSignals = bot.signals.length;
     summary.syncRole = role; // 'writer' 或 'off'
   }
   summary.signals = signals.length;
@@ -624,14 +642,14 @@ export function tradeOnce(config, { limiter } = {}) {
       const lp = lastPrice(config, closeEntry.instId);
       if (!lp.ok) {
         emit(config, 'close_rejected', { instId: entry.instId, reason: `期权权利金取不到：${lp.error}` });
-        return;
+        return false;
       }
       closeOpts.px = lp.last;
     }
     const plan = closePlan(closeEntry, closeEntry.instType, config, closeOpts);
     if (!plan.ok) {
       emit(config, 'close_rejected', { instId: entry.instId, reason: plan.reason });
-      return;
+      return false;
     }
     if (!pf.canTrade) {
       emit(config, 'close_intent', {
@@ -639,7 +657,7 @@ export function tradeOnce(config, { limiter } = {}) {
         note: '未过门禁 —— 只记录平仓意图，未真实下单',
         blockers: pf.blockers,
       });
-      return;
+      return false;
     }
     const res = trade.place(config, plan.order.instType, { ...plan.order, clOrdId });
     if (!res.ok) {
@@ -649,12 +667,12 @@ export function tradeOnce(config, { limiter } = {}) {
           instId: entry.instId, error: res.error,
           note: '交易所门槛（期权未激活），非程序故障，不计熔断；下一轮会重试',
         });
-        return;
+        return false;
       }
       summary.errors++;
       emit(config, 'close_error', { instId: entry.instId, argv: res.argv, error: res.error });
       alert(config, 'critical', `平仓失败 ${entry.instId}: ${res.error}`, { instId: entry.instId });
-      return;
+      return false;
     }
     const ord = Array.isArray(res.data) ? res.data[0] : res.data;
     // 盈亏估算（非交易所结算值）：用台账入场参考价 vs 市价，按方向算。
@@ -678,6 +696,7 @@ export function tradeOnce(config, { limiter } = {}) {
       ownMargin = Math.max(0, ownMargin - (Number(entry.margin) || 0));
       ownNotional = Math.max(0, ownNotional - (Number(entry.notional) || 0));
     }
+    return true;
   };
 
   for (const s of signals) {
@@ -691,9 +710,33 @@ export function tradeOnce(config, { limiter } = {}) {
       continue;
     }
 
+    // 0.1) 机器人策略平仓信号：按 strategyId 只平「该机器人策略自己的台账仓」，
+    //      绝不动其它策略或用户手工仓；全部平掉后才重置机器人状态。
+    if (s.action === 'close') {
+      const sameKey = (e) => String(e.instId).toUpperCase() === String(s.instId).toUpperCase()
+        && String(e.strategyId || '') === String(s.strategyId || '');
+      const entries = rec.kept.filter(sameKey);
+      if (!entries.length) {
+        summary.botCloseSkips = (summary.botCloseSkips || 0) + 1;
+        continue;
+      }
+      let closedAny = false;
+      for (const e of entries) {
+        if (closeOwn(e, makeClOrdId(seq++))) closedAny = true;
+      }
+      if (closedAny && !rec.kept.some(sameKey)) {
+        noteBotOrder(config, s, {});
+      }
+      continue;
+    }
+
     // 0.5) 仓位去重 + 反向先平（防「每秒重复加仓」与「多空同时挂着」）
     //      循环默认 1 秒一轮，信号只要还在就会每轮再下单 —— 必须在这里挡住。
-    const dc = decide(s, rec.kept, { allowHedge: config?.engine?.allowHedge === true });
+    //      机器人策略（网格/马丁）允许对同一 strategyId 的同向仓加仓（s.allowAdd=true）。
+    const dc = decide(s, rec.kept, {
+      allowHedge: config?.engine?.allowHedge === true,
+      allowAdd: s.allowAdd === true,
+    });
     if (dc.action === 'skip') {
       summary.skippedExisting = (summary.skippedExisting || 0) + 1;
       emit(config, 'position_skip', { instId: s.instId, reason: dc.reason });
@@ -995,6 +1038,11 @@ export function tradeOnce(config, { limiter } = {}) {
         slBasis: s.slBasis || 'pct',
       });
       ledgerDirty = true;
+    }
+    // 机器人策略（网格/马丁）真实下单成功后推进策略状态（层数/最近买入价/均价）。
+    if (s.botType) {
+      const nb = noteBotOrder(config, s, { sz: recSz });
+      if (!nb.ok) emit(config, 'bot_state_write_error', { instId: s.instId });
     }
     ownMargin += recMargin;
     ownNotional += recNotional;

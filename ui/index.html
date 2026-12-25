@@ -300,6 +300,10 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
         <button data-k="spot" onclick="switchMarket('spot')">现货</button>
         <button data-k="futures" onclick="switchMarket('futures')">交割</button>
         <button data-k="option" onclick="switchMarket('option')">期权</button>
+        <button data-k="contractGrid" onclick="switchMarket('contractGrid')">合约网格</button>
+        <button data-k="contractMartingale" onclick="switchMarket('contractMartingale')">合约马丁格尔</button>
+        <button data-k="spotGrid" onclick="switchMarket('spotGrid')">现货网格</button>
+        <button data-k="spotMartingale" onclick="switchMarket('spotMartingale')">现货马丁格尔</button>
       </div>
       <span class="note" id="mktHint">永续合约</span>
       <span class="mkt-ts" id="mktTs">—</span>
@@ -530,19 +534,19 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   </div>
 
   <div class="card">
-    <h2>交易范围 <span class="hint">四种类型各自勾选是否纳入自动买卖</span></h2>
+    <h2>交易范围 <span class="hint">八种类型各自勾选是否纳入自动买卖（全部多选）</span></h2>
     <div class="scope-type-grid">
-      <label class="ck"><input type="checkbox" id="f_scopeType_SWAP" onchange="toggleScopeType('SWAP',this.checked)"><span>永续 SWAP · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeType_SWAP" onchange="toggleScopeType('SWAP',this.checked)" title="合约 SWAP 为必选交易范围，不能取消勾选"><span>合约 SWAP · 自动买卖（必选）</span></label>
       <label class="ck"><input type="checkbox" id="f_scopeType_SPOT" onchange="toggleScopeType('SPOT',this.checked)"><span>现货 SPOT · 自动买卖（只做多）</span></label>
       <label class="ck"><input type="checkbox" id="f_scopeType_FUTURES" onchange="toggleScopeType('FUTURES',this.checked)"><span>交割 FUTURES · 自动买卖</span></label>
       <label class="ck"><input type="checkbox" id="f_scopeType_OPTION" onchange="toggleScopeType('OPTION',this.checked)"><span>期权 OPTION · 自动买卖（仅买方）</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeBot_CONTRACT_GRID" onchange="toggleBotType('CONTRACT_GRID',this.checked)"><span>合约网格 · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeBot_CONTRACT_MARTINGALE" onchange="toggleBotType('CONTRACT_MARTINGALE',this.checked)"><span>合约马丁格尔 · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeBot_SPOT_GRID" onchange="toggleBotType('SPOT_GRID',this.checked)"><span>现货网格 · 自动买卖</span></label>
+      <label class="ck"><input type="checkbox" id="f_scopeBot_SPOT_MARTINGALE" onchange="toggleBotType('SPOT_MARTINGALE',this.checked)"><span>现货马丁格尔 · 自动买卖</span></label>
     </div>
     <div class="note" id="scopeTypeNote"></div>
-    <div style="margin-top:10px;padding:10px 12px;border:1px dashed #2a2f38;border-radius:8px;font:12px/1.7 var(--mono);opacity:.88">
-      <b>期权 OPTION</b>：勾选后纳入自动买卖，但**只做买方**（买入开仓 / 卖出平仓，最大亏损=权利金）。<br>
-      期权是反向合约（币本位），1 张权利金以标的币计价（如 0.007 ETH），只支持限价单；
-      卖方风险无限、绝不开放。合约只看你在「关注的交易货币」里手动添加的期权，程序不会自动挑合约。
-    </div>
+    <div id="scopeTypeDetail" style="margin-top:10px;padding:10px 12px;border:1px dashed #2a2f38;border-radius:8px;font:12px/1.7 var(--mono);opacity:.88"></div>
     <div class="msg" id="scopeTypeMsg"></div>
   </div>
 
@@ -882,7 +886,7 @@ function applyRefreshMs(ms){
   timer = setInterval(pollOnce, REFRESH_MS);
   // 盯盘看板价格、我的仓位每秒刷新，与悬浮窗（FLOAT_REFRESH_MS=1000）保持同步显示。
   if(marketTimer) clearInterval(marketTimer);
-  marketTimer = setInterval(()=>{ loadMarket(); loadPositions(); }, 1000);
+  marketTimer = setInterval(async ()=>{ const q = await loadMarket(); await loadPositions(q); }, 1000);
   if(chartTimer){ clearInterval(chartTimer); chartTimer = null; }
   chartTimer = setInterval(()=>{
     rotateChart();
@@ -992,7 +996,7 @@ const RISK_KEYS = ['positionPct','leverage','stopLossPct','takeProfitPct',
 const TYPE_TAG = { SWAP:'永续', FUTURES:'交割', SPOT:'现货', OPTION:'期权' };
 const TYPE_NAME = TYPE_TAG;   // 图表副标题也用同一套中文名
 
-// 勾选格：标的 / 类型 / 实时价格（价格来自 /api/market 已加载的行情，取不到显示 —）
+// 勾选格：标的 / 类型 / 实时价格（价格来自统一 /api/quotes 的 market，取不到显示 —）
 function renderCkGrid(boxId, presets, sel, fnName){
   const box = document.getElementById(boxId);
   if(!box) return;
@@ -1018,7 +1022,7 @@ function renderCkGrid(boxId, presets, sel, fnName){
   }).join('') || '<div class="note">没有候选标的，请手动添加。</div>';
 }
 
-// 行情价格索引：把 /api/market 已加载的主流+关注两页拍平成 {INSTID: row}
+// 行情价格索引：把统一 /api/quotes 的 market 主流+关注两页拍平成 {INSTID: row}
 function priceMap(){
   const out = {};
   if(MKT && typeof MKT === 'object'){
@@ -1041,60 +1045,125 @@ let FOCUS_CAT = null;   // /api/symbols 返回
 let FOCUS_SEL = [];     // 当前已勾选 [{instId, instType, sector}]
 
 // 自动买卖允许的类型：来自配置 scope.allowedInstTypes（与 engine 的 allowedInstTypes 一致：
-// 与 ALLOWED_INST_TYPES 取交集，空则回落全部）。四种类型都可勾选（2026-12-02 用户授权期权）。
+// 与 ALLOWED_INST_TYPES 取交集；显式空数组 = 技术类型不跑，只靠机器人类型）。
 const ALLOWED_TYPES = ['SWAP','FUTURES','SPOT','OPTION'];
+// 四种机器人交易范围（与 engine 的 BOT_SCOPE_TYPES 一致）。
+const ALLOWED_BOT_TYPES = ['CONTRACT_GRID','CONTRACT_MARTINGALE','SPOT_GRID','SPOT_MARTINGALE'];
+const BOT_TYPE_NAMES = { CONTRACT_GRID:'合约网格', CONTRACT_MARTINGALE:'合约马丁格尔', SPOT_GRID:'现货网格', SPOT_MARTINGALE:'现货马丁格尔' };
+const BOT_SCOPE_INST = { CONTRACT_GRID:'SWAP', CONTRACT_MARTINGALE:'SWAP', SPOT_GRID:'SPOT', SPOT_MARTINGALE:'SPOT' };
+// 八种交易范围的完整介绍：虚线框按当前勾选动态渲染，勾选变化即同步变化。
+const SCOPE_TYPE_INFO = {
+  SWAP: '<b>合约 SWAP（永续，必选）</b>：可多可空、支持杠杆；按「关注的交易货币」中手动添加的合约标的，由当前所选技术策略生成信号。此项为必选交易范围，不能取消勾选。',
+  FUTURES: '<b>交割 FUTURES</b>：固定到期日的交割合约，可多可空、支持杠杆；同样走技术策略信号与同一下单链路。',
+  SPOT: '<b>现货 SPOT</b>：只做多、不加杠杆（tdMode=cash），买入按 USDT 金额下单，sell 信号一律跳过。',
+  OPTION: '<b>期权 OPTION</b>：仅买方（买入开仓 / 卖出平仓，最大亏损=权利金）；反向合约、权利金以标的币计价，只支持限价单，卖方风险无限绝不开放；只交易「关注的交易货币」里手动添加的期权，且需先在 OKX 网页/App 期权链激活。',
+  CONTRACT_GRID: '<b>合约网格</b>：程序内策略（非交易所机器人），作用于 SWAP；以首次价格为锚，每跌 1% 等额买入加仓一层（最多 5 层），涨回最近买入价上方 1% 全部止盈平仓；只做多。',
+  CONTRACT_MARTINGALE: '<b>合约马丁格尔</b>：程序内策略，作用于 SWAP；首层直接开仓，之后每跌 2% 加仓一层且金额按 2 倍递增（最多 4 层），现价达持仓均价上方 3% 全部止盈平仓；只做多。',
+  SPOT_GRID: '<b>现货网格</b>：程序内策略，作用于 SPOT；规则同合约网格（1% 一格、最多 5 层、等额加仓、涨回最近买入价上方 1% 全部止盈），只做多不加杠杆。',
+  SPOT_MARTINGALE: '<b>现货马丁格尔</b>：程序内策略，作用于 SPOT；规则同合约马丁（2% 一格、最多 4 层、翻倍加仓、均价上方 3% 全部止盈），只做多不加杠杆。',
+};
+const SCOPE_COMMON_INFO = '<div style="margin-top:6px;opacity:.8">所有范围共用同一条下单链路（预算闸 / 最低可用资金 100 USDT / 风控 / 强制止损闸 / 防重复 / 台账）；同一标的若勾了多个机器人类型，按「合约网格 → 合约马丁 → 现货网格 → 现货马丁」优先级只运行一个。</div>';
 function autoTypes(){
   const cfg = (CUR && CUR.scope && Array.isArray(CUR.scope.allowedInstTypes))
     ? CUR.scope.allowedInstTypes : ALLOWED_TYPES;
-  const set = cfg.map(t=>String(t||'').toUpperCase()).filter(t=>ALLOWED_TYPES.includes(t));
-  return set.length ? set : [...ALLOWED_TYPES];
+  return cfg.map(t=>String(t||'').toUpperCase()).filter(t=>ALLOWED_TYPES.includes(t));
+}
+function autoBotTypes(){
+  const cfg = (CUR && CUR.scope && Array.isArray(CUR.scope.allowedBotTypes))
+    ? CUR.scope.allowedBotTypes : [];
+  return cfg.map(t=>String(t||'').toUpperCase()).filter(t=>ALLOWED_BOT_TYPES.includes(t));
+}
+function botInstTypes(){
+  const out = [];
+  for(const t of autoBotTypes()){ const it = BOT_SCOPE_INST[t]; if(it && !out.includes(it)) out.push(it); }
+  return out;
 }
 
 function scopeKey(x){ return String(x.instId||'').toUpperCase(); }
-function isTradeable(instType){ return autoTypes().includes(String(instType||'').toUpperCase()); }
+function isTradeable(instType){
+  const t = String(instType||'').toUpperCase();
+  return autoTypes().includes(t) || botInstTypes().includes(t);
+}
 
-// 交易范围：三种可自动买卖类型的勾选状态与说明。
+// 交易范围：八种类型的勾选状态与说明。
 function paintScopeTypes(){
   const cur = autoTypes();
+  const bots = autoBotTypes();
   const set = (id, on)=>{
     const el = document.getElementById(id);
     if(el && el.checked !== on) el.checked = on;
   };
-  set('f_scopeType_SWAP', cur.includes('SWAP'));
+  // 合约 SWAP 为必选交易范围：无论配置如何，界面始终勾选且不可取消。
+  set('f_scopeType_SWAP', true);
   set('f_scopeType_FUTURES', cur.includes('FUTURES'));
   set('f_scopeType_SPOT', cur.includes('SPOT'));
   set('f_scopeType_OPTION', cur.includes('OPTION'));
+  for(const t of ALLOWED_BOT_TYPES) set('f_scopeBot_'+t, bots.includes(t));
   const note = document.getElementById('scopeTypeNote');
   if(note){
-    const names = { SWAP:'永续', FUTURES:'交割', SPOT:'现货(只做多)', OPTION:'期权(仅买方)' };
-    note.innerHTML = cur.length
-      ? `当前自动买卖包含：<b>${cur.map(t=>names[t]||t).join(' / ')}</b>。取消全部勾选会被拒绝 —— 自动买卖必须有目标。`
-      : '未选任何类型：自动买卖零目标（零下单）。';
+    const names = { SWAP:'合约', FUTURES:'交割', SPOT:'现货(只做多)', OPTION:'期权(仅买方)' };
+    const techTxt = cur.map(t=>names[t]||t).join(' / ');
+    const botTxt = bots.map(t=>BOT_TYPE_NAMES[t]||t).join(' / ');
+    const all = [techTxt, botTxt].filter(Boolean).join(' / ');
+    note.innerHTML = all
+      ? `当前自动买卖包含：<b>${all}</b>。合约 SWAP 为必选，不能取消勾选；其余取消全部勾选会被拒绝 —— 自动买卖必须有目标。`
+      : '未选任何交易范围：自动买卖零目标（零下单）。合约 SWAP 为必选，不能取消勾选。';
+  }
+  const detail = document.getElementById('scopeTypeDetail');
+  if(detail){
+    const picked = [...cur, ...bots];
+    detail.innerHTML = picked.length
+      ? picked.map(t => `<div>${SCOPE_TYPE_INFO[t] || ''}</div>`).join('') + SCOPE_COMMON_INFO
+      : '未选任何交易范围：自动买卖零目标（零下单）。勾选上方任意类型后，这里会显示对应介绍。';
   }
 }
-// 勾选/取消一种交易类型 → 写 scope.allowedInstTypes（保存配置 + 重建运行副本）。
-async function toggleScopeType(type, on){
-  const want = on===true || on==='true';
-  const cur = new Set(autoTypes());
-  const next = [...cur];
-  if(want){ if(!cur.has(type)) next.push(type); }
-  else { const i = next.indexOf(type); if(i>=0) next.splice(i,1); }
+// 统一提交交易范围（技术类型 + 机器人类型；后端校验合计至少一项）。
+async function postScopeTypes(types, botTypes){
   const msg = document.getElementById('scopeTypeMsg');
   try{
-    const r = await post('/api/scope/types',{types:next});
-    if(Array.isArray(r.allowedInstTypes) && CUR){
-      CUR = { ...CUR, scope: { ...(CUR.scope||{}), allowedInstTypes: r.allowedInstTypes } };
+    const r = await post('/api/scope/types',{types, botTypes});
+    if(CUR){
+      CUR = { ...CUR, scope: {
+        ...(CUR.scope||{}),
+        allowedInstTypes: Array.isArray(r.allowedInstTypes) ? r.allowedInstTypes : types,
+        allowedBotTypes: Array.isArray(r.allowedBotTypes) ? r.allowedBotTypes : botTypes,
+      } };
     }
     paintScopeTypes();
     FORM_DIRTY = false;
     renderFocus();
     msg.className='msg show ok';
-    msg.textContent = '交易范围已更新：' + (r.allowedInstTypes||[]).join(' / ');
+    msg.textContent = '交易范围已更新：' + [...(r.allowedInstTypes||[]), ...(r.allowedBotTypes||[])].join(' / ');
   }catch(e){
     // 失败时把勾选状态恢复到真实配置
     paintScopeTypes();
     msg.className='msg show err'; msg.textContent='更新失败: '+e.message;
   }
+}
+// 勾选/取消一种技术交易类型 → 写 scope.allowedInstTypes（保留机器人类型不变）。
+async function toggleScopeType(type, on){
+  const want = on===true || on==='true';
+  // 合约 SWAP 必选：拦截任何取消操作，恢复勾选并给出提示。
+  if(type === 'SWAP' && !want){
+    paintScopeTypes();
+    const msg = document.getElementById('scopeTypeMsg');
+    if(msg){ msg.className='msg show err'; msg.textContent='合约 SWAP 为必选交易范围，不能取消勾选'; }
+    return;
+  }
+  const cur = new Set(autoTypes());
+  const next = [...cur];
+  if(want){ if(!cur.has(type)) next.push(type); }
+  else { const i = next.indexOf(type); if(i>=0) next.splice(i,1); }
+  await postScopeTypes(next, autoBotTypes());
+}
+// 勾选/取消一种机器人交易类型 → 写 scope.allowedBotTypes（保留技术类型不变）。
+async function toggleBotType(type, on){
+  const want = on===true || on==='true';
+  const cur = new Set(autoBotTypes());
+  const next = [...cur];
+  if(want){ if(!cur.has(type)) next.push(type); }
+  else { const i = next.indexOf(type); if(i>=0) next.splice(i,1); }
+  await postScopeTypes(autoTypes(), next);
 }
 
 // 合并 watch 与 scope 两份数据为唯一清单（去重，watch 优先）
@@ -1476,13 +1545,18 @@ async function loadAccountStatus(){
 }
 
 // 我的仓位：只读台账里的仓位（人工单不显示）。
-// 最新价从已加载的 MKT 行情里查，不额外发 CLI 调用，避免拖慢事件循环。
-async function loadPositions(){
+// 最新价与悬浮窗、行情首页共用同一份 /api/quotes 统一行情。
+async function loadPositions(quotesArg){
   const box = document.getElementById('positionRows');
   if(!box) return;
   try{
-    let r;
-    try{ r = await api('/api/my-positions'); }
+    let r, q = null;
+    try{
+      [r, q] = await Promise.all([
+        api('/api/my-positions'),
+        quotesArg !== undefined ? Promise.resolve(quotesArg) : api('/api/quotes').catch(()=>null),
+      ]);
+    }
     catch(e){
       // 后端接口尚未生效（面板未重启）时的降级提示，避免直接报错白屏。
       box.innerHTML = '<tr><td colspan="8" class="note">仓位读取失败：面板需重启后生效（会短暂中断交易循环）。</td></tr>';
@@ -1504,12 +1578,22 @@ async function loadPositions(){
       if(poolChanged) await syncChart();
       return;
     }
-    // 用已加载的行情做 instId→最新价 映射
+    // 最新价直接取统一 /api/quotes 结果（与悬浮窗、行情首页同源）。
+    // 常态由 1 秒刷新循环传入同一份 quotes，避免同轮重复请求与显示不同步。
     const priceMap = {};
+    const addPriceRows = (list)=>{
+      if(!Array.isArray(list)) return;
+      for(const i of list){ if(i && i.instId && i.last!=null && priceMap[i.instId]==null) priceMap[i.instId]=i.last; }
+    };
+    if(q){
+      addPriceRows(q.custom); addPriceRows(q.confirmed); addPriceRows(q.board); addPriceRows(q.positionQuotes);
+    }
     if(MKT){
-      ['mainstream','favorites','custom','confirmed'].forEach(k=>{
-        (MKT[k]||[]).forEach(i=>{ if(i && i.instId && i.last!=null) priceMap[i.instId]=i.last; });
+      ['swap','futures','spot','option'].forEach(g=>{
+        const d = MKT[g] || {};
+        addPriceRows(d.mainstream); addPriceRows(d.favorites);
       });
+      ['mainstream','favorites','custom','confirmed'].forEach(k=>addPriceRows(MKT[k]));
     }
     const renderRow = (p) => {
       const side = String(p.posSide||'').toLowerCase()==='short' ? '空' : '多';
@@ -1557,14 +1641,11 @@ async function loadPositions(){
       const srcTag = isManual
         ? ' <span class="mini" style="color:#4a9eff" title="你在 OKX 网页/App 手动开的仓，程序不代管">手动</span>'
         : '';
-      // 分仓合约标识：手动仓按 OKX 分仓行（posId）逐条显示，带短号便于区分多个分仓。
-      const manualPosTag = (isManual && p.posId != null && String(p.posId) !== '')
-        ? ` <span class="mini" style="color:#8a90a0" title="分仓合约 ${esc(String(p.posId))}${p.cTime ? (' · 开仓 ' + esc(new Date(Number(p.cTime)).toLocaleString('zh-CN', { hour12: false }))) : ''}">#${esc(String(p.posId).slice(-4))}</span>`
-        : '';
+      // 分仓合约 posId 仅保留在 data-posid 属性中用于精确对账/平仓，币种后面不再显示 #短号（用户要求）。
       return `<tr class="mktrow${CHART.instId===p.instId?' on':''}" data-inst="${esc(p.instId)}"
         data-posside="${esc(p.posSide)}" data-mode="${modeKey}" data-posid="${esc(p.posId || '')}"
         onclick="pickChart('${esc(p.instId)}','SWAP')">
-        <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${srcTag}${manualPosTag}${p.recovered&&!isManual?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
+        <td class="mono" style="white-space:nowrap;color:${modeColor}" title="${esc(p.instId)} · ${modeTxt}">${instShortHtml(p.instId)}${srcTag}${p.recovered&&!isManual?' <span class="mini" style="color:#f0a020" title="台账漏记、已从成交核对补显示，建议核实">⚠补记</span>':''}${partTag}</td>
         <td style="text-align:right;white-space:nowrap"><span class="chg ${sideCls}">${side}</span></td>
         <td style="text-align:right;white-space:nowrap">${levHtml}</td>
         <td style="text-align:right;white-space:nowrap">${marginHtml}</td>
@@ -2126,8 +2207,8 @@ function bindAutoSave(){
 }
 
 // ---------- 行情首页（合约 / 现货 切换 + 主流/我的关注 + 涨跌%） ----------
-let MKT = null;                 // 最近一次 /api/market 数据
-let MKT_KIND = 'swap';          // 当前页签：swap | futures | spot | option
+let MKT = null;                 // 统一 /api/quotes 的 market 视图
+let MKT_KIND = 'swap';          // 当前页签：swap | futures | spot | option | contractGrid | contractMartingale | spotGrid | spotMartingale
 
 function chgHtml(v){
   if(v==null||!Number.isFinite(Number(v))) return '<span class="chg flat">—</span>';
@@ -2176,7 +2257,7 @@ function mktRowHtml(i, favMode){
   const on = (CHART.instId === i.instId) ? ' on' : '';
   return `<tr class="mktrow${on}" data-inst="${id}" onclick="pickChart('${id}','${it}')">
     <td class="mono" style="white-space:nowrap" title="${id}">${instShortHtml(i.instId)}</td>
-    <td><span class="tag">${esc(i.instType)}</span></td>
+    <td><span class="tag">${esc(i.instType)}</span>${i.botLayers>0 ? `<span class="tag" style="margin-left:4px">${Number(i.botLayers)}层</span>` : ''}</td>
     ${lastCol}${chgCol}${hiCol}<td class="mkt-spare"></td></tr>`;
 }
 function mktTableHtml(list, favMode, emptyText, colspan){
@@ -2192,8 +2273,13 @@ function renderMarket(){
     futures: '交割期货（币本位）',
     spot: '现货',
     option: '权利金以标的币计价',
+    contractGrid: '合约网格 · 步长1% · 最多5层',
+    contractMartingale: '合约马丁格尔 · 步长1% · 最多5层',
+    spotGrid: '现货网格 · 步长1% · 最多5层',
+    spotMartingale: '现货马丁格尔 · 步长1% · 最多5层',
   };
-  document.getElementById('mktHint').textContent = HINT[MKT_KIND] || '只读';
+  // 机器人板块未启用时优先显示后端提示（去设置页勾选对应交易范围）。
+  document.getElementById('mktHint').textContent = (d && d.enabled === false && d.hint) ? d.hint : (HINT[MKT_KIND] || '只读');
   document.getElementById('mktTs').textContent = beijingClock(MKT.ts);
   const mains = (d.mainstream || []).slice(0, 5);
   const favs = d.favorites || [];
@@ -2206,7 +2292,7 @@ function renderMarket(){
     merged.push(i);
   }
   document.getElementById('mainCount').textContent = merged.length+' 个';
-  const mainEmpty = (MKT_KIND==='option' && d.hint) ? d.hint : '（本类型暂无行情）';
+  const mainEmpty = d.hint ? d.hint : '（本类型暂无行情）';
   document.getElementById('mainRows').innerHTML = mktTableHtml(merged,false,mainEmpty,6);
   // 涨跌基准：表头与下拉都跟着后端返回的 changeBasis 走，避免标题与数值口径不一致
   const basis = (mains[0]||{}).changeBasis || (favs[0]||{}).changeBasis || 'today';
@@ -2221,10 +2307,17 @@ function renderMarket(){
 }
 function switchMarket(k){ MKT_KIND=k; renderMarket(); syncChart(); }
 async function loadMarket(){
-  try{ MKT = await get('/api/market'); renderMarket(); await syncChart(); }
+  try{
+    const q = await get('/api/quotes');
+    MKT = q && q.market ? q.market : null;
+    renderMarket();
+    await syncChart();
+    return q;
+  }
   catch(e){
     const msg = `<tr><td colspan="6" class="note">行情读取失败: ${esc(e.message)}（下一轮刷新重试）</td></tr>`;
     document.getElementById('mainRows').innerHTML = msg;
+    return null;
   }
 }
 
@@ -2671,9 +2764,9 @@ async function loadEvents(){
 // ---------- boot ----------
 bindChartInteractions();   // 坐标图：滚轮缩放 + 拖动平移
 loadPrefs();   // 背景色偏好：先画上，避免闪一下默认主题
-async function refresh(){ FORM_DIRTY=false; await Promise.all([loadState(),loadMarket(),loadEvents(),loadPositions()]); }
+async function refresh(){ FORM_DIRTY=false; const q=await loadMarket(); await Promise.all([loadState(),loadEvents(),loadPositions(q)]); }
 // 首次加载完成后再挂定时器；间隔由 /api/state 下发的 watch.refreshMs 决定（applyRefreshMs）。
-loadStrategyCatalog().then(()=>Promise.all([loadState(),loadRegime()])).then(()=>{loadMarket();loadEvents();loadSymbolCatalog();loadAccountStatus();loadPositions();bindAutoSave();});
+loadStrategyCatalog().then(()=>Promise.all([loadState(),loadRegime()])).then(async()=>{const q=await loadMarket();await Promise.all([loadEvents(),loadSymbolCatalog(),loadAccountStatus(),loadPositions(q)]);bindAutoSave();});
 // 窗口变宽变窄时重画（SVG 按容器宽度算的）
 let RT=null;
 window.addEventListener('resize',()=>{ clearTimeout(RT); RT=setTimeout(()=>{ if(CHART.data && CHART.data.candles) drawChart(CHART.data.candles); },200); });

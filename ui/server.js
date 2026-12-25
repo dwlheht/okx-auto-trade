@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
   loadConfig, preflight, flattenInstruments, inspectInstruments,
-  watchSymbols, allowedInstTypes, normalizeScopeTypes, ALLOWED_INST_TYPES, MANUAL_INST_TYPES, isManualInstType,
+  watchSymbols, allowedInstTypes, allowedBotTypes, scopeAllowedInstTypes, normalizeScopeSelection, normalizeScopeTypes, ALLOWED_INST_TYPES, MANUAL_INST_TYPES, isManualInstType,
   isValidInstId, WATCHABLE_INST_TYPES, isPending, defaultConfig, resolveTdMode,
   changeBasisOf, changePct, refreshMsOf, REFRESH_MIN_MS, REFRESH_DEFAULT_MS,
   aiOf, instTypeOfId, futuresMainIds,
@@ -23,6 +23,7 @@ import { readAiCache, testAiConnection } from '../engine/ai.js';
 import { market, account, trade } from '../engine/okx.js';
 import { watchOnce } from '../engine/watch.js';
 import { tradeOnce } from '../engine/trader.js';
+import { readBotState, botStateKey } from '../engine/bot-strategies.js';
 import { extractNumber, beijingISO } from '../engine/util.js';
 import { parseCandles, roundToTick } from '../engine/indicators.js';
 import { contractSpec } from '../engine/strategy.js';
@@ -482,6 +483,7 @@ function pfView(pf) {
     instruments: pf.instruments,
     tradeTargets: pf.tradeTargets,
     allowedInstTypes: pf.allowedInstTypes,
+    allowedBotTypes: pf.allowedBotTypes,
   };
 }
 
@@ -643,10 +645,9 @@ function availableInstruments(config, instType) {
   return rows;
 }
 
-// 首页行情：永续 / 交割 / 现货 / 期权 四类，每类「主流」+「我的关注」，全部只读、带涨跌%。
-function marketHome(config) {
-  const idx = tickerIndex(config);
-  const pf = preflight(config);
+// 首页行情视图：永续 / 交割 / 现货 / 期权 四类，每类「主流」+「我的关注」，全部只读、带涨跌%。
+// 纯视图函数：由统一的 quotesFor() 调用，确保行情首页、仓位表、悬浮窗拿的是同一份行情快照。
+function marketView(config, pf, idx) {
   // instType 优先；只给了 instId 时用统一判定兜底（期权 -C/-P 必须排在交割 -YYMMDD 前）。
   const typeOf = (s) => String(s.instType || instTypeOfId(s.instId) || '').toUpperCase();
   const favs = watchSymbols(config);
@@ -656,6 +657,88 @@ function marketHome(config) {
   // 按 instId 排序取前 6 个 —— 主进程只读快照、不 spawnSync，不会阻塞事件循环。
   const futuresMain = futuresMainIds(Object.keys(idx), 6).map((instId) => ({ instId, instType: 'FUTURES' }));
   const spotMain = MAINSTREAM_SPOT;
+  // 机器人板块：合约网格 / 合约马丁格尔（SWAP）、现货网格 / 现货马丁格尔（SPOT）。
+  // 每板块「主流」沿用对应 instType 的主流，「我的关注」为该 instType 的关注标的（看板页签用）；
+  // 「positions」= 实盘/模拟盘两盘有仓位的机器人币种（悬浮窗只显示这些，未开仓默认隐藏）。
+  const botTypes = allowedBotTypes(config);
+  const botState = readBotState(config);
+  const botPositions = new Map(); // `${BOT_TYPE}|${INSTID}` → { botType, instId, posSide, layers, avgPx }
+  const botRunConfig = (id) => {
+    try {
+      const raw = readFileSync(runConfigPath(id), 'utf8');
+      const cfg = JSON.parse(raw);
+      cfg.mode = id;
+      return cfg;
+    } catch {
+      return { ...config, mode: id, engine: { ...(config.engine || {}), programLedger: `./data/program_positions-${id}.json` } };
+    }
+  };
+  const addBotPos = (botType, instId, posSide, layers, avgPx) => {
+    const key = `${String(botType).toUpperCase()}|${String(instId).toUpperCase()}`;
+    const cur = botPositions.get(key) || {
+      botType: String(botType).toUpperCase(),
+      instId: String(instId).toUpperCase(),
+      posSide: posSide || 'long',
+      layers: 0,
+      avgPx: null,
+    };
+    if (Number(layers) > Number(cur.layers || 0)) cur.layers = Number(layers) || 0;
+    if (!cur.avgPx && Number(avgPx) > 0) cur.avgPx = Number(avgPx);
+    botPositions.set(key, cur);
+  };
+  for (const id of ['live', 'demo']) {
+    const cfg = botRunConfig(id);
+    const st = readBotState(cfg);
+    for (const [key, v] of Object.entries(st || {})) {
+      const sep = String(key).indexOf('|');
+      if (sep < 0) continue;
+      const bt = String(key).slice(0, sep).toUpperCase();
+      const instId = String(key).slice(sep + 1).toUpperCase();
+      const layers = Number(v?.layers) || 0;
+      if (layers > 0) addBotPos(bt, instId, /GRID$/.test(bt) ? 'neutral' : 'long', layers, v?.avgPx);
+    }
+    const led = readLedger(cfg);
+    for (const e of (led.entries || [])) {
+      const sid = String(e.strategyId || '');
+      if (!sid.startsWith('bot:')) continue;
+      const bt = sid.slice(4).toUpperCase();
+      const instId = String(e.instId || '').toUpperCase();
+      if (!instId) continue;
+      const ps = /GRID$/.test(bt) ? 'neutral' : String(e.posSide || 'long').toLowerCase();
+      addBotPos(bt, instId, ps, 0, e.avgPx ?? e.openPx ?? null);
+    }
+  }
+  const botSector = (botType, instType) => {
+    const mainList = instType === 'SPOT' ? spotMain : [...MAINSTREAM_CONTRACT];
+    const enabled = botTypes.includes(botType);
+    const attach = (rows) => rows.map((r) => {
+      const st = botState[botStateKey(botType, r.instId)];
+      return {
+        ...r, botType, botEnabled: enabled,
+        botLayers: Number(st?.layers) || 0,
+        botAvgPx: Number(st?.avgPx) || null,
+      };
+    });
+    const positions = [];
+    for (const p of botPositions.values()) {
+      if (p.botType !== botType) continue;
+      const row = quoteRow({ instId: p.instId, instType }, config, idx);
+      positions.push({
+        ...row,
+        botType, botEnabled: enabled,
+        botLayers: p.layers,
+        botAvgPx: p.avgPx,
+        botPosSide: p.posSide,
+      });
+    }
+    return {
+      mainstream: attach(rowsOf(mainList, config, idx)),
+      favorites: attach(rowsOf(favGroup(instType), config, idx)),
+      positions,
+      botType, enabled,
+      hint: enabled ? '机器人策略已启用' : '未启用该交易范围（在「实盘 → 交易范围」勾选）',
+    };
+  };
   return {
     ts: beijingISO(),
     // 四类型分组（新前端用这个）
@@ -668,6 +751,11 @@ function marketHome(config) {
       favorites: rowsOf(favGroup('OPTION'), config, idx),
       hint: '期权合约太多，手动添加期权合约后，可在悬浮窗与折线图查看行情。',
     },
+    // 机器人板块（新增四种交易范围）：与「合约/现货」同一套行情，附机器人启用状态与层数。
+    contractGrid: botSector('CONTRACT_GRID', 'SWAP'),
+    contractMartingale: botSector('CONTRACT_MARTINGALE', 'SWAP'),
+    spotGrid: botSector('SPOT_GRID', 'SPOT'),
+    spotMartingale: botSector('SPOT_MARTINGALE', 'SPOT'),
     // 兼容旧前端：contract = 非现货（永续+交割+期权）、spot = 现货。
     contract: {
       mainstream: rowsOf([...MAINSTREAM_CONTRACT], config, idx),
@@ -677,6 +765,41 @@ function marketHome(config) {
     confirmed: rowsOf(pf.tradeTargets.slice(0, 60), config, idx),
   };
 }
+
+// 全站唯一行情装配入口：只读一次 tickerIndex（低频快照 + 高频价格快照合并），
+// 同时产出四类型行情首页、关注/确认列表、持仓行情与主流快照。
+// /api/market、/api/quotes、设置页看板、仓位表、浏览器浮层全部消费这一个结果。
+function quotesFor(config) {
+  const pf = preflight(config);
+  const idx = tickerIndex(config);
+  const market = marketView(config, pf, idx);
+  // 持仓币种行情（两盘 + 共享快照兜底，按 instId 去重）：持仓币不在关注/主流列表时也要有最新价与涨跌。
+  const posIds = new Map();
+  const addPosRows = (rows) => {
+    for (const p of (Array.isArray(rows) ? rows : [])) {
+      const id = String(p?.instId || '').trim().toUpperCase();
+      if (!id || posIds.has(id)) continue;
+      posIds.set(id, instTypeOfId(id) || 'SWAP');
+    }
+  };
+  addPosRows(readFreshSnapshot('live', SNAPSHOT_LIVE).positions);
+  addPosRows(readFreshSnapshot('demo', SNAPSHOT_DEMO).positions);
+  addPosRows(readSnapshot().positions);
+  const posList = [...posIds.entries()].slice(0, 100).map(([instId, instType]) => ({ instId, instType, sector: '持仓' }));
+  return {
+    ts: market.ts,
+    mode: config.mode,
+    allowedInstTypes: pf.allowedInstTypes,
+    custom: rowsOf(pf.watchList.slice(0, 100), config, idx),
+    confirmed: market.confirmed,
+    board: rowsOf(MAINSTREAM_CONTRACT.slice(0, 4), config, idx),
+    positionQuotes: rowsOf(posList, config, idx),
+    market,
+  };
+}
+
+// 兼容旧调用：行情首页即统一结果里的 market 字段（不会再单独读另一套行情源）。
+function marketHome(config) { return quotesFor(config).market; }
 
 // ---------- K 线（行情页下方「坐标图」用） ----------
 // 官方支持：1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 2D 3D 1W 1M 3M。
@@ -1504,34 +1627,8 @@ function regime() {
   return { ok: true, instId, bar, regime: r, summary: regimeSummary(r) };
 }
 
-// 兼容旧看板：同样补上 changePct 字段（多几个字段不破坏旧前端）。
-function quotes() {
-  const config = readConfig();
-  const pf = preflight(config);
-  const idx = tickerIndex(config);
-  // 持仓币种行情（两盘 + 共享快照兜底，按 instId 去重）：持仓币不在关注/主流列表时也要有最新价与涨跌。
-  const posIds = new Map();
-  const addPosRows = (rows) => {
-    for (const p of (Array.isArray(rows) ? rows : [])) {
-      const id = String(p?.instId || '').trim().toUpperCase();
-      if (!id || posIds.has(id)) continue;
-      posIds.set(id, instTypeOfId(id) || 'SWAP');
-    }
-  };
-  addPosRows(readFreshSnapshot('live', SNAPSHOT_LIVE).positions);
-  addPosRows(readFreshSnapshot('demo', SNAPSHOT_DEMO).positions);
-  addPosRows(readSnapshot().positions);
-  const posList = [...posIds.entries()].slice(0, 100).map(([instId, instType]) => ({ instId, instType, sector: '持仓' }));
-  return {
-    ts: beijingISO(),
-    mode: config.mode,
-    allowedInstTypes: pf.allowedInstTypes,
-    custom: rowsOf(pf.watchList.slice(0, 100), config, idx),
-    confirmed: rowsOf(pf.tradeTargets.slice(0, 60), config, idx),
-    board: rowsOf(MAINSTREAM_CONTRACT.slice(0, 4), config, idx),
-    positionQuotes: rowsOf(posList, config, idx),
-  };
-}
+// 统一行情接口：与 /api/market 共用 quotesFor()，不再各自装配行情。
+function quotes() { return quotesFor(readConfig()); }
 
 // 交易范围「勾选格」候选（用户 2026-11-29 要求从 2 个扩到 10 个 + 现货 10 个）。
 // 只是候选清单，勾选后才会写进 scope.sectors；默认勾选由 defaultConfig 决定。
@@ -1678,15 +1775,21 @@ function setScopeItem(body) {
   return { ok: true, on, current: scopeEntries(readConfig()) };
 }
 
-// 交易范围「类型」配置：永续 SWAP / 交割 FUTURES / 现货 SPOT 各自是否纳入自动买卖。
-// 期权 OPTION 自 2.12.0 起可纳入自动（仅买方）；手动买卖仍走 /api/order/manual。
-// 入参 types 是 ALLOWED_INST_TYPES 的子集，空数组表示「三种都关闭」——但那样自动买卖
-// 必然零目标（零下单），所以拒绝空数组，至少保留一种，避免用户误操作把程序搞停。
+// 交易范围：技术类型（合约 SWAP / 交割 FUTURES / 现货 SPOT / 期权 OPTION）与
+// 四种机器人策略类型（合约网格 / 合约马丁格尔 / 现货网格 / 现货马丁格尔）各自多选。
+// 八项合计至少保留一项，且合约 SWAP 强制必选、不能取消；只传 types 的旧客户端仍兼容（保留现有 botTypes）。
 export function setScopeTypes(body) {
-  const want = normalizeScopeTypes(body?.types);
-  const c = structuredClone(readConfig());
-  // 引擎读取时会与 ALLOWED_INST_TYPES 取交集，这里写什么都不会扩权；但写入前仍做一次校验。
-  c.scope = { ...(c.scope || {}), allowedInstTypes: want };
+  const cur = readConfig();
+  const curTypes = Array.isArray(cur?.scope?.allowedInstTypes)
+    ? cur.scope.allowedInstTypes : [...ALLOWED_INST_TYPES];
+  const curBots = Array.isArray(cur?.scope?.allowedBotTypes) ? cur.scope.allowedBotTypes : [];
+  // 合约 SWAP 必选：无论请求里有没有传，都强制保留（normalizeScopeSelection 会去重）。
+  const typesRaw = ['SWAP', ...(Array.isArray(body?.types) ? body.types : curTypes)];
+  const botRaw = Array.isArray(body?.botTypes) ? body.botTypes : curBots;
+  const sel = normalizeScopeSelection(typesRaw, botRaw);
+  const c = structuredClone(cur);
+  // 引擎读取时会与白名单取交集，这里写什么都不会扩权；但写入前仍做一次校验。
+  c.scope = { ...(c.scope || {}), allowedInstTypes: sel.types, allowedBotTypes: sel.botTypes };
   // 收窄范围后，原本在范围内但现在被排除的标的会从 tradeTargets 里消失；
   // 不自动删 scope.sectors（保留用户清单），由 preflight 的 excluded 提示用户清理。
   saveConfig(c);
@@ -1694,6 +1797,7 @@ export function setScopeTypes(body) {
   return {
     ok: true,
     allowedInstTypes: allowedInstTypes(after),
+    allowedBotTypes: allowedBotTypes(after),
     current: scopeEntries(after),
     excluded: inspectInstruments(after).excluded,
   };
@@ -2022,8 +2126,8 @@ function checklist() {
 
   const items = [
     { label: '模式设为实盘 live', ok: c.mode === 'live' },
-    { label: `交易范围仅期货+合约（${allowedInstTypes(c).join('/')}），无越界标的`, ok: ex.length === 0 },
-    { label: `交易目标 ≥ 1（scope.sectors ∪ 盯盘里的 SWAP/FUTURES）`, ok: pf.tradeTargets.length > 0 },
+    { label: `交易范围（${scopeAllowedInstTypes(c).join('/')}，含机器人类型），无越界标的`, ok: ex.length === 0 },
+    { label: `交易目标 ≥ 1（scope.sectors ∪ 盯盘里的交易范围标的）`, ok: pf.tradeTargets.length > 0 },
     { label: strategyOk ? `已选策略：${strategyById(sid).name} · ${tierById(tier).name}` : '已选策略 + 档位（11 选 1 × 3 选 1）', ok: strategyOk },
     { label: riskOk ? `风控 ${REQUIRED_RISK_KEYS.length} 项均为数值（已由档位自动填充）` : `风控仍有 ${pendingRisk.length} 项未填：${pendingRisk.join(', ')}`, ok: riskOk },
     { label: acct.bound ? `账户已绑定 UID ${acct.uid}（已由官方 CLI 校验）` : '账户已绑定 UID（填 UID 后点「绑定并校验」）', ok: acct.bound },

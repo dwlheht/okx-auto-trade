@@ -20,6 +20,30 @@ export const PENDING = '[待补充';
 // 下单层（okx.js）、风控层（risk.js）、扫单层（trader.js）会各自再拦一次。
 // 注意：放宽交易范围不改变资金上限硬约束（budgetUsd）。
 export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'FUTURES', 'SPOT', 'OPTION']);
+
+// 交易范围新增的四种机器人策略类型（2026-12-25 用户要求）：
+//   CONTRACT_GRID 合约网格、CONTRACT_MARTINGALE 合约马丁格尔、
+//   SPOT_GRID 现货网格、SPOT_MARTINGALE 现货马丁格尔。
+// 它们是「程序内策略状态机」而不是 OKX 交易所侧机器人，生成的信号仍走同一条下单链路
+// （预算闸 / 最低可用资金 / 风控 / 止损闸 / 防重复 / 台账），不绕过任何安全边界。
+// 每个机器人类型隐含一个底层 instType（合约网格/马丁作用于 SWAP，现货网格/马丁作用于 SPOT），
+// 用于决定哪些标的归它运行；同一标的只运行优先级最高的一个机器人类型（见 bot-strategies.js）。
+export const BOT_SCOPE_TYPES = Object.freeze([
+  'CONTRACT_GRID', 'CONTRACT_MARTINGALE', 'SPOT_GRID', 'SPOT_MARTINGALE',
+]);
+export const BOT_SCOPE_LABELS = Object.freeze({
+  CONTRACT_GRID: '合约网格',
+  CONTRACT_MARTINGALE: '合约马丁格尔',
+  SPOT_GRID: '现货网格',
+  SPOT_MARTINGALE: '现货马丁格尔',
+});
+// 机器人类型 → 隐含底层 instType。
+export const BOT_SCOPE_INST = Object.freeze({
+  CONTRACT_GRID: 'SWAP',
+  CONTRACT_MARTINGALE: 'SWAP',
+  SPOT_GRID: 'SPOT',
+  SPOT_MARTINGALE: 'SPOT',
+});
 // 手动买卖类型与自动一致（期权手动也仅买方）。保留该常量是为了区分「手动入口」语义。
 export const MANUAL_INST_TYPES = Object.freeze([...ALLOWED_INST_TYPES]);
 // 盯盘列表允许看所有类型参考价（含 OPTION 只读）。
@@ -143,9 +167,11 @@ export function defaultConfig() {
       permissions: '[待补充:账户权限（API Key 权限、是否含提现、IP 白名单）]',
     },
     scope: {
-      sectorsDefinition: '已确认：交易范围含 OKX 交割期货(FUTURES)、永续合约(SWAP)、现货(SPOT，仅做多)、期权(OPTION，仅买方)；四类在设置页「交易范围」卡各自勾选是否纳入自动买卖',
+      sectorsDefinition: '已确认：交易范围含 OKX 交割期货(FUTURES)、合约(SWAP)、现货(SPOT，仅做多)、期权(OPTION，仅买方)，以及合约网格、合约马丁格尔、现货网格、现货马丁格尔；八项在设置页「交易范围」卡各自勾选是否纳入自动买卖',
       // 允许的 instType。引擎会与 ALLOWED_INST_TYPES 取交集，配置不能扩权。
       allowedInstTypes: ['SWAP', 'FUTURES', 'SPOT'],
+      // 机器人策略类型（多选，可为空 = 不启用任何机器人）。与 allowedInstTypes 合计至少保留一项。
+      allowedBotTypes: [],
       // 机器可读来源：{ 板块名: [ { instId, instType, ... } ] }。
       // 默认 5 币（BTC/ETH/SOL/DOGE/OKB 永续，用户 2026-11-29 确认）；界面可勾选/取消/手动添加删除。
       // 全部取消 => {} => 零订阅、零下单（这条硬门禁不变）。
@@ -375,13 +401,62 @@ export function loadConfig(file) {
 }
 
 // 配置里的 allowedInstTypes 只能收窄、不能扩权：永远返回 ALLOWED_INST_TYPES 的子集。
+// 字段缺失（非数组）→ 兼容旧配置，回落全部；显式空数组 → 返回空（表示技术策略不跑任何标的，
+// 此时可以只靠 allowedBotTypes 里的机器人范围运行；「合计至少一项」由 normalizeScopeSelection 校验）。
 export function allowedInstTypes(config) {
-  const fromCfg = Array.isArray(config?.scope?.allowedInstTypes)
-    ? config.scope.allowedInstTypes : [];
-  const set = fromCfg.length ? fromCfg : ALLOWED_INST_TYPES;
-  const out = ALLOWED_INST_TYPES.filter((t) =>
-    set.some((x) => String(x).toUpperCase() === t));
-  return out.length ? out : [...ALLOWED_INST_TYPES];
+  const raw = config?.scope?.allowedInstTypes;
+  if (!Array.isArray(raw)) return [...ALLOWED_INST_TYPES];
+  return ALLOWED_INST_TYPES.filter((t) =>
+    raw.some((x) => String(x).toUpperCase() === t));
+}
+
+// 机器人交易范围（多选，可为空 = 不启用机器人；字段缺失/非数组同样视为空）。
+export function allowedBotTypes(config) {
+  const raw = config?.scope?.allowedBotTypes;
+  if (!Array.isArray(raw)) return [];
+  return BOT_SCOPE_TYPES.filter((t) =>
+    raw.some((x) => String(x).toUpperCase() === t));
+}
+
+// 机器人类型 → 隐含底层 instType 集合（保序、去重）。
+export function botInstTypesFor(botTypes) {
+  const list = Array.isArray(botTypes) ? botTypes : [];
+  const out = [];
+  for (const t of list) {
+    const inst = BOT_SCOPE_INST[String(t || '').toUpperCase()];
+    if (inst && !out.includes(inst)) out.push(inst);
+  }
+  return out;
+}
+
+// 交易目标实际允许的 instType 集合 = 技术类型 allowedInstTypes ∪ 机器人隐含类型。
+// 用于 inspectInstruments / tradeTargetsOf：只勾机器人类型时，其隐含的 SWAP/SPOT 标的仍要进目标。
+export function scopeAllowedInstTypes(config) {
+  const tech = allowedInstTypes(config);
+  const bot = botInstTypesFor(allowedBotTypes(config));
+  return ALLOWED_INST_TYPES.filter((t) => tech.includes(t) || bot.includes(t));
+}
+
+// 机器人类型规范化（纯函数）：未知类型拒绝；允许空数组（= 不启用机器人）。
+export function normalizeBotScopeTypes(raw) {
+  if (!Array.isArray(raw)) throw new Error('botTypes 必须是数组，如 ["CONTRACT_GRID","SPOT_GRID"]');
+  const want = [...new Set(raw.map((t) => String(t || '').toUpperCase()).filter(Boolean))];
+  const bad = want.filter((t) => !BOT_SCOPE_TYPES.includes(t));
+  if (bad.length) {
+    throw new Error(`机器人交易范围仅限 ${BOT_SCOPE_TYPES.join('/')}，拒绝 ${bad.join('/')}（未知类型）`);
+  }
+  return want;
+}
+
+// 八项合计规范化（纯函数）：技术类型数组允许为空（只勾机器人时），但两者合计至少一项。
+export function normalizeScopeSelection(typesRaw, botTypesRaw) {
+  const typesList = Array.isArray(typesRaw) ? typesRaw : [];
+  const botTypes = normalizeBotScopeTypes(botTypesRaw);
+  const types = typesList.length ? normalizeScopeTypes(typesList) : [];
+  if (types.length === 0 && botTypes.length === 0) {
+    throw new Error('至少要保留一种交易范围，否则自动买卖零目标（零下单）');
+  }
+  return { types, botTypes };
 }
 
 // 界面「交易范围」提交的类型清单 → 规范化 + 校验（纯函数，便于离线单测）。
@@ -464,7 +539,7 @@ export function watchSymbols(config) {
 // 展平已确认交易标的：只认 scope.sectors 里 instId 合法、instType 在期货/合约白名单内的条目。
 // 越界条目（SPOT/OPTION 等）不返回，单独记入 excluded 供界面提示与门禁拦截。
 export function inspectInstruments(config) {
-  const allowed = allowedInstTypes(config);
+  const allowed = scopeAllowedInstTypes(config);
   const sectors = config?.scope?.sectors;
   const instruments = [], excluded = [], seen = new Set();
   if (sectors && typeof sectors === 'object') {
@@ -511,7 +586,7 @@ export function watchListOf(config, instruments) {
 // 用户已确认：盯盘的货币也可以交易，所以它们要进扫描、能被下单；
 // 是否纳入仍由 scope.allowedInstTypes 决定（四种类型都可勾选）。
 export function tradeTargetsOf(config, instruments) {
-  const allowed = allowedInstTypes(config);
+  const allowed = scopeAllowedInstTypes(config);
   const out = [], seen = new Set();
   for (const i of [...(instruments || []), ...watchSymbols(config)]) {
     if (seen.has(i.instId)) continue;
@@ -579,10 +654,10 @@ export function preflight(config) {
     blockers.push('mode 未确认（需填 "demo" 或 "live"，默认停在模拟盘语义）');
   }
   if (tradeTargets.length === 0) {
-    blockers.push(`交易目标为空（scope.sectors 与盯盘货币里都没有 ${ALLOWED_INST_TYPES.join('/')}）→ 零订阅、零下单`);
+    blockers.push(`交易目标为空（scope.sectors 与盯盘货币里都没有 ${scopeAllowedInstTypes(config).join('/')}）→ 零订阅、零下单`);
   }
   if (excluded.length) {
-    blockers.push(`交易范围越界：${excluded.length} 个标的类型不在允许范围（${ALLOWED_INST_TYPES.join('/')}），已排除，请清理 scope.sectors`);
+    blockers.push(`交易范围越界：${excluded.length} 个标的类型不在允许范围（${scopeAllowedInstTypes(config).join('/')}），已排除，请清理 scope.sectors`);
   }
   if (config.engine?.enabled !== true) {
     blockers.push('engine.enabled=false（自动买卖总开关关闭）');
@@ -617,6 +692,7 @@ export function preflight(config) {
     watchList,
     watchCount: watchList.length,
     allowedInstTypes: allowedInstTypes(config),
+    allowedBotTypes: allowedBotTypes(config),
     pending,
     blockers,
   };

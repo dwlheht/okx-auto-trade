@@ -131,7 +131,12 @@ export function decide(signal, entries, opts = {}) {
   }
   const allowHedge = opts?.allowHedge === true;
   const same = findOwn(entries, signal.instId, side);
-  if (same) {
+  // 机器人策略（网格/马丁）允许对「同一策略自己的同向仓」加仓：
+  // 必须 opts.allowAdd=true 且同向仓的 strategyId 与信号完全一致（如 bot:CONTRACT_GRID），
+  // 绝不允许跨策略/跨来源加仓。默认行为不变：同向仓一律 skip。
+  const allowAdd = !!same && opts?.allowAdd === true
+    && String(same.strategyId || '') === String(signal.strategyId || '');
+  if (same && !allowAdd) {
     return {
       action: 'skip',
       entry: same,
@@ -146,5 +151,5 @@ export function decide(signal, entries, opts = {}) {
       reason: `持有反向仓位 ${Math.abs(Number(opp.sz) || 0)} 张，先平掉再等下一轮开新仓`,
     };
   }
-  return { action: 'open', allowHedge, reason: null };
+  return { action: 'open', allowHedge, allowAdd, reason: null };
 }

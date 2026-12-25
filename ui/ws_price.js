@@ -11,11 +11,13 @@
 //   · 全程只写快照，不碰交易/下单逻辑。
 //
 // 用法: node ui/ws_price.js <configPath> <snapshotFile>
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { preflight, instTypeOfId } from '../engine/config.js';
 import { market } from '../engine/okx.js';
 
 const [configPath, outFile] = process.argv.slice(2);
+const dataDir = dirname(outFile);
 const WS_URL = 'wss://ws.okx.com:443/ws/v5/public';   // 8443 即将退役，用 443
 const PING_INTERVAL = 25000;   // OKX 建议 25s 心跳，防连接被断
 const RESUBSCRIBE_MS = 20000;  // 每 20s 重读关注列表，动态补订阅新加的币
@@ -29,7 +31,7 @@ const WS_FAIL_THRESHOLD = envNum('OKX_WS_FAIL_THRESHOLD', 2);      // WS 连续�
 const WS_DATA_TIMEOUT = envNum('OKX_WS_DATA_TIMEOUT', 15000);      // 连上但这么久没收到 ticker，视为假连接，降级
 const WATCH_TICK = envNum('OKX_WS_WATCH_TICK', 5000);              // 无数据检测的轮询间隔
 const WS_RECONNECT_DELAY = envNum('OKX_WS_RECONNECT_DELAY', 3000); // 降级前 WS 重连间隔
-const PILOT_INTERVAL = envNum('OKX_PILOT_INTERVAL', 5000);         // Pilot 降级通道的轮询间隔（SWAP 全市场约 0.6s/次）
+const PILOT_INTERVAL = envNum('OKX_PILOT_INTERVAL', 1000);         // Pilot 降级通道轮询间隔（实测热态约 0.4s/次；1s 才能让持仓最新价跟界面同步）
 const WS_RETRY_IN_PILOT = envNum('OKX_WS_RETRY_IN_PILOT', 60000);  // Pilot 模式下每隔多久尝试恢复 WS
 
 let mode = 'ws';                  // 'ws'（主）| 'pilot'（备）
@@ -54,9 +56,42 @@ function readConfig() {
   catch (e) { console.error('[ws-price] 读配置失败:', e.message); return null; }
 }
 
-// 订阅的币：关注列表 + 交易标的 + 主流兜底，去重，最多 80 个。
+// 持仓币种：从实盘/模拟盘只读快照的 positions 里取 instId。
+// 只按文件 mtime 变化时重新解析，避免 Pilot 每秒轮询都读两份 700KB 快照。
+const SNAPSHOT_FILES = ['readonly_snapshot-live.json', 'readonly_snapshot-demo.json', 'readonly_snapshot.json'];
+let posIdsCache = { key: '', ids: [] };
+function positionInstIds() {
+  let key = '';
+  const files = [];
+  for (const f of SNAPSHOT_FILES) {
+    try {
+      const p = join(dataDir, f);
+      const st = statSync(p);
+      key += `${f}:${st.mtimeMs}:${st.size};`;
+      files.push(p);
+    } catch { /* 快照尚未生成 */ }
+  }
+  if (!files.length) return [];
+  if (key === posIdsCache.key) return posIdsCache.ids;
+  const ids = new Set();
+  for (const p of files) {
+    try {
+      const j = JSON.parse(readFileSync(p, 'utf8'));
+      for (const row of (Array.isArray(j?.positions) ? j.positions : [])) {
+        const id = String(row?.instId || '').trim().toUpperCase();
+        if (id) ids.add(id);
+      }
+    } catch { /* 快照正在写入，下轮再读 */ }
+  }
+  posIdsCache = { key, ids: [...ids] };
+  return posIdsCache.ids;
+}
+
+// 订阅的币：持仓 + 关注列表 + 交易标的 + 主流兜底，去重，最多 120 个。
+// 持仓必须纳入：用户持仓币不在关注/交易列表时，也要有实时最新价（2026-12-24 用户反馈）。
 function instIdsOf() {
   const ids = new Set();
+  for (const id of positionInstIds()) ids.add(id);
   const config = readConfig();
   if (config) {
     try {
@@ -67,7 +102,7 @@ function instIdsOf() {
   }
   // 兜底：常见主流币，保证浮层一定有东西显示
   for (const id of ['BTC-USDT-SWAP', 'ETH-USDT-SWAP', 'SOL-USDT-SWAP', 'DOGE-USDT-SWAP', 'XRP-USDT-SWAP']) ids.add(id);
-  return [...ids].filter((x) => /^[A-Z0-9-]+$/.test(x)).slice(0, 80);
+  return [...ids].filter((x) => /^[A-Z0-9-]+$/.test(x)).slice(0, 120);
 }
 
 // 关注币涉及的 instType：用于 Pilot 降级时只拉需要的类型，避免无谓的 CLI 调用。
@@ -233,7 +268,7 @@ function pilotFetch() {
   let got = 0;
   let touched = 0;
   for (const type of instTypesNeeded()) {
-    // 期权全量 tickers 有 2798 行约 1MB、0.8s，每 5s 拉一次太浪费；
+    // 期权全量 tickers 有 2798 行约 1MB、0.8s，每 1s 拉一次太浪费；
     // 改成只对「关注里的期权」逐个拉单 ticker（上限 3 个），够浮层显示。
     if (type === 'OPTION') {
       try {

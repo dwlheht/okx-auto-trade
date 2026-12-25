@@ -110,13 +110,21 @@ window.__ModuleLoader__.load({
     const FLOAT_DESIGN_W = 427;
     const FLOAT_MIN_SCALE = 0.58;    // 缩放下限：再小字就不好读了；极窄屏仍可拖动查看
     const ORDER_KEY = 'okx-float-order-v1'; // 拖拽排序的本地持久化（纯前端，不写配置）
-    const BOARDS_KEY = 'okx-float-boards-v1'; // 各盘板块「显示/隐藏」偏好（纯 UI，不碰交易循环/配置）
+    const BOARDS_KEY = 'okx-float-boards-v2'; // 各板块「显示/隐藏」偏好（纯 UI，不碰交易循环/配置）
+    const BOARD_KEYS = ['live', 'demo', 'contractGrid', 'contractMartingale', 'spotGrid', 'spotMartingale'];
+    // 右上角新增四个机器人板块默认不选中；实盘/模拟盘默认选中。
+    // 用 v2 key 隔离 v1 旧偏好（v1 里四个默认全开），避免老用户被旧值强行打开。
+    const DEFAULT_BOARDS = { live: true, demo: true, contractGrid: false, contractMartingale: false, spotGrid: false, spotMartingale: false };
 
     function loadBoards() {
       try {
         const a = JSON.parse(localStorage.getItem(BOARDS_KEY) || '{}');
-        return { live: a.live !== false, demo: a.demo !== false };
-      } catch (_) { return { live: true, demo: true }; }
+        const out = {};
+        for (const k of BOARD_KEYS) out[k] = typeof a[k] === 'boolean' ? a[k] : DEFAULT_BOARDS[k];
+        return out;
+      } catch (_) {
+        return { ...DEFAULT_BOARDS };
+      }
     }
     function loadOrder() {
       try { const a = JSON.parse(localStorage.getItem(ORDER_KEY) || '[]'); return Array.isArray(a) ? a : []; }
@@ -225,6 +233,7 @@ window.__ModuleLoader__.load({
       const [rows, setRows] = React.useState([]);       // 统一行（关注 ∪ 持仓，每行含行情 + 持仓字段，已按自定义顺序）
       const [quotes, setQuotes] = React.useState([]);   // 只有关注币的行情（两盘板块共用，位置按自定义顺序）
       const [orderTick, setOrderTick] = React.useState(0); // 行序变化时触发重渲染
+      const [market, setMarket] = React.useState(null); // /api/quotes 的 market 视图（四个机器人板块用）
       // 视口宽度：手机/窄屏下浮层等比缩放适配。DSH 主页面有 viewport width=device-width，
       // 手机浏览器内 window.innerWidth 是真实 CSS 像素屏宽，据此检测窄屏最可靠（比 UA 准）。
       const [vpW, setVpW] = React.useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1200));
@@ -252,8 +261,13 @@ window.__ModuleLoader__.load({
       const [dualPos, setDualPos] = React.useState({ live: emptyBucket(), demo: emptyBucket() });
       // 各盘板块「显示/隐藏」偏好（纯 UI：只决定浮层里显不显示该盘行情，不碰交易循环）。
       const [showBoard, setShowBoard] = React.useState(loadBoards);
-      // 两个板块都隐藏时的提示只显示 5 秒，之后自动收掉，避免一直占着一条空占位。
-      const shownCount = (showBoard.live ? 1 : 0) + (showBoard.demo ? 1 : 0);
+      // 机器人板块只显示有仓位的币种；未开仓时板块默认隐藏（不渲染）。
+      const botHasPos = (k) => {
+        const d = market && market[k];
+        return !!(d && Array.isArray(d.positions) && d.positions.length > 0);
+      };
+      // 全部板块都隐藏时的提示只显示 5 秒，之后自动收掉，避免一直占着一条空占位。
+      const shownCount = BOARD_KEYS.filter((k) => showBoard[k] && (k === 'live' || k === 'demo' || botHasPos(k))).length;
       const [bothHiddenHint, setBothHiddenHint] = React.useState(false);
       React.useEffect(() => {
         if (shownCount > 0) { setBothHiddenHint(false); return undefined; }
@@ -323,6 +337,7 @@ window.__ModuleLoader__.load({
           });
         setRows(sortByOrder(watched.concat(extra).slice(0, 50), orderRef.current));
         setQuotes(quotePool);
+        setMarket(q.market && typeof q.market === 'object' ? q.market : null);
       }, []);
 
       // 单独拉行情 + 持仓 + 程序仓位（供瞬时开关消息用）。
@@ -633,8 +648,14 @@ window.__ModuleLoader__.load({
         const isLong = pp.some((p) => /long/i.test(String(p.posSide)));
         const isShort = pp.some((p) => /short/i.test(String(p.posSide)));
         // 方向不再单独占一列文字：币名颜色就是方向信号——多=红 / 空=绿 / 无仓位=白。
+        // 机器人行（网格/马丁）：网格是中性策略用棕色；马丁按方向（多红/空绿）。
         // 同币种多空并存时展开成两行，每行只带自己那一条，所以这里不会再出现「双向」。
-        const posColor = !holding ? '#e8eaf0' : isLong ? '#f6465d' : '#2ebd85';
+        const isBotRow = !!r.botType;
+        const botGrid = /GRID$/.test(String(r.botType || ''));
+        const botSide = String(r.botPosSide || '').toLowerCase();
+        const posColor = isBotRow
+          ? (botGrid ? '#b07a45' : (botSide === 'short' ? '#2ebd85' : '#f6465d'))
+          : (!holding ? '#e8eaf0' : isLong ? '#f6465d' : '#2ebd85');
         // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（用户 2026-12-04 口径：倍数一样逐笔相加、
         // 倍数不一样换算成最终倍数）。后端 data_refresher 用开仓均价算好 principal（固定值、
         // 不随现价波动）；旧条目没该字段时退回 notionalUsd/lever 兜底；多空并存时累加。
@@ -662,17 +683,19 @@ window.__ModuleLoader__.load({
         // 价格监控行（无仓，__pos 为空）不显示标签。subPosId 仍用于 React key 区分多分仓。
         const isManual = /_m$/.test(modeKey);
         const srcTag = holding ? (isManual ? (zh ? '手动' : 'M') : (zh ? '程序' : 'P')) : '';
+        // 只有实盘/模拟盘板块的行可拖动排序；机器人板块是行情列表，不参与持仓排序。
+        const draggableRow = /^(live|demo)(_m)?$/.test(modeKey);
         const tooltip = holding
           ? pp.map((p) => `${p.instId} ${/long/i.test(String(p.posSide)) ? (zh ? '多' : 'L') : (zh ? '空' : 'S')} ${p.pos} 张 · ${zh ? '开仓' : 'avg'} ${pxFmt(p.avgPx)} · ${zh ? '名义' : 'notional'} ${fmt(p.notionalUsd ?? p.notional)} USDT${p.posId ? ` · ${zh ? '分仓' : 'pos'} ${p.posId}` : ''}`).join(' / ')
           : (isOpt
             ? (zh ? `${r.instId}\n期权买方权利金：价格以标的币计价（如 0.007 ETH/张）` : `${r.instId}\nOption premium priced in the underlying coin`)
-            : (zh ? '拖动排序' : 'drag to reorder'));
+            : (draggableRow ? (zh ? '拖动排序' : 'drag to reorder') : r.instId));
         return h('div', {
           key: modeKey + '|' + r.instId + '|' + (r.__side || '') + '|' + subPosId + '|' + idx,
-          draggable: true,
+          draggable: draggableRow,
           onDragStart: (e) => { rowDrag.current = idx; try { e.dataTransfer.effectAllowed = 'move'; } catch (_) {} },
           onDragOver: (e) => e.preventDefault(),
-          onDrop: onRowDropIn(modeKey)(idx),
+          onDrop: draggableRow ? onRowDropIn(modeKey)(idx) : undefined,
           title: tooltip,
           style: {
             display: 'grid',
@@ -682,14 +705,17 @@ window.__ModuleLoader__.load({
             // 右对齐的内容整体再左移。表头两处需保持一致。
             gridTemplateColumns: '144px 56px 48px 38px 62px 44px',
             gap: 3,
-            padding: '4px 10px', alignItems: 'center', cursor: 'grab',
+            padding: '4px 10px', alignItems: 'center', cursor: draggableRow ? 'grab' : 'default',
             fontFamily: FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
           },
         },
           h('span', {
             style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400 },
           }, dispName(r.instId),
-            srcTag ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .6 } }, srcTag) : null),
+            srcTag ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .6 } }, srcTag) : null,
+            Number(r.botLayers) > 0
+              ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .7, color: '#f0a020' } }, r.botLayers + (zh ? '层' : 'L'))
+              : null),
           h('span', { style: { textAlign: 'right' } }, fmt(r.last)),
           h('span', { style: { textAlign: 'right', color } }, pct(r.changePct)),
           h('span', { style: { textAlign: 'right', color: hasMargin ? '#c8ced8' : '#5a6270' } }, marginText),
@@ -700,6 +726,23 @@ window.__ModuleLoader__.load({
           h('span', { style: { textAlign: 'right', color: uplColor } }, holding ? (upl >= 0 ? '+' : '') + upl.toFixed(2) : '—')
         );
       };
+
+      // 交易范围标签已按用户要求从悬浮窗移除（交易范围只在设置页修改）。
+      // 表头行：实盘/模拟盘与机器人板块共用。
+      const tableHead = () => h('div', {
+        title: zh ? '拖动行可排序 · 红=持多 绿=持空' : 'drag rows · red=long green=short',
+        style: {
+          display: 'grid', gridTemplateColumns: '144px 56px 48px 38px 62px 44px',
+          gap: 3, padding: '4px 10px', opacity: .5, fontSize: 10,
+        },
+      },
+        h('span', { style: { textAlign: 'center' } }, zh ? '标的' : 'Symbol'),
+        h('span', { style: { textAlign: 'center' } }, zh ? '最新' : 'Last'),
+        h('span', { style: { textAlign: 'center' } }, zh ? '涨跌' : 'Chg'),
+        h('span', { style: { textAlign: 'center' } }, zh ? '本金' : 'Principal'),
+        h('span', { style: { textAlign: 'center' } }, zh ? '强平' : 'Liq'),
+        h('span', { style: { textAlign: 'center' } }, zh ? '浮盈' : 'UPL')
+      );
 
       // 单个板块：原头部样式 + 原列表样式，只把数据换成该盘的那一份。
       // 仓位显示口径由后端 config.view 决定（默认只显示程序仓；手动加仓已并入程序仓张数）。
@@ -739,22 +782,7 @@ window.__ModuleLoader__.load({
                   : h('span', { style: { opacity: .5 } }, '—')),
             )   // 关闭右侧 span
           ),    // 关闭头部 div
-          isFirst
-            ? h('div', {
-                title: zh ? '拖动行可排序 · 红=持多 绿=持空' : 'drag rows · red=long green=short',
-                style: {
-                  display: 'grid', gridTemplateColumns: '144px 56px 48px 38px 62px 44px',
-                  gap: 3, padding: '4px 10px', opacity: .5, fontSize: 10,
-                },
-              },
-                h('span', { style: { textAlign: 'center' } }, zh ? '标的' : 'Symbol'),
-                h('span', { style: { textAlign: 'center' } }, zh ? '最新' : 'Last'),
-                h('span', { style: { textAlign: 'center' } }, zh ? '涨跌' : 'Chg'),
-                h('span', { style: { textAlign: 'center' } }, zh ? '本金' : 'Principal'),
-                h('span', { style: { textAlign: 'center' } }, zh ? '强平' : 'Liq'),
-                h('span', { style: { textAlign: 'center' } }, zh ? '浮盈' : 'UPL')
-              )
-            : null,
+          isFirst ? tableHead() : null,
           // 程序仓列表（子区块小标题按要求删掉；未持仓不显示，空仓时不渲染占位文字）
           h('div', { style: { padding: '2px 0 6px' } },
             progList.map((r, idx) => rowNode(r, idx, modeKey))),
@@ -767,11 +795,47 @@ window.__ModuleLoader__.load({
         );
       };
 
+      // 机器人板块（合约网格/合约马丁格尔/现货网格/现货马丁格尔）：
+      // 只显示「有仓位」的币种（来自 /api/quotes 的 positions，实盘+模拟盘两盘合并），
+      // 未开仓时板块默认隐藏（由 shown 过滤，不渲染）；只读，不参与持仓排序。
+      const botBoard = (key, meta, isFirst) => {
+        const d = (market && market[key]) || { positions: [] };
+        const list = Array.isArray(d.positions) ? d.positions : [];
+        if (!list.length) return null;
+        return h('div', {
+          key,
+          style: isFirst ? boardStyle : { ...boardStyle, marginTop: 8 },
+        },
+          h('div', {
+            onPointerDown: onFloatDragStart,
+            onDoubleClick: () => setPos({ x: null, y: 96 }),
+            style: headStyle,
+          },
+            h('span', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, letterSpacing: '.3px' } },
+              h('span', {
+                style: { padding: '1px 6px', background: meta.bg, borderRadius: 3, color: meta.accent, fontSize: 10, fontWeight: 700, whiteSpace: 'nowrap' },
+              }, meta.label),
+              h('span', { style: { fontSize: 11, opacity: .8 } }, `· ${list.length}`)),
+            h('span', {
+              style: { fontSize: 11, opacity: d.enabled === false ? .9 : .55, color: d.enabled === false ? '#f0a020' : '#c8ced8', whiteSpace: 'nowrap' },
+            }, d.enabled === false ? (zh ? '未启用' : 'Off') : (zh ? '已启用' : 'On')),
+          ),
+          isFirst ? tableHead() : null,
+          h('div', { style: { padding: '2px 0 6px' } },
+            list.map((r, idx) => rowNode({ ...r, __pos: [] }, idx, key))),
+        );
+      };
+
       const BOARD_META = {
         live: { label: zh ? '实盘' : 'Live', accent: '#f6465d', bg: 'rgba(246,70,93,.18)' },
         demo: { label: zh ? '模拟盘' : 'Demo', accent: '#4a9eff', bg: 'rgba(74,158,255,.18)' },
+        // 板块文字颜色按用户要求：合约网格黄 / 合约马丁格尔浅黄 / 现货网格亮灰蓝紫 / 现货马丁格尔亮灰紫（黑底清晰可读）。
+        contractGrid: { label: zh ? '合约网格' : 'Swap Grid', accent: '#f0b90b', bg: 'rgba(240,185,11,.16)' },
+        contractMartingale: { label: zh ? '合约马丁格尔' : 'Swap Martingale', accent: '#f5e6a8', bg: 'rgba(245,230,168,.16)' },
+        spotGrid: { label: zh ? '现货网格' : 'Spot Grid', accent: '#9fb4ff', bg: 'rgba(159,180,255,.16)' },
+        spotMartingale: { label: zh ? '现货马丁格尔' : 'Spot Martingale', accent: '#c8a2ff', bg: 'rgba(200,162,255,.16)' },
       };
-      // 纯显示开关：只切换该盘板块在浮层里显不显示，完全不碰后台交易循环/配置。
+      // 纯显示开关：只切换该板块在浮层里显不显示，完全不碰后台交易循环/配置。
       // 偏好存 localStorage（下次刷新仍保持），刷新/重启都不影响真实交易。
       const toggleBoard = (pid) => {
         setShowBoard((s) => {
@@ -780,23 +844,28 @@ window.__ModuleLoader__.load({
           return next;
         });
       };
-      // 控制栏常驻：实盘/模拟盘各一个单字开关（「实」「虚」），只控制板块显隐，不动交易。
+      // 控制栏常驻：每个板块一个按钮，只控制板块显隐，不动交易。
+      const CTRL_LABEL = {
+        live: zh ? '实' : 'Live', demo: zh ? '虚' : 'Demo',
+        contractGrid: zh ? '合网' : 'CG', contractMartingale: zh ? '合马' : 'SM',
+        spotGrid: zh ? '现网' : 'SG', spotMartingale: zh ? '现马' : 'SM',
+      };
       const ctrlBtn = (pid) => {
         const meta = BOARD_META[pid];
         const visible = !!showBoard[pid];
         return h('button', {
           key: pid,
-          title: `${meta.label} · ${visible ? (zh ? '点击隐藏该盘行情（不影响交易）' : 'click to hide (trading unaffected)') : (zh ? '点击显示该盘行情' : 'click to show')}`,
+          title: `${meta.label} · ${visible ? (zh ? '点击隐藏该板块（不影响交易）' : 'click to hide (trading unaffected)') : (zh ? '点击显示该板块' : 'click to show')}`,
           onClick: () => toggleBoard(pid),
           style: {
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-            minWidth: 22, padding: '2px 6px', borderRadius: 4, cursor: 'pointer',
-            font: '11px/16px ' + FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
+            minWidth: 20, padding: '2px 4px', borderRadius: 4, cursor: 'pointer',
+            font: '10px/16px ' + FONT_FAMILY, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
             background: visible ? meta.bg : 'transparent',
             border: '1px solid ' + (visible ? meta.accent : '#2b323d'),
             color: meta.accent,
           },
-        }, zh ? (pid === 'live' ? '实' : '虚') : meta.label);
+        }, CTRL_LABEL[pid] || meta.label);
       };
       const feedText = buildFeedText(feed);
       const feedEmpty = feed && Array.isArray(feed.selected) && feed.selected.length === 0
@@ -833,18 +902,21 @@ window.__ModuleLoader__.load({
                   ? h('span', { style: { display: 'inline-block', whiteSpace: 'nowrap', paddingLeft: '100%', fontSize: 14, lineHeight: '20px', fontWeight: 700, color: '#ffffff', animation: `okx-feed-mq ${feedDur}s linear infinite`, willChange: 'transform' } }, feedText)
                   : h('span', { style: { fontSize: 12, opacity: .8, whiteSpace: 'nowrap' } }, feedEmpty)),
             ),
-            h('span', { style: { display: 'flex', gap: 4, flexShrink: 0, marginLeft: 'auto' } }, ['live', 'demo'].map(ctrlBtn)),
+            h('span', { style: { display: 'flex', gap: 4, flexShrink: 0, marginLeft: 'auto' } }, BOARD_KEYS.map(ctrlBtn)),
           );
       // 按显示偏好渲染板块（纯 UI），与后台交易是否运行无关。
-      const shown = ['live', 'demo'].filter((k) => showBoard[k]);
+      // 机器人板块未开仓（positions 为空）时默认隐藏，不占位。
+      const shown = BOARD_KEYS.filter((k) => showBoard[k] && (k === 'live' || k === 'demo' || botHasPos(k)));
       return h('div', { 'data-okx-float': '1', style: { ...boxStyle, ...(collapsed ? { width: 'fit-content' } : {}) } },
         h('style', null, '@keyframes okx-feed-mq{0%{transform:translateX(0)}100%{transform:translateX(-100%)}}'),
         controlBar,
         collapsed ? null : (
           shown.length === 0
             ? (bothHiddenHint ? null : h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
-                zh ? '两个板块都已隐藏（交易不受影响）' : 'Both boards hidden (trading unaffected)'))
-            : shown.map((k, i) => board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0))
+                zh ? '全部板块都已隐藏（交易不受影响）' : 'All boards hidden (trading unaffected)'))
+            : shown.map((k, i) => (k === 'live' || k === 'demo')
+                ? board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0)
+                : botBoard(k, BOARD_META[k], i === 0))
         ),
       );
     }
