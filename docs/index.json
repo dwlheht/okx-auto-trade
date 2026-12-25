@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "3.1.0",
+          "publishTimestamp": 1798192260,
+          "changelog": "中版本更新：①20 多天策略与风险档位回溯整改：三档风控做出梯度（激进 3.0/8.2/7%、平衡 3.2/8.5/6%、稳健 3.3/9.0/5%），slAtrMaxPct 与本档止损对齐（ATR 只收紧不放宽，默认关闭）；②整改 ema-trend-pullback 激进档 pullbackRsi 55→50、dual-ma-cross 三档统一 8/40+adxMin28；③停用 bollinger-reversion、rsi-extreme（界面不显示新选、接口拒绝新选，已有配置仍可运行）；④设置菜单改为五项（盯盘看板/系统设置/风险控制/实盘设置/事件流水），策略选择与风险档位整体移入「风险控制」；⑤新增 docs/STRATEGY_REVIEW_2026-12-25.md 回溯评估报告与 engine/_test_ui_tabs.mjs 回归测试，README 11×3 参数表重生成。交易安全边界未放宽。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "2a4ca8e592d6b05f477f16f98495cd7b8d9ca792"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "3.0.0",
           "publishTimestamp": 1798186780,
           "changelog": "大版本更新：①新增四个程序内机器人交易范围（合约网格/合约马丁格尔/现货网格/现货马丁格尔），与原有四类技术类型并列多选，走同一条下单链路与全部风控/预算闸；②悬浮窗新增四个机器人板块，右上角「合网/合马/现网/现马」四按钮默认不选中、未开仓隐藏、只显示有仓位币种，现货网格/现货马丁格尔文字改为黑底清晰的亮灰蓝紫 #9fb4ff / 亮灰紫 #c8a2ff；③盯盘「我的仓位」币种后去掉 # 分仓短号（内部 posId 保留用于对账/平仓）；④交易范围虚线框按当前勾选动态显示八种类型完整介绍；⑤合约 SWAP 设为必选、不能取消勾选（界面拦截 + 后端强制保留）。交易安全边界未放宽。",
