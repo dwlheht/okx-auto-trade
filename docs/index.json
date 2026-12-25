@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "3.2.0",
+          "publishTimestamp": 1798192753,
+          "changelog": "中版本更新：悬浮窗控制栏布局重构。①去掉悬浮窗时间（移除 BeijingClock 组件与每秒刷新）；②「显示行情」右侧滚动播报改为带边框、浅底色的独立滚动窗口，宽度 114px→193px；③滚动窗口右侧六个板块按钮（实/虚/合网/合马/现网/现马）继续压缩间距并右对齐（gap 4→2、内边距 2px 4px→1px 3px、最小宽 20→18、justifyContent flex-end），按钮组宽度 180px→158px；同步 README 与设置页文案。纯显示改动，交易安全边界、风控闸、预算与下单逻辑未动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "e742b013b9887e9fca629ac6e3089db09a0cd752"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "3.1.0",
           "publishTimestamp": 1798192260,
           "changelog": "中版本更新：①20 多天策略与风险档位回溯整改：三档风控做出梯度（激进 3.0/8.2/7%、平衡 3.2/8.5/6%、稳健 3.3/9.0/5%），slAtrMaxPct 与本档止损对齐（ATR 只收紧不放宽，默认关闭）；②整改 ema-trend-pullback 激进档 pullbackRsi 55→50、dual-ma-cross 三档统一 8/40+adxMin28；③停用 bollinger-reversion、rsi-extreme（界面不显示新选、接口拒绝新选，已有配置仍可运行）；④设置菜单改为五项（盯盘看板/系统设置/风险控制/实盘设置/事件流水），策略选择与风险档位整体移入「风险控制」；⑤新增 docs/STRATEGY_REVIEW_2026-12-25.md 回溯评估报告与 engine/_test_ui_tabs.mjs 回归测试，README 11×3 参数表重生成。交易安全边界未放宽。",
