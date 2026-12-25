@@ -49,21 +49,31 @@ t('11 个策略 × 3 档 = 33 行 matrix 且含风控字段', () => {
     assert.ok(Number.isFinite(r.riskPerTradePct), 'riskPerTradePct');
   }
 });
-t('riskPreset 三档单调收紧（仓位/杠杆递减，单笔风险统一6%不递增）', () => {
+t('riskPreset 三档梯度（2026-12-25 回溯整改：仓位/杠杆/单笔风险递减，止损/止盈递增）', () => {
   const ps = TIER_IDS.map((t) => riskPreset(t));
   for (let i = 1; i < ps.length; i++) {
     assert.ok(ps[i].positionPct < ps[i - 1].positionPct, `positionPct 档位 ${i} 未收紧`);
     assert.ok(ps[i].leverage < ps[i - 1].leverage, `leverage 档位 ${i} 未收紧`);
-    // 单笔风险 2026-12-03 起三档统一 6%（用户要求），只要求不递增即可。
-    assert.ok(ps[i].riskPerTradePct <= ps[i - 1].riskPerTradePct, `riskPerTradePct 档位 ${i} 不应递增`);
-    assert.equal(ps[i].riskPerTradePct, 6, `riskPerTradePct 档位 ${i} 应为统一的 6%`);
-    // 止损/止盈各档统一：实测（210 天 15m × 5 币网格扫描）策略有效止损区间由行情周期决定，
-    // 与档位无关（3.0~3.2%），线性拉大反而让六个档落进亏损区。档位差异改由
-    // 仓位/杠杆/单笔风险/落袋节奏体现。
-    assert.equal(ps[i].stopLossPct, ps[i - 1].stopLossPct, `stopLossPct 档位 ${i} 应与前档一致（统一出场规则）`);
-    assert.equal(ps[i].takeProfitPct, ps[i - 1].takeProfitPct, `takeProfitPct 档位 ${i} 应与前档一致（统一出场规则）`);
+    assert.ok(ps[i].riskPerTradePct < ps[i - 1].riskPerTradePct, `riskPerTradePct 档位 ${i} 应严格递减`);
+    assert.ok(ps[i].stopLossPct > ps[i - 1].stopLossPct, `stopLossPct 档位 ${i} 应严格递增（越保守止损越紧）`);
+    assert.ok(ps[i].takeProfitPct > ps[i - 1].takeProfitPct, `takeProfitPct 档位 ${i} 应严格递增`);
+  }
+  // 单笔风险上限不超过 7%（2026-12-03 起由 9/6/3 → 统一 6%，2026-12-25 温和梯度 7/6/5）
+  assert.ok(ps[0].riskPerTradePct <= 7, '激进档单笔风险不得超过 7%');
+  for (const p of ps) {
+    const rr = p.takeProfitPct / p.stopLossPct;
+    assert.ok(rr >= 2.5 && rr <= 2.9, `盈亏比应在 2.5~2.9，实际 ${rr.toFixed(2)}`);
+    // ATR 止损只收紧不放宽：slAtrMaxPct 不得超过本档固定止损，防止 computeSize 风险基数失真
+    assert.ok(p.slAtrMult >= 0, 'slAtrMult 不得为负');
+    assert.ok(p.slAtrMinPct > 0 && p.slAtrMaxPct <= p.stopLossPct,
+      'slAtrMaxPct 必须 ≤ 本档 stopLossPct（ATR 只收紧不放宽）');
   }
   assert.equal(ps[0].circuitBreaker, true);
+});
+t('2026-12-25 回溯停用两个均值回归策略：保留定义、标记 disabled', () => {
+  const off = STRATEGIES.filter((s) => s.status === 'disabled').map((s) => s.id);
+  assert.deepEqual(off, ['bollinger-reversion', 'rsi-extreme']);
+  assert.equal(STRATEGIES.length, 11, '停用不等于删除，仍保持 11 策略');
 });
 t('riskPreset 两段止盈：越保守触发越早、第一段统一平 70%', () => {
   const ps = TIER_IDS.map((t) => riskPreset(t));

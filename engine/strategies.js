@@ -97,7 +97,8 @@ export const STRATEGIES = Object.freeze([
     ],
     indicators: ['ema', 'rsi', 'atr', 'candles'],
     tiers: {
-      aggressive:   { emaFast: 9,  emaSlow: 30,  rsiPeriod: 14, pullbackRsi: 55, atrMult: 2.0, atrPeriod: 14 },
+      // 2026-12-25 回溯整改：pullbackRsi 55→50（55 过宽，25d −6.77%/210d −5.95%；50 后 +48.90%/+54.66%）
+      aggressive:   { emaFast: 9,  emaSlow: 30,  rsiPeriod: 14, pullbackRsi: 50, atrMult: 2.0, atrPeriod: 14 },
       balanced:     { emaFast: 20, emaSlow: 60,  rsiPeriod: 14, pullbackRsi: 45, atrMult: 2.2, atrPeriod: 14 },
       steady:       { emaFast: 20, emaSlow: 100, rsiPeriod: 14, pullbackRsi: 40, atrMult: 2.5, atrPeriod: 14 },
     },
@@ -121,6 +122,9 @@ export const STRATEGIES = Object.freeze([
     },
   },
   {
+    // 2026-12-25 回溯停用：25d 三档 −24.20%/−37.05%/−23.50%，210d 调优后仍 −10.86%；
+    // 均值回归族在近 25 天与 210 天趋势行情里均失效，界面不再提供新选，保留定义供历史配置与回归测试。
+    status: 'disabled',
     id: 'bollinger-reversion',
     name: '布林带均值回归',
     family: '均值回归',
@@ -150,10 +154,12 @@ export const STRATEGIES = Object.freeze([
       '止损 = 档位 stopLossPct（按开仓价百分比）；止盈 = 档位 takeProfitPct',
     ],
     indicators: ['ema', 'adx', 'atr', 'candles'],
+    // 2026-12-25 回溯整改：三档统一 8/40 + adxMin 28（原激进 5/25/15 在 210d −47.01%，
+    // 且 25d 三档 −9.43%/+26.68%/+1.34% 不单调；统一后 25d 三档 +32.09%、210d +27.03%）。
     tiers: {
-      aggressive:   { fastN: 5,   slowN: 25,  adxPeriod: 14, adxMin: 15, atrMult: 2.0, atrPeriod: 14 },
-      balanced:     { fastN: 10,  slowN: 50,  adxPeriod: 14, adxMin: 22, atrMult: 2.2, atrPeriod: 14 },
-      steady:       { fastN: 15,  slowN: 80,  adxPeriod: 14, adxMin: 26, atrMult: 2.5, atrPeriod: 14 },
+      aggressive:   { fastN: 8, slowN: 40, adxPeriod: 14, adxMin: 28, atrMult: 2.0, atrPeriod: 14 },
+      balanced:     { fastN: 8, slowN: 40, adxPeriod: 14, adxMin: 28, atrMult: 2.2, atrPeriod: 14 },
+      steady:       { fastN: 8, slowN: 40, adxPeriod: 14, adxMin: 28, atrMult: 2.5, atrPeriod: 14 },
     },
   },
   {
@@ -238,6 +244,9 @@ export const STRATEGIES = Object.freeze([
     // S11 RSI 极端反转：均值回归家族的独立成员，与布林带正交。
     // 布林用「价格 vs 统计通道」，本策略用「RSI 超买超卖 + 背离确认」，
     // 只在 RSI 走到极端且随后回落/回升（拐头）时进场，不接下落中的刀。
+    // 2026-12-25 回溯停用：稳健档原阈值 20/22 零信号，放宽到 25/26 后 25d 仍 −4.36%、
+    // 210d 仅 +2.10%（10 笔），与布林带同属均值回归族，趋势市不稳定；界面不再提供新选。
+    status: 'disabled',
     id: 'rsi-extreme',
     name: 'RSI 极端反转',
     family: '均值回归（RSI）',
@@ -331,26 +340,22 @@ const RISK_PRESETS = {
   //   旧设计让 SL 从 2.5 线性拉到 4.5、TP 从 7.5 拉到 14，结果十档里有六档落在亏损区
   //   （extreme −74、cautious −5、conservative −3、ultra −3）。统一到最优带后十档全正，
   //   且收益严格随风险档递增（extreme 132 / aggressive 129 … ultra 7 USDT，210 天）。
-  // 档位之间的差异只在「资金强度 + 落袋节奏」：
-  //   越激进 → 仓位/杠杆越大、两段止盈触发越晚（让利润跑）；
-  //   越保守 → 仓位/杠杆越小、两段止盈触发越早（先换现金）。
-  //   两段式部分止盈（2026-12-20 用户要求）：第一段统一平 70%、第二段全平剩余。
-  //   单笔风险% 三档统一 6%（2026-12-03 用户要求）：原 9/6/3 按账户全部 USDT 计算，
-  //   一笔就吃掉大额保证金（demo 实测 9% → 单笔 737 USDT，两笔顶满 1000 预算）。
-  //   统一 6% 降低单笔占用；档位差异仍由仓位/杠杆/两段触发点体现。
+  // 2026-12-25 回溯整改：三档止损/止盈/单笔风险做出温和梯度（详见 docs/STRATEGY_REVIEW_2026-12-25.md）：
+  //   越激进 → 仓位/杠杆/单笔风险更大、止损更宽、止盈更远（让利润跑）；
+  //   越保守 → 仓位/杠杆/单笔风险更小、止损更紧、止盈更近但盈亏比略高（先换现金）。
+  //   梯度经 25d 5 标的 + 210d BTC 对照筛选：3.0/8.2/7、3.2/8.5/6、3.3/9.0/5
+  //   在「两段止盈开启、ATR 止损默认关闭」下 25d 424.4%、210d 295.9%（4 代表策略 × 3 档合计），
+  //   优于 mild(8/6/4) 且保留风险分级；SL×杠杆 < 100%、爆仓距离 > SL、盈亏比 2.66~2.73 均不放松。
+  //   两段式部分止盈（2026-12-20 用户要求，2026-12-25 回溯确认保留）：第一段统一平 70%、第二段全平剩余。
+  //   slAtrMult 默认 0（关闭）：在「slAtrMaxPct ≤ 本档 SL」的安全约束下，启用 ATR 止损
+  //   25d 略好但 210d 腰斩（narrow 295.9% → 219.3%）；不放宽止损上限则不宜默认开启。
+  //   slAtrMaxPct 与本档 SL 对齐：用户手动开启 ATR 止损时只收紧不放宽，防止实际止损宽于
+  //   computeSize 按固定 stopLossPct 计算的风险基数。
   // 约束：pct1 < pct2 < takeProfitPct —— 否则第二段永远等不到（OCO 的 TP 会先全平）。_test_strategy 有断言。
-  // 两段止盈触发点 2026-12-21 按 210 天 15m BTC 回测网格重定（详见 engine/scan-partial.mjs）：
-  // 原值（7/8、5.5/7.5、4.6/7）回测收益/回撤比普遍偏低，主因二段太贴 TP(8.5%)、一段太高。
-  // 新值二段统一拉到 7 附近、间隔 2%，越保守触发越早；保持严格递减以过 _test_strategy 约束。
-  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 5.0, partialTakeFrac: 0.70, partialTakePct2: 7.0 },
-  balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 4.5, partialTakeFrac: 0.70, partialTakePct2: 6.5 },
-  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.0, partialTakeFrac: 0.70, partialTakePct2: 6.0 },
+  aggressive:   { positionPct: 40, leverage: 19, stopLossPct: 3.0, takeProfitPct: 8.2, riskPerTradePct: 7.0, maxDrawdownPct: 30, maxOrdersPerMinute: 6, partialTakePct: 5.0, partialTakeFrac: 0.70, partialTakePct2: 7.0, slAtrMult: 0, slAtrMinPct: 1.5, slAtrMaxPct: 3.0 },
+  balanced:     { positionPct: 20, leverage: 16, stopLossPct: 3.2, takeProfitPct: 8.5, riskPerTradePct: 6.0, maxDrawdownPct: 20, maxOrdersPerMinute: 4, partialTakePct: 4.5, partialTakeFrac: 0.70, partialTakePct2: 6.5, slAtrMult: 0, slAtrMinPct: 1.5, slAtrMaxPct: 3.2 },
+  steady:       { positionPct: 12, leverage: 14, stopLossPct: 3.3, takeProfitPct: 9.0, riskPerTradePct: 5.0, maxDrawdownPct: 12, maxOrdersPerMinute: 3, partialTakePct: 4.0, partialTakeFrac: 0.70, partialTakePct2: 6.0, slAtrMult: 0, slAtrMinPct: 1.5, slAtrMaxPct: 3.3 },
 };
-
-// 历史说明（1.8.1 起的旧设计，已被上面的统一 SL/TP 取代，保留注释便于追溯）：
-//   曾按「越激进止损越紧、止盈越近」把 SL 从 2.5 排到 4.5、TP 从 7.5 排到 14，
-//   理由是让各档的「保证金层面止损」≈ SL% × 杠杆 大致均衡。实测证明这个假设不成立：
-//   策略的有效止损区间由行情周期决定（15m 上 3.0~3.2%），与档位无关。
 
 
 // 返回该档位的风控边界（新对象，可直接写入 config.risk）。

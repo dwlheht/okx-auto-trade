@@ -1835,6 +1835,9 @@ function strategyCatalog() {
         partialTakePct: rp.partialTakePct,
         partialTakePct2: rp.partialTakePct2,
         partialTakeFrac: rp.partialTakeFrac,
+        slAtrMult: rp.slAtrMult,
+        slAtrMinPct: rp.slAtrMinPct,
+        slAtrMaxPct: rp.slAtrMaxPct,
         riskPerTradePct: rp.riskPerTradePct,
         maxDrawdownPct: rp.maxDrawdownPct,
         maxOrdersPerMinute: rp.maxOrdersPerMinute,
@@ -1845,6 +1848,7 @@ function strategyCatalog() {
       id: s.id,
       name: s.name,
       family: s.family,
+      status: s.status || 'active',
       market: s.market,
       logic: s.logic,
       indicators: s.indicators,
@@ -1866,7 +1870,9 @@ function strategyCatalog() {
 function applyPreset(body) {
   const strategyId = String(body?.strategyId || '');
   const tier = normalizeTierId(String(body?.tier || ''));
-  if (!strategyById(strategyId)) throw new Error(`未知策略：${strategyId}（可选 ${STRATEGIES.map((s) => s.id).join(' / ')}）`);
+  const chosen = strategyById(strategyId);
+  if (!chosen) throw new Error(`未知策略：${strategyId}（可选 ${STRATEGIES.map((s) => s.id).join(' / ')}）`);
+  if (chosen.status === 'disabled') throw new Error(`策略已停用（2026-12-25 回溯评估）：${chosen.name}（${strategyId}），请改选其他策略`);
   if (!TIER_IDS.includes(tier)) throw new Error(`未知档位：${tier}（可选 ${TIER_IDS.join(' / ')}）`);
 
   const c = structuredClone(readConfig());

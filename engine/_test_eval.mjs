@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { evaluateWithCandles, resetSignalState, reconcileSignalState } from './strategy.js';
 import { defaultConfig } from './config.js';
-import { riskPreset } from './strategies.js';
+import { riskPreset, STRATEGIES } from './strategies.js';
 import { strategyFit, regimeOf } from './regime.js';
 import {
   shareRole, readSharedDecisions, writeSharedDecisions, forcedDecisionOf,
@@ -212,7 +212,15 @@ t('单边趋势里不接刀（ADX 高于上限 → 无信号）', () => {
 });
 
 console.log('\n[S5] 双均线交叉');
-t('金叉 → buy / long', () => {
+// 2026-12-25 整改后 dual-ma-cross 默认 8/40 + adxMin=28；合成行情长度按原 10/50 构造，
+// 此处临时恢复原测试参数以专测交叉方向与理由，测完立刻还原（不污染生产预设）。
+function withDualMaAdx(fn) {
+  const dm = STRATEGIES.find((s) => s.id === 'dual-ma-cross');
+  const orig = { ...dm.tiers.balanced };
+  Object.assign(dm.tiers.balanced, { fastN: 10, slowN: 50, adxMin: 22 });
+  try { return fn(); } finally { Object.assign(dm.tiers.balanced, orig); }
+}
+t('金叉 → buy / long', () => withDualMaAdx(() => {
   const c = mkConfig('dual-ma-cross');
   const cs = ramp(150, -0.5, 40, 1.5, 125); // 先跌，再转涨
   const r = evaluateWithCandles(c, { instId: 'TEST-USDT-SWAP', instType: 'SWAP', sector: '测试' },
@@ -221,8 +229,8 @@ t('金叉 → buy / long', () => {
   assert.equal(r.signal.side, 'buy');
   assert.equal(r.signal.posSide, 'long');
   assert.ok(/金叉/.test(r.signal.reason) && /ADX/.test(r.signal.reason));
-});
-t('死叉 → sell / short', () => {
+}));
+t('死叉 → sell / short', () => withDualMaAdx(() => {
   const c = mkConfig('dual-ma-cross');
   const cs = ramp(150, 0.5, 60, -1.5, 50); // 先涨，再转跌
   const r = evaluateWithCandles(c, { instId: 'TEST-USDT-SWAP', instType: 'SWAP', sector: '测试' },
@@ -231,7 +239,7 @@ t('死叉 → sell / short', () => {
   assert.equal(r.signal.side, 'sell');
   assert.equal(r.signal.posSide, 'short');
   assert.ok(/死叉/.test(r.signal.reason));
-});
+}));
 t('来回震荡没有交叉 → 无信号（不硬凑）', () => {
   const c = mkConfig('dual-ma-cross');
   const r = evaluateWithCandles(c, { instId: 'TEST-USDT-SWAP', instType: 'SWAP', sector: '测试' },

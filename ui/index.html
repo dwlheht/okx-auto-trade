@@ -285,8 +285,9 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
 
 <nav>
   <button class="on" data-tab="board">盯盘看板</button>
-  <button data-tab="config">配置</button>
-  <button data-tab="live">实盘</button>
+  <button data-tab="system">系统设置</button>
+  <button data-tab="risk">风险控制</button>
+  <button data-tab="live">实盘设置</button>
   <button data-tab="events">事件流水</button>
 </nav>
 
@@ -350,8 +351,8 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   </div>
 </section>
 
-<!-- ============ 配置 ============ -->
-<section class="tab" id="tab-config">
+<!-- ============ 系统设置 ============ -->
+<section class="tab" id="tab-system">
   <div class="card">
     <h2>外观 <span class="hint">立即生效</span></h2>
     <div class="row" style="align-items:center">
@@ -426,6 +427,16 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="note" style="margin-top:8px" id="focusNote">勾选即关注；纳入交易范围的类型会参与自动买卖；现货只做多、期权仅买方；都空 = 零下单。</div>
   </div>
 
+  <details class="card" id="rawCard">
+    <summary>原始配置 <span class="hint">直接编辑 config.json</span></summary>
+    <textarea id="f_raw" spellcheck="false" style="min-height:200px;margin-top:12px"></textarea>
+    <div class="note" style="margin-top:6px">改这里存整份 JSON；分区表单只覆盖对应字段</div>  </details>
+
+  <div class="msg" id="cfgMsg"></div>
+</section>
+
+<!-- ============ 风险控制 ============ -->
+<section class="tab" id="tab-risk">
   <div class="card">
     <h2>策略选择 <span class="hint">十一选一</span></h2>
     <div class="note" id="regimeHint" style="margin-bottom:10px"></div>
@@ -489,15 +500,10 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="msg" id="aiTestMsg"></div>
   </div>
 
-  <details class="card" id="rawCard">
-    <summary>原始配置 <span class="hint">直接编辑 config.json</span></summary>
-    <textarea id="f_raw" spellcheck="false" style="min-height:200px;margin-top:12px"></textarea>
-    <div class="note" style="margin-top:6px">改这里存整份 JSON；分区表单只覆盖对应字段</div>  </details>
-
-  <div class="msg" id="cfgMsg"></div>
+  <div class="msg" id="riskMsg"></div>
 </section>
 
-<!-- ============ 实盘 ============ -->
+<!-- ============ 实盘设置 ============ -->
 <section class="tab" id="tab-live">
   <div class="card">
     <h2>启用前检查 <span class="hint">全绿才能启用</span>
@@ -833,16 +839,24 @@ if(window.matchMedia){
   else if(mq.addListener) mq.addListener(onSys);
 }
 
-// 配置页里任何用户输入/改动都算「有未保存的编辑」：
+// 系统设置 / 风险控制两页里任何用户输入/改动都算「有未保存的编辑」：
 // 自动刷新此时只更新状态胶囊，不覆盖表单（否则刚点选的策略/档位会被冲掉）。
-document.getElementById('tab-config').addEventListener('input', (e) => {
+function onCfgFormEdit(e){
   markDirty();
   if (e.target && e.target.id === 'f_raw') RAW_EDITED = true;
-});
-document.getElementById('tab-config').addEventListener('change', (e) => {
-  markDirty();
-  if (e.target && e.target.id === 'f_raw') RAW_EDITED = true;
-});
+}
+for(const tabId of ['tab-system','tab-risk']){
+  const el = document.getElementById(tabId);
+  if(el){
+    el.addEventListener('input', onCfgFormEdit);
+    el.addEventListener('change', onCfgFormEdit);
+  }
+}
+// 自动保存反馈同时显示在「系统设置」与「风险控制」页，避免在当前页看不到结果。
+function showSaveMsg(txt, ok){
+  showMsg('cfgMsg', txt, ok);
+  showMsg('riskMsg', txt, ok);
+}
 // 原始配置卡片展开时兜底回填：状态加载时序/空值导致 textarea 空白时立即补上当前配置
 const rawCardEl = document.getElementById('rawCard');
 if (rawCardEl) rawCardEl.addEventListener('toggle', () => {
@@ -1444,7 +1458,8 @@ function renderStrategyPick(){
   const fitTxt = { good:'适配', poor:'不适用', neutral:'中性' };
   // 策略卡
   const box = document.getElementById('stratCards');
-  if(box) box.innerHTML = (STRAT_CAT.strategies||[]).map(s=>{
+  // 2026-12-25 回溯停用的策略（status='disabled'）不出现在新选列表；已有配置仍可运行与查看。
+  if(box) box.innerHTML = (STRAT_CAT.strategies||[]).filter(s=>s.status!=='disabled').map(s=>{
     const f = fitOf[s.id];
     const badge = f ? `<span class="fit ${f.fit}">${fitTxt[f.fit]||'中性'}</span>` : '';
     const rn = (f && f.fit !== 'neutral' && f.reason) ? `<div class="regime-note">${esc(f.reason)}</div>` : '';
@@ -1465,8 +1480,9 @@ function renderStrategyPick(){
   const tbox = document.getElementById('tierBtns');
   const curS = (STRAT_CAT.strategies||[]).find(x=>x.id===SEL_STRAT);
   if(tbox) tbox.innerHTML = (STRAT_CAT.tiers||[]).map(t=>{
+    const atr = t.slAtrMult>0 ? ` · ATR止损 ${t.slAtrMult}×ATR(${t.slAtrMinPct}~${t.slAtrMaxPct}%)` : '';
     const tail = t.positionPct!=null
-      ? `${t.positionPct}% · ${t.leverage}x · 止损${t.stopLossPct}% · 止盈${t.takeProfitPct}% · 两段${t.partialTakePct}/${t.partialTakePct2}%`
+      ? `${t.positionPct}% · ${t.leverage}x · 止损${t.stopLossPct}% · 止盈${t.takeProfitPct}% · 两段${t.partialTakePct}/${t.partialTakePct2}%${atr}`
       : esc(t.desc||'');
     return `<div class="tbtn ${SEL_TIER===t.id?'on':''}" onclick="selectTier('${esc(t.id)}')">
       <div class="tn">${esc(t.name)}</div><div class="tv">${tail}</div></div>`;
@@ -1491,7 +1507,7 @@ function renderDerivedNote(){
   if(!el) return;
   const tier = (STRAT_CAT?.tiers||[]).find(t=>t.id===SEL_TIER);
   el.textContent = tier
-    ? `「${tier.name}」单笔名义上限 = 权益 × 仓位% × 杠杆 · 单笔风险 ${tier.riskPerTradePct}% · 止损 ${tier.stopLossPct}% · 两段止盈 ${tier.partialTakePct}/${tier.partialTakePct2}%（第一段平 ${Math.round((tier.partialTakeFrac||0)*100)}%）· 最大回撤 ${tier.maxDrawdownPct}% · 每分钟上限 ${tier.maxOrdersPerMinute}`
+    ? `「${tier.name}」单笔名义上限 = 权益 × 仓位% × 杠杆 · 单笔风险 ${tier.riskPerTradePct}% · 止损 ${tier.stopLossPct}%${tier.slAtrMult>0?`（启用 ATR 止损 ${tier.slAtrMult}×ATR，限制在 ${tier.slAtrMinPct}~${tier.slAtrMaxPct}% 内，只收紧不放宽）`:''} · 两段止盈 ${tier.partialTakePct}/${tier.partialTakePct2}%（第一段平 ${Math.round((tier.partialTakeFrac||0)*100)}%）· 最大回撤 ${tier.maxDrawdownPct}% · 每分钟上限 ${tier.maxOrdersPerMinute}`
     : '';
 }
 
@@ -2061,11 +2077,11 @@ async function saveConfig(){
         if((s.skipped||[]).length) msg += ' 跳过：' + s.skipped.map(x=>`${x.instId} ${x.reason||''}`).join(' / ');
       }
     }
-    showMsg('cfgMsg', msg, !(s && s.ok === false) && !(s && (s.failed||[]).length));
+    showSaveMsg(msg, !(s && s.ok === false) && !(s && (s.failed||[]).length));
     FORM_DIRTY = false;
     await loadState();
     if(r.sync && (r.sync.synced||[]).length) await loadPositions();
-  }catch(e){ showMsg('cfgMsg','保存失败: '+e.message,false); }
+  }catch(e){ showSaveMsg('保存失败: '+e.message,false); }
 }
 
 // ---------- 改完输入框即生效（无需点保存）----------
@@ -2106,12 +2122,12 @@ async function autoSaveConfig(){
     if(raw && document.activeElement !== raw) raw.value = JSON.stringify(c,null,2);
     FORM_DIRTY = false;
     const stamp = new Date().toLocaleTimeString('zh-CN',{hour12:false});
-    showMsg('cfgMsg', `✓ ${stamp} 已自动应用：${r.riskChanged ? '止损止盈已同步到现有仓位；' : ''}下一轮扫描起生效`, true);
+    showSaveMsg(`✓ ${stamp} 已自动应用：${r.riskChanged ? '止损止盈已同步到现有仓位；' : ''}下一轮扫描起生效`, true);
     if(r.sync && (r.sync.synced||[]).length) loadPositions();
     loadChecklist && loadChecklist();
     return true;
   }catch(e){
-    showMsg('cfgMsg','⚠ 自动应用失败: '+e.message+'（修改后会自动重试）',false);
+    showSaveMsg('⚠ 自动应用失败: '+e.message+'（修改后会自动重试）',false);
     return false;
   }
 }
