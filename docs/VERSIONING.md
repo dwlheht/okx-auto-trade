@@ -60,11 +60,22 @@
 - `bumpVersion(v, 'major'|'minor'|'patch')` 按上表递增（主版本进位时次/修归零）；
 - `readVersion()` / `VERSION` 从 `package.json` 读，非法或读不到时回落 `0.0.0`（界面不会因此打不开）。
 
+## 发版事故记录
+
+### 3.2.1 安装包内容陈旧（已修复）
+
+- **现象**：首次发布的 `okx-auto-trade-3.2.1.zip` 内仍是 3.2.0 的旧快照——包内 `package.json` 版本为 `3.2.0`、`ui/index.html` 仍写「策略选择 十一选一」且仍含「原始配置」折叠卡、README 仍写「十一选一」。
+- **根因**：`scripts/pack.sh` 用 `git archive HEAD` 只取**已提交快照**，而发版顺序为「先打包（18:10）→ 后提交改动（18:11）」，于是打进包里的是上一提交的旧内容。
+- **修复**：
+  1. 在 `dd1cde1`（= tag `v3.2.1`）的干净工作树上重跑 `OKX_PACK_APPROVED=1 scripts/pack.sh /vol4/1000/下载/okx-auto-trade-3.2.0.zip 3.2.1`，重新生成 `/vol4/1000/下载/okx-auto-trade-3.2.1.zip`（1160627 字节，117 个文件），包内版本 3.2.1、README 与 `ui/index.html` 均为「九选一」、无「原始配置」卡、凭据扫描为空、`npm test` 全绿。
+  2. 删除 GitHub Release `v3.2.1` 上的旧坏资产，重新上传正确包（asset id 940257795）；远端 asset digest 与本地包 sha256 一致。
+- **防复发**（提交 `0573624`）：`scripts/pack.sh` 增加三道闸——①打包前 `git status --porcelain` 必须干净（有未提交改动即中止）；②打包前核对快照 `package.json` 版本必须等于目标版本（不符即中止）；③打包后自动解包，把包内 `README.md`/`ui/index.html`/`engine/strategies.js`/`engine/config.js`/`ui/server.js` 与快照逐个 `diff -q` 比对（不一致即报错退出）。
+
 ## 历史
 
 | 版本 | 日期 | 内容 |
 |---|---|---|
-| 3.2.1 | 2026-12-25 | **常规发布：策略选择「九选一」文案与文档同步 + 移除系统设置「原始配置」**（用户 12-25 要求）：①策略选择提示由「十一选一」改为「九选一」（11 策略库停用 `bollinger-reversion`、`rsi-extreme` 后的实际可选项），同步 `engine/config.js` 模板注释、`config.example.json`、`README.md`、`INSTALL.md`、`SKILL.md`、`docs/STRATEGY_REVIEW_2026-12-25.md` 并补齐策略与三档风控梯度说明；②系统设置页直接去掉「原始配置」折叠卡（`f_raw` / `rawCard` / `RAW_EDITED` 及整份 JSON 提交分支全部移除），避免手改整份 JSON 覆盖刚勾选的范围/关注导致异常，所有设置继续走分区表单自动保存；③`engine/_test_ui_tabs.mjs` 新增静态断言（无原始配置、九选一、无 `f_raw` 残留）。纯界面与文档整改，交易安全边界、风控闸、预算与下单逻辑未动 |
+| 3.2.1 | 2026-12-25 | **常规发布：策略选择「九选一」文案与文档同步 + 移除系统设置「原始配置」**（用户 12-25 要求）：①策略选择提示由「十一选一」改为「九选一」（11 策略库停用 `bollinger-reversion`、`rsi-extreme` 后的实际可选项），同步 `engine/config.js` 模板注释、`config.example.json`、`README.md`、`INSTALL.md`、`SKILL.md`、`docs/STRATEGY_REVIEW_2026-12-25.md` 并补齐策略与三档风控梯度说明；②系统设置页直接去掉「原始配置」折叠卡（`f_raw` / `rawCard` / `RAW_EDITED` 及整份 JSON 提交分支全部移除），避免手改整份 JSON 覆盖刚勾选的范围/关注导致异常，所有设置继续走分区表单自动保存；③`engine/_test_ui_tabs.mjs` 新增静态断言（无原始配置、九选一、无 `f_raw` 残留）。纯界面与文档整改，交易安全边界、风控闸、预算与下单逻辑未动。④**首发的 3.2.1 安装包内容陈旧（实为 3.2.0 快照），已按 tag `v3.2.1` 重打包并替换 GitHub Release 资产**；`scripts/pack.sh` 同时加固（打包前要求工作区干净 + 快照版本号核对 + 打包后逐文件自检），详见上方「发版事故记录」 |
 | 3.2.0 | 2026-12-25 | **中版本更新：悬浮窗控制栏布局重构**（用户 12-25 要求）：①**去掉悬浮窗时间**（移除 `BeijingClock` 组件与每秒刷新）；②**增加滚动窗口**：「显示行情」右侧滚动播报改为带边框、浅底色的独立窗口，宽度由 114px 增至 193px；③**滚动窗口右侧文字继续压缩间距并右对齐**：六个板块按钮「实/虚/合网/合马/现网/现马」`gap 4→2`、内边距 `2px 4px→1px 3px`、最小宽 `20→18`，显式 `justifyContent: 'flex-end'`，按钮组宽度 180px→158px；同步 README / ui/index.html 文案。纯显示改动，交易安全边界、风控闸、预算与下单逻辑不动 |
 | 3.1.0 | 2026-12-25 | **中版本更新：20 多天策略与风险档位回溯整改 + 设置菜单五项重构**（用户 12-25 要求）：①**三档风控做出梯度**（激进 止损 3.0%/止盈 8.2%/单笔风险 7%、平衡 3.2%/8.5%/6%、稳健 3.3%/9.0%/5%），`slAtrMaxPct` 与本档止损对齐（ATR 只收紧不放宽，默认 `slAtrMult=0`）；②**整改** `ema-trend-pullback` 激进档 `pullbackRsi 55→50`、`dual-ma-cross` 三档统一 `8/40/adxMin28`；③**停用** `bollinger-reversion`、`rsi-extreme`（保留定义与 11 策略结构，界面不显示新选、接口拒绝新选，已有配置仍可运行）；④**设置菜单改为五项**：盯盘看板 / 系统设置 / 风险控制 / 实盘设置 / 事件流水，策略选择与风险档位整体移入「风险控制」；⑤新增 `docs/STRATEGY_REVIEW_2026-12-25.md` 回溯评估报告与 `engine/_test_ui_tabs.mjs` 静态回归，README 11×3 参数表重生成。交易安全边界（SWAP/FUTURES/SPOT/OPTION、100 USDT 最低可用资金、预算硬上限、fail-closed）未放宽 |
 | 3.0.0 | 2026-12-25 | **大版本更新：程序内网格/马丁格尔机器人策略 + 悬浮窗四板块与交易范围重构**（用户 12-25 要求）：①**新增四个机器人交易范围**（`CONTRACT_GRID` 合约网格 / `CONTRACT_MARTINGALE` 合约马丁格尔 / `SPOT_GRID` 现货网格 / `SPOT_MARTINGALE` 现货马丁格尔），与原有四类技术类型并列、多选即落盘（`scope.allowedBotTypes`），为程序内策略、非交易所机器人，与现有策略走同一条下单链路（预算闸 / 最低可用资金 100 USDT / 风控 / 强制止损闸 / 防重复 / 台账）；`engine/bot-strategies.js` 提供网格（跌 1% 等额加仓最多 5 层、涨回最近买入价上方 1% 全平）与马丁（跌 2% 翻倍加仓最多 4 层、均价上方 3% 全平）纯函数；同一标的按「合约网格 → 合约马丁 → 现货网格 → 现货马丁」优先级只运行一个；②**悬浮窗新增四个机器人板块**：右上角「合网 / 合马 / 现网 / 现马」四按钮默认不选中、独立点选显隐；四板块未开仓默认隐藏、有仓位时只显示有仓位币种；币种做多红/做空绿/网格中性棕，板块标题合约网格黄/合约马丁格尔浅黄/现货网格亮灰蓝紫 `#9fb4ff`/现货马丁格尔亮灰紫 `#c8a2ff`（黑底清晰）；③**盯盘「我的仓位」币种后去掉 `#1969` 分仓短号**（保留内部 `posId` 用于对账/平仓）；④**交易范围虚线框按当前勾选动态显示八种类型完整介绍**，取消勾选即移除对应段；⑤**合约 SWAP 设为必选、不能取消勾选**（`toggleScopeType` 拦截 + 后端 `POST /api/scope/types` 强制保留 `SWAP`）；⑥新增 `engine/_test_bot_scope.mjs`、`engine/_test_board_bots.mjs` 并接入 npm test，同步 README / DETAIL / SKILL 文档。交易安全边界（SWAP/FUTURES/SPOT/OPTION、100 USDT 最低可用资金、预算硬上限、fail-closed）未放宽 |
