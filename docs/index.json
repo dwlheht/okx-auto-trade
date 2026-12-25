@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "3.2.2",
+          "publishTimestamp": 1798227169,
+          "changelog": "常规发布：悬浮窗菜单与列宽调整、交易所机器人持仓只读、清算地图固定 CoinGlass。①悬浮窗设置菜单改为盯盘看板/系统设置/风险控制/实盘设置/事件流水，策略选择与风险档位整体移入风险控制；②持仓板块区分程序仓与 OKX 交易所侧机器人（contract_dca）仓，新增只读模块 engine/exchange_bots.js，仅展示不代平；③滚动播报清算地图固定取「BTC 开仓提示（每 10 分钟）」会话最新 CoinGlass 消息，详细播报上方/下方各 3 档密集价位与金额（M 单位），会话不可用时回退 CoinGlass 公开接口，不再拼 OKX 强平明细；④悬浮窗列宽、按钮实线框与播报单位调整。纯显示与只读改动，交易安全边界、风控闸、预算与下单逻辑未动。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "5a9c254"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "3.2.1",
           "publishTimestamp": 1798193536,
           "changelog": "常规发布：策略选择「九选一」文案与文档同步 + 移除系统设置「原始配置」。①策略选择提示改为「九选一」（11 策略库中 9 个启用、2 个已停用），同步 engine/config.js、config.example.json、README.md、INSTALL.md、SKILL.md、回溯报告，补齐三档风控梯度与停用策略说明；②系统设置页移除「原始配置」折叠卡及整份 JSON 提交分支，所有设置继续走分区表单自动保存，避免手改整份 JSON 覆盖刚勾选的范围/关注导致异常；③engine/_test_ui_tabs.mjs 新增静态断言。纯界面与文档整改，交易安全边界、风控闸、预算与下单逻辑未动。④首次发布的 3.2.1 安装包内容陈旧（实为 3.2.0 快照），已按 tag v3.2.1 重打包并替换 GitHub Release 资产，pack.sh 同时加固（打包前要求工作区干净 + 版本号核对 + 打包后逐文件自检）。",
