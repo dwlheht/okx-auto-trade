@@ -16,7 +16,7 @@
  * 本脚本现在的职责从「生成」变成「校验 + 生成参数表」：
  *   1. `--check`（默认）校验 README.md 结构完整、必需章节都在；
  *   2. `--gen-params` 由 `engine/strategies.js` 的真实参数重新生成
- *      「11 策略 × 3 档位 完整参数对照表」，避免文档与代码漂移。
+ *      「策略库 11 策略 × 3 档位 完整参数对照表（9 启用 + 2 停用）」，避免文档与代码漂移。
  *
  * 用法：
  *   node scripts/readme-variants.mjs              # 校验 README.md
@@ -50,13 +50,13 @@ export const REQUIRED_SECTIONS = [
   '## 快速上手',
   '## 依据的两个官方仓库',
   '## 策略库与风险档位',
-  '### 11 策略 × 3 档位 完整参数对照表',
+  '### 策略库 11 策略 × 3 档位 完整参数对照表（9 启用 + 2 停用）',
   '### 持仓规则',
   '### 策略与风控的安全边界',
 ];
 
 /** 参数对照表的起点锚点（`--gen-params` 据此替换整段）。 */
-export const PARAM_TABLE_HEADING = '### 11 策略 × 3 档位 完整参数对照表';
+export const PARAM_TABLE_HEADING = '### 策略库 11 策略 × 3 档位 完整参数对照表（9 启用 + 2 停用）';
 /** 参数对照表的终点锚点（下一个同级或更高级标题）。 */
 export const PARAM_TABLE_END = '### 行情适配提示';
 
@@ -89,8 +89,14 @@ export function buildParamTables(strategies) {
   const out = [];
   strategies.forEach((s, idx) => {
     const keys = [...new Set(Object.values(s.tiers).flatMap((t) => Object.keys(t)))];
-    out.push(`#### ${s.name} · \`${s.id}\``);
+    const disabled = s.status === 'disabled';
+    out.push(`#### ${s.name} · \`${s.id}\`${disabled ? '（**已停用**）' : ''}`);
     out.push('');
+    if (disabled) {
+      out.push('> **已停用（2026-12-25 回溯评估）**：回溯发现该策略在 25 天/210 天样本上失效（均值回归族在趋势行情反复被打脸），'
+        + '界面不再提供新选；已存在的配置继续按原参数运行，不静默改动。');
+      out.push('');
+    }
     // 前 10 个策略表用 HTML + colgroup 固定列宽：参数列 40%、三档各 20%，
     // 让 10 张表列宽一致、参数名一排显示（Markdown 表格按内容自适应宽度，会参差）。
     // 第 11 个（多因子）参数多且长，保留原 Markdown 表。
@@ -144,7 +150,8 @@ async function main() {
       + `${PARAM_TABLE_HEADING}\n\n`
       + '下表由 `engine/strategies.js` 的 `STRATEGIES` 实际参数生成，与程序运行值完全一致'
       + '（改代码后请重跑 `node scripts/readme-variants.mjs --gen-params` 更新）。\n\n'
-      + '**通用规则**：后半段对十一种策略都一样（档位决定风控，不随策略变），'
+      + '**通用规则**：后半段对全部 11 个策略都一样（档位决定风控，不随策略变；'
+      + '其中 9 个启用、2 个已停用），'
       + '前半段是各策略自己的参数。\n\n'
       + body + '\n\n'
       + text.slice(end);

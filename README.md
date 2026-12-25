@@ -143,7 +143,7 @@ okx-auto-trade/
     ├── util.js       # 数值抽取 / 比较 / 限频
     ├── math.js       # 本地指标计算：SMA/EMA/RSI/ATR/MACD/ADX/唐奇安
     ├── indicators.js # 官方指标输出严格解析（K 线、tick/lot 对齐）
-    ├── strategies.js # 策略库：11 策略 × 3 档位 + 风控预设（唯一数据源）
+    ├── strategies.js # 策略库：11 策略（9 启用 + 2 停用）× 3 档位 + 风控预设（唯一数据源）
     ├── sizing.js     # 仓位换算：三重预算取最小 → 手数
     ├── strategy.js   # 信号判定（按所选策略+档位，已收盘 K 线）
     ├── risk.js       # 风控前置（fail-closed）
@@ -212,7 +212,7 @@ cp config.example.json config.json
 
 # 4) 独立引擎（不依赖 DSH 也能跑）
 node engine/cli.js --config config.json status       # 门禁状态 + [待补充] 清单
-node engine/cli.js --config config.json matrix       # 11 策略 × 3 档位完整参数表
+node engine/cli.js --config config.json matrix       # 11 策略 × 3 档位完整参数表（9 启用 + 2 停用）
 node engine/cli.js --config config.json doctor       # 官方 CLI 体检 + 只读行情
 node engine/cli.js --config config.json watch-once   # 盯盘单轮
 node engine/cli.js --config config.json trade-once   # 扫描单轮（不过门禁不下单）
@@ -428,7 +428,7 @@ node engine/cli.js account             # 只看这把 key 属于谁（uid/权限
 
 顺带修掉的一个真实问题：Windows PATH 里 `okx` 有三个同名产物（无扩展名 bash 脚本 / `okx.cmd` / `okx.ps1`），`cmd.exe` 会命中无扩展名那个，导致 **exit 0 但 stdout 全空**，旧代码误报「JSON 解析失败」。现在 `engine/okx.js` 的 `resolveCliCommand()` 按 `PATHEXT` 主动解析到 `okx.cmd`，并且在「退出码 0 但无输出」时单独报 `emptyOutput`，不再把真实原因藏起来。
 
-## 策略库与风险档位（11 策略 × 3 档位）
+## 策略库与风险档位（11 策略库：9 启用 + 2 停用，× 3 档位）
 
 「风险控制」页不再手填阈值 JSON：**点策略卡 → 点档位 → 「应用（自动填风控）」**，风控边界自动填入，之后仍可逐项手动微调（自动保存并即时生效）。数据源只有一份 `engine/strategies.js`（界面、CLI、文档共用，不会漂移）。
 
@@ -440,11 +440,11 @@ node engine/cli.js account             # 只看这把 key 属于谁（uid/权限
 - **整改 2 个策略阈值**：`ema-trend-pullback` 激进档 `pullbackRsi 55→50`；`dual-ma-cross` 三档统一 `8/40 + adxMin 28`。
 
 ```bash
-node engine/cli.js matrix                      # 打印 11×3 完整参数表
+node engine/cli.js matrix                      # 打印 11 策略 × 3 档位完整参数表（含 2 个已停用）
 node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界面点选
 ```
 
-### 十一种策略：适用行情与信号逻辑
+### 策略库 11 策略：适用行情与信号逻辑（9 启用 + 2 停用）
 
 判定一律用**已收盘 K 线**（避免盘中假突破），周期默认 `1H`，每次取 300 根。
 
@@ -466,7 +466,9 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 - 信号：`dif > dea` → 多头方向；要求 MACD 柱（`dif − dea`）绝对值大于上一根（动量在扩张而非衰竭）；且 `ADX(adxPeriod) ≥ adxMin` 才允许开仓。
 - 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
 
-**4. 布林带均值回归 · `bollinger-reversion` · 均值回归**
+**4. 布林带均值回归 · `bollinger-reversion` · 均值回归 · 🚫 已停用（2026-12-25 回溯评估）**
+
+> 回溯结论：25 天样本勉强为正、210 天长样本为负（-10.86%），趋势行情里反复接刀，判定为不可靠 ⇒ 界面不再提供新选（`status:'disabled'`）。已存在的配置仍按原参数运行，不静默改动。参数表保留便于回滚对比。
 
 - 适用行情：震荡区间。价格触下轨并回升做多、触上轨并回落做空；**ADX 高于上限说明已进趋势，直接不做逆势**（避免接刀）。
 - 信号：收盘价 ≤ 布林下轨（`bbPeriod`、`bbMult`）且 `RSI(rsiPeriod) ≤ rsiOversold` → 多；收盘价 ≥ 上轨且 `RSI ≥ 100 − rsiOversold` → 空；且 `ADX(adxPeriod) < adxMax` 才允许开仓。
@@ -504,7 +506,9 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 - 与量能突破的区别：`volume-breakout` 用价格创新高+量能确认（趋势族）；本策略直接用**量能自身**作为触发方向（急变族），量在价先。
 - 止损距离 = `atrMult × ATR(atrPeriod)`，止盈按档位 `takeProfitPct`。
 
-**10. RSI 极端反转 · `rsi-extreme` · 超买超卖反转**
+**10. RSI 极端反转 · `rsi-extreme` · 超买超卖反转 · 🚫 已停用（2026-12-25 回溯评估）**
+
+> 回溯结论：放宽阈值后仍不稳（25 天样本 -4.36%、210 天样本仅 +2.10%），同属均值回归族在趋势行情失效 ⇒ 界面不再提供新选（`status:'disabled'`）。已存在的配置仍按原参数运行，不静默改动。参数表保留便于回滚对比。
 
 - 适用行情：无趋势区间里的超买超卖拐点。`ADX ≤ adxMax` 才允许开仓，避免在强趋势里逆势接刀。
 - 信号：`RSI(rsiPeriod)` 从 `rsiOversold` 以下拐头向上 → 多；从 `100 − rsiOversold` 以上拐头向下 → 空。
@@ -532,11 +536,11 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 | 平衡 | `balanced` | **默认推荐**：风险与收益的中间值 | `even` |
 | 稳健 | `steady` | 低杠杆，优先控制回撤，收益预期放低 | `cautious` / `conservative` / `ultra` |
 
-### 11 策略 × 3 档位 完整参数对照表
+### 策略库 11 策略 × 3 档位 完整参数对照表（9 启用 + 2 停用）
 
 下表由 `engine/strategies.js` 的 `STRATEGIES` 实际参数生成，与程序运行值完全一致（改代码后请重跑 `node scripts/readme-variants.mjs --gen-params` 更新）。
 
-**通用规则**：后半段对十一种策略都一样（档位决定风控，不随策略变），前半段是各策略自己的参数。
+**通用规则**：后半段对全部 11 个策略都一样（档位决定风控，不随策略变；其中 9 个启用、2 个已停用），前半段是各策略自己的参数。
 
 #### 唐奇安通道突破（海龟） · `donchian-breakout`
 
@@ -576,7 +580,9 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 <tr><td><code>atrPeriod</code></td><td>14</td><td>14</td><td>14</td></tr>
 </table>
 
-#### 布林带均值回归 · `bollinger-reversion`
+#### 布林带均值回归 · `bollinger-reversion`（**已停用**）
+
+> **已停用（2026-12-25 回溯评估）**：回溯发现该策略在 25 天/210 天样本上失效（均值回归族在趋势行情反复被打脸），界面不再提供新选；已存在的配置继续按原参数运行，不静默改动。
 
 <table>
 <colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>
@@ -654,7 +660,9 @@ node engine/cli.js preset --strategy <id> --tier <id>   # 命令行等价于界�
 <tr><td><code>atrMult</code></td><td>2</td><td>2.2</td><td>2.5</td></tr>
 </table>
 
-#### RSI 极端反转 · `rsi-extreme`
+#### RSI 极端反转 · `rsi-extreme`（**已停用**）
+
+> **已停用（2026-12-25 回溯评估）**：回溯发现该策略在 25 天/210 天样本上失效（均值回归族在趋势行情反复被打脸），界面不再提供新选；已存在的配置继续按原参数运行，不静默改动。
 
 <table>
 <colgroup><col width="40%" style="width:40%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"><col width="20%" style="width:20%"></colgroup>

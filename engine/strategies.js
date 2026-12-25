@@ -406,7 +406,7 @@ export function preview(strategyId, tier) {
   };
 }
 
-// 全部 11 策略 × 3 档位的对照表（文档与界面共用同一份数据，避免两边写不一致）。
+// 全部 11 策略（9 启用 + 2 停用）× 3 档位的对照表（文档与界面共用同一份数据，避免两边写不一致）。
 export function matrix() {
   const rows = [];
   for (const s of STRATEGIES) {
