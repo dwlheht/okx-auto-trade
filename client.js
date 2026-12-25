@@ -135,23 +135,6 @@ window.__ModuleLoader__.load({
       return [...list].sort((a, b) => rank(a.instId) - rank(b.instId));
     }
 
-    // 控制栏「显示行情」后附北京时间（UTC+8）：独立组件自己每秒刷新，
-    // 不把 clock state 挂到 FloatWidget 上，避免时钟更新触发整块浮层重渲染。
-    function BeijingClock() {
-      const [text, setText] = React.useState('');
-      React.useEffect(() => {
-        const fmt = () => {
-          const d = new Date(Date.now() + 8 * 3600 * 1000);
-          const p = (n) => String(n).padStart(2, '0');
-          return p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds());
-        };
-        setText(fmt());
-        const id = setInterval(() => setText(fmt()), 1000);
-        return () => clearInterval(id);
-      }, []);
-      return h('span', { style: { fontSize: 11, lineHeight: '16px', fontVariantNumeric: 'tabular-nums', opacity: .7, marginLeft: 2 } }, text);
-    }
-
     // 滚动播报文本：把已勾选的各类公开数据拼成一条跑马灯文本。
     // 多币种资金费率按币种逐条显示并标注币种；K线按「周线/日线/4H/1H」顺序。
     function feedMoney(v) {
@@ -278,7 +261,7 @@ window.__ModuleLoader__.load({
       // 本次会话内手动点了「隐藏浮层」：只影响显示，不写后端 float.on。
       // 轮询据此不再把浮层拉回来；刷新页面后标记消失，浮层照常出现。
       const hiddenByMe = React.useRef(false);
-      // 悬浮窗时间后的滚动播报（即时新闻/多空比/资金费率/主动买卖量/K线/清算地图）。
+      // 悬浮窗滚动播报窗口（即时新闻/多空比/资金费率/主动买卖量/K线/清算地图）。
       const [feed, setFeed] = React.useState(null);
       const [collapsed, setCollapsed] = React.useState(false); // 「显示行情」点一下折叠，再点展开
       const orderRef = React.useRef(loadOrder()); // 行显示顺序（instId[]）
@@ -859,7 +842,7 @@ window.__ModuleLoader__.load({
           onClick: () => toggleBoard(pid),
           style: {
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-            minWidth: 20, padding: '2px 4px', borderRadius: 4, cursor: 'pointer',
+            minWidth: 18, padding: '1px 3px', borderRadius: 4, cursor: 'pointer',
             font: '10px/16px ' + FONT_FAMILY, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
             background: visible ? meta.bg : 'transparent',
             border: '1px solid ' + (visible ? meta.accent : '#2b323d'),
@@ -892,17 +875,18 @@ window.__ModuleLoader__.load({
         : h('div', {
             onPointerDown: onFloatDragStart,
             style: { ...boardStyle, padding: '4px 6px', marginBottom: 8,
-              display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'space-between', cursor: 'move', minWidth: 0 },
+              display: 'flex', alignItems: 'center', gap: 3, justifyContent: 'space-between', cursor: 'move', minWidth: 0 },
           },
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 3, flex: 1, minWidth: 0 } },
               toggleBtn(),
-              h(BeijingClock),
-              h('div', { style: { flex: 1, minWidth: 0, overflow: 'hidden', height: 20, display: 'flex', alignItems: 'center', color: '#ffffff', font: '700 14px/20px ' + FONT_FAMILY } },
+              h('div', { style: { flex: 1, minWidth: 0, overflow: 'hidden', height: 20, display: 'flex', alignItems: 'center',
+                padding: '0 4px', borderRadius: 4, border: '1px solid #2b323d', background: 'rgba(255,255,255,.04)',
+                color: '#ffffff', font: '700 14px/20px ' + FONT_FAMILY } },
                 feedText
                   ? h('span', { style: { display: 'inline-block', whiteSpace: 'nowrap', paddingLeft: '100%', fontSize: 14, lineHeight: '20px', fontWeight: 700, color: '#ffffff', animation: `okx-feed-mq ${feedDur}s linear infinite`, willChange: 'transform' } }, feedText)
                   : h('span', { style: { fontSize: 12, opacity: .8, whiteSpace: 'nowrap' } }, feedEmpty)),
             ),
-            h('span', { style: { display: 'flex', gap: 4, flexShrink: 0, marginLeft: 'auto' } }, BOARD_KEYS.map(ctrlBtn)),
+            h('span', { style: { display: 'flex', gap: 2, flexShrink: 0, marginLeft: 'auto', justifyContent: 'flex-end' } }, BOARD_KEYS.map(ctrlBtn)),
           );
       // 按显示偏好渲染板块（纯 UI），与后台交易是否运行无关。
       // 机器人板块未开仓（positions 为空）时默认隐藏，不占位。
