@@ -11,6 +11,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
 const server = read('ui/server.js');
 const html = read('ui/index.html');
 const client = read('client.js');
+const dataRefresher = read('ui/data_refresher.js');
 
 let pass = 0, fail = 0;
 const ok = (name, cond) => {
@@ -55,10 +56,10 @@ ok('悬浮窗行显示机器人层数', client.includes('Number(r.botLayers) > 0
 ok('悬浮窗控制栏按 BOARD_KEYS 渲染按钮', client.includes('BOARD_KEYS.map(ctrlBtn)'));
 ok('悬浮窗从 /api/quotes 的 market 取板块行情', client.includes('setMarket(q.market && typeof q.market === \'object\' ? q.market : null)'));
 
-console.log('[4] 悬浮窗机器人板块：未开仓默认隐藏 / 只显示有仓位币种 / 颜色');
+console.log('[4] 悬浮窗机器人板块：只显示有仓位币种 / 颜色');
 ok('机器人板块用 positions（有仓位币种）而非主流行情', client.includes('const list = Array.isArray(d.positions) ? d.positions : [];'));
-ok('未开仓机器人板块默认隐藏（shown 过滤）', client.includes('const shown = BOARD_KEYS.filter((k) => showBoard[k] && (k === \'live\' || k === \'demo\' || botHasPos(k)));'));
-ok('botHasPos 按 positions 判断有仓位', client.includes('const botHasPos = (k) => {') && client.includes('d.positions.length > 0'));
+ok('有仓位（含手动仓）机器人板块自动展示，按钮选中即展示', client.includes('const shown = BOARD_KEYS.filter((k) => showBoard[k] || (k !== \'live\' && k !== \'demo\' && botHasPos(k)));'));
+ok('botHasPos 按 positions 与 exchangeBots 判断有仓位', client.includes('const botHasPos = (k) => {') && client.includes('d.positions.length > 0') && client.includes('d.exchangeBots.length > 0'));
 ok('做多红色 / 做空绿色字体', client.includes("isLong ? '#f6465d' : '#2ebd85'") && client.includes("botSide === 'short' ? '#2ebd85' : '#f6465d'"));
 ok('中性网格币种棕色字体', client.includes("botGrid ? '#b07a45'"));
 ok('合约网格板块文字黄色', client.includes("contractGrid: { label: zh ? '合约网格' : 'Swap Grid', accent: '#f0b90b'"));
@@ -80,6 +81,19 @@ ok('界面始终强制勾选合约 SWAP', html.includes("set('f_scopeType_SWAP',
 ok('toggleScopeType 拦截 SWAP 取消并提示', html.includes("if(type === 'SWAP' && !want){") && html.includes('合约 SWAP 为必选交易范围，不能取消勾选'));
 ok('虚线框 SWAP 介绍注明必选', html.includes('合约 SWAP（永续，必选）') && html.includes('此项为必选交易范围，不能取消勾选'));
 ok('后端 setScopeTypes 强制保留 SWAP', server.includes("const typesRaw = ['SWAP', ...(Array.isArray(body?.types) ? body.types : curTypes)];"));
+
+console.log('[7] 交易所侧机器人只读展示 + 未启用该交易范围标注');
+ok('后端四板块返回 exchangeBots（只读快照，按 algoId 合并去重）', server.includes('exchangeBots: exchangeBotRows(botType)') && server.includes('const seen = new Set();'));
+ok('后端提示文案指向「实盘设置 → 交易范围」', server.includes('在「实盘设置 → 交易范围」勾选'));
+ok('悬浮窗机器人板块渲染交易所机器人行（_x 后缀）', client.includes('const exBots = (Array.isArray(d.exchangeBots) ? d.exchangeBots : [])') && client.includes('rowNode(r, idx, key + \'_x\')'));
+ok('交易所机器人行标签显示「手」、程序仓「程」且无「只读」字样', client.includes("isExchangeBot ? (zh ? '手' : 'M')") && client.includes("(zh ? '程' : 'P')") && client.includes('OKX 交易所侧机器人，请在 OKX 网页/App 管理') && !client.includes('交易所机器人·只读') && !client.includes("borderRadius: '50%'"));
+ok('悬浮窗不显示「未启用该交易范围」文字', !client.includes('未启用该交易范围') && !client.includes('当前无开仓币种'));
+ok('悬浮窗选中板块未开仓标注「未开仓」', client.includes('zh ? \'未开仓\' : \'No position\''));
+ok('控制栏选中实线框、未选中无边框，四类文字用各自板块色', client.includes('border: visible ? \'1px solid \' + meta.accent : \'1px solid transparent\'') && client.includes('color: meta.accent') && !client.includes("color: off ? '#f0a020' : meta.accent") && !client.includes("'dashed'"));
+ok('第2/3/4列左移、间隔 4px 且末列继续左移完整落在 427px 浮层内，表头与行一致', (client.match(/gridTemplateColumns: '120px 60px 54px 44px 60px 40px'/g) || []).length === 2 && (client.match(/gap: 4/g) || []).length >= 2);
+ok('刷新器低频拉取交易所机器人写快照', dataRefresher.includes('fetchExchangeBots(config)') && dataRefresher.includes('snap.exchangeBots = cachedExchangeBots'));
+ok('合约马丁格尔专属表头「均价 / 止盈价」', client.includes('const tableHead = (alt = false)') && client.includes("alt ? (zh ? '均价' : 'Avg')") && client.includes("alt ? (zh ? '止盈价' : 'TP')") && client.includes("key === 'contractMartingale' ? tableHead(true)"));
+ok('合约马丁格尔交易所行显示均价与止盈价', client.includes("isExchangeBot && String(r.botType || '') === 'CONTRACT_MARTINGALE'") && client.includes('isContractMartingaleEx ? pxFmt(pp[0]?.avgPx) : fmt(r.last)') && client.includes('pxFmt(pp[0]?.tpPx)'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

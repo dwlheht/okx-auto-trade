@@ -9,6 +9,7 @@ import { market, account, trade } from '../engine/okx.js';
 import { readLedger } from '../engine/budget.js';
 import { preflight } from '../engine/config.js';
 import { mapExchangePositions } from '../engine/position_map.js';
+import { fetchExchangeBots } from '../engine/exchange_bots.js';
 
 const [configPath, outFile, intervalArg] = process.argv.slice(2);
 const INTERVAL = Math.max(3000, Number(intervalArg) || 5000);
@@ -40,6 +41,7 @@ let cachedPositions = null;
 let cachedDoctor = null;
 let cachedFills = {};
 let cachedAlgo = {};
+let cachedExchangeBots = null;
 
 function refresh() {
   const t0 = Date.now();
@@ -132,6 +134,15 @@ function refresh() {
   }
   snap.fillsMap = cachedFills;
   snap.algoMap = cachedAlgo;
+
+  // 5) OKX 交易所侧机器人（DCA 马丁格尔 / 网格）持仓 —— 每 5 轮
+  //    与程序内四种交易范围分属不同来源，只读展示，不发任何机器人指令。
+  if (slowData) {
+    try {
+      cachedExchangeBots = fetchExchangeBots(config);
+    } catch { /* 保留上一轮 */ }
+  }
+  if (cachedExchangeBots) snap.exchangeBots = cachedExchangeBots;
 
   // 原子写：先写临时文件再 rename，避免主进程读到半截 JSON。
   try {

@@ -10,7 +10,8 @@ import {
   parseLongShortRatio, parseFundingRate, summarizeLiquidations,
   mergeNewsItems, parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
   parseCoinGlassLongShortCard, parseCoinGlassTakerVolume,
-  parseCoinGlassFundingList, parseCoinGlassLiquidation, isChineseNewsTitle, parseTranslatedTitle,
+  parseCoinGlassFundingList, parseCoinGlassLiquidation, parseSessionLiquidation,
+  isChineseNewsTitle, parseTranslatedTitle,
 } from './float_feed.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -145,6 +146,12 @@ console.log('[7] 多源解析（Binance / CoinGlass / 多路 RSS）');
   const cgl = parseCoinGlassLiquidation({ longLiquidationUsd: 100, shortLiquidationUsd: 50 }, { coin: 'BTC' });
   ok('CoinGlass 清算摘要（24H 多/空）', cgl && cgl.longUsd === 100 && cgl.shortUsd === 50 && cgl.totalUsd === 150 && cgl.top === null && cgl.coin === 'BTC');
   ok('CoinGlass 清算空数据返回 null', parseCoinGlassLiquidation({ longLiquidationUsd: 0, shortLiquidationUsd: 0 }) === null);
+  const liqZones = summarizeLiquidations([{ instId: 'BTC-USDT-SWAP', details: [
+    { bkPx: 50100, posSide: 'short', sz: 100, ts: 1798220000000 },
+    { bkPx: 50200, posSide: 'short', sz: 200, ts: 1798220001000 },
+    { bkPx: 48900, posSide: 'long', sz: 300, ts: 1798220002000 },
+  ] }], { instId: 'BTC-USDT-SWAP', ctVal: 0.01, nowMs: 1798220003000, refPx: 49500 });
+  ok('清算地图分上方/下方密集区', liqZones && liqZones.topAbove && liqZones.topAbove.side === 'short' && liqZones.topBelow && liqZones.topBelow.side === 'long' && liqZones.topAbove.price > 49500 && liqZones.topBelow.price < 49500, JSON.stringify(liqZones));
   const n1 = parseRssItems('<rss><channel><item><title>来源一 A</title><link>https://a</link><pubDate>Mon, 22 Dec 2026 08:00:00 GMT</pubDate></item><item><title>Source B</title><link>https://b</link><pubDate>Mon, 22 Dec 2026 07:00:00 GMT</pubDate></item></channel></rss>', 8, 'cn');
   const n2 = parseRssItems('<rss><channel><item><title>source b</title><link>https://b2</link><pubDate>Mon, 22 Dec 2026 09:00:00 GMT</pubDate></item><item><title>来源一 A</title><link>https://a2</link><pubDate>Mon, 22 Dec 2026 10:00:00 GMT</pubDate></item><item><title>来源二 C</title><link>https://c</link><pubDate>Mon, 22 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>', 8, 'en');
   const merged = mergeNewsItems([n1, n2], 8);
@@ -177,11 +184,29 @@ console.log('[8] 联动静态检查');
   ok('client 折叠与滚动动画', client.includes('setCollapsed') && client.includes('okx-feed-mq'));
   ok('子进程读偏好与输出', refresher.includes('normalizeFloatFeed') && refresher.includes('float_feed'));
   ok('子进程走 okx-pilot 代理', refresher.includes('okx-pilot') && refresher.includes('pilot-cache.json'));
-  ok('Binance/CoinGlass 备用源已接入', refresher.includes('data-api.binance.vision') && refresher.includes('capi.coinglass.com'));
+  ok('CoinGlass/Binance/OKX 三源已接入', refresher.includes('data-api.binance.vision') && refresher.includes('capi.coinglass.com'));
+  const cgFirst = (fn) => {
+    const start = refresher.indexOf('async function ' + fn + '(');
+    if (start < 0) return false;
+    const end = refresher.indexOf('\nasync function ', start + 1);
+    const body = refresher.slice(start, end < 0 ? undefined : end);
+    const cg = body.indexOf("['coinglass'");
+    const okx = body.indexOf("['okx'");
+    if (cg >= 0) return okx < 0 || cg < okx;
+    return body.includes("cgGet('/api/futures/liquidation/today?symbol='") && !body.includes('okxGet');
+  };
+  ok('播报五类统计均以 CoinGlass 为主源', ['fetchLongShort', 'fetchFunding', 'fetchTakerVolume', 'fetchKlines', 'fetchLiquidation'].every(cgFirst));
+  ok('CoinGlass 主源不标注、辅助源标注', client.includes("s === 'okx' ? '（OKX）'") && !client.includes("s === 'coinglass' ? '（CoinGlass）'"));
   ok('OKX 熔断与超时保护', refresher.includes('okxBlockedUntil') && refresher.includes('OKX_COOLDOWN_MS') && refresher.includes('withTimeout'));
   ok('中英文 RSS 来源与英文翻译接入', refresher.includes("url: 'https://cn.cointelegraph.com/rss'") && refresher.includes("url: 'https://cointelegraph.com/rss'") && refresher.includes('mymemory.translated.net') && refresher.includes('translateToChinese') && refresher.includes('parseTranslatedTitle') && refresher.includes('isChineseNewsTitle'));
   ok('新闻展示前再次校验中文', refresher.includes('mergeNewsItems(lists, 8).filter((it) => isChineseNewsTitle(it.title))'));
   ok('仓位数据只读 OKX 快照', refresher.includes('readonly_snapshot-') && refresher.includes('readOpenPositions'));
+  ok('无开仓币种时资金费率回退关注永续或 BTC', refresher.includes('function fundingInsts(open, watch)') && refresher.includes('fetchFunding(open, prev, watchInsts)') && refresher.includes("if (!out.length) out.push({ coin: 'BTC', instId: 'BTC-USDT-SWAP' })") && !client.includes('当前无开仓币种'));
+  const sessLiq = parseSessionLiquidation('- **清算地图**：未清算合计 761.1M，多空各 50%，单档最大 41.3M；上方空单密集 50,069（29.7M）、49,769（21.2M）、50,327（20.5M）；下方多单密集 48,737（41.3M）、49,081（29.7M）、48,265（21.7M）', { ts: 1798225700000 });
+  ok('解析开仓提示会话 CoinGlass 清算地图上下密集区', sessLiq && sessLiq.totalUsd === 761100000 && sessLiq.aboveLevels.length === 3 && sessLiq.belowLevels.length === 3 && sessLiq.topAbove.price === 50069 && sessLiq.topBelow.price === 48737 && sessLiq.source === 'coinglass', JSON.stringify(sessLiq));
+  ok('清算地图直接取开仓提示会话并详细播报上下密集区', client.includes("zone('上方空单密集', liq.topAbove, liq.aboveLevels) + zone('下方多单密集', liq.topBelow, liq.belowLevels)") && refresher.includes('const fromSession = readBtcSessionLiquidation()') && refresher.includes('BTC_SESSION_FILE') && !refresher.includes('out.levelsSource ='));
+  ok('清算地图固定只用 CoinGlass', !refresher.includes('liquidation-orders') && refresher.includes("cgGet('/api/futures/liquidation/today?symbol='") && refresher.includes("source: 'coinglass'"));
+  ok('清算地图金额统一以 M 显示', client.includes('function feedMoneyM(v)') && client.includes("'$' + (n / 1e6).toFixed(1) + 'M'") && client.includes("'(' + feedMoneyM(t.usd) + ')'") && client.includes("' 24h 多单 ' + feedMoneyM(liq.longUsd) + ' / 空单 ' + feedMoneyM(liq.shortUsd)"));
 }
 
 console.log(pass + ' passed, ' + fail + ' failed');

@@ -229,6 +229,7 @@ export function parseCoinGlassLiquidation(data, opts = {}) {
   if (!Number.isFinite(longUsd) || !Number.isFinite(shortUsd) || longUsd < 0 || shortUsd < 0) return null;
   if (longUsd === 0 && shortUsd === 0) return null;
   const windowMs = 24 * 3600 * 1000;
+  const priceRef = Number(data.ticker && data.ticker.price);
   return {
     coin: String(opts.coin || '').toUpperCase(),
     longUsd,
@@ -236,6 +237,9 @@ export function parseCoinGlassLiquidation(data, opts = {}) {
     totalUsd: longUsd + shortUsd,
     count: 0,
     top: null,
+    topAbove: null,
+    topBelow: null,
+    priceRef: Number.isFinite(priceRef) && priceRef > 0 ? priceRef : 0,
     windowMs,
     ts: Date.now(),
   };
@@ -298,9 +302,11 @@ export function parseFundingRate(data) {
 // OKX public/liquidation-orders 聚合成「清算地图」摘要：
 // items 每项 { instId, details:[{ bkPx, posSide, sz, ts }] }；posSide=long 表示多单被强平。
 // 金额用 张数 × 合约面值(ctVal，标的币/张) × 强平价 估算（USD），不依赖 bkLoss（实测常为 0/空币种）。
-// 按 0.5% 价格带分桶，取金额最大的一档作为「最密集强平区」。
+// 按 stepPct（默认 0.2%）价格带分桶，取金额最大的一档作为「最密集强平区」，
+// 并分别以当前价 refPx 为界输出上方（空单强平）与下方（多单强平）最密集档。
 export function summarizeLiquidations(items, opts = {}) {
-  const { instId = '', ctVal = 0, nowMs = Date.now(), windowMs = 24 * 3600 * 1000 } = opts;
+  const { instId = '', ctVal = 0, nowMs = Date.now(), windowMs = 24 * 3600 * 1000,
+    refPx = 0, stepPct = 0.002 } = opts;
   const cv = Number(ctVal);
   if (!Number.isFinite(cv) || cv <= 0) return null;
   const since = Number(nowMs) - Number(windowMs);
@@ -330,8 +336,8 @@ export function summarizeLiquidations(items, opts = {}) {
     else shortUsd += r.usd;
   }
   rows.sort((a, b) => b.ts - a.ts);
-  const refPx = rows[0].px;
-  const step = refPx * 0.005;
+  const priceRef = Number(refPx) > 0 ? Number(refPx) : rows[0].px;
+  const step = priceRef * (Number(stepPct) > 0 ? Number(stepPct) : 0.002);
   const buckets = new Map();
   for (const r of rows) {
     const idx = Math.floor(r.px / step);
@@ -341,9 +347,15 @@ export function summarizeLiquidations(items, opts = {}) {
     buckets.set(key, b);
   }
   let top = null;
+  let topAbove = null; // 当前价上方：空单强平密集区
+  let topBelow = null; // 当前价下方：多单强平密集区
   for (const b of buckets.values()) {
     const price = (b.idx + 0.5) * step;
-    if (!top || b.usd > top.usd) top = { side: b.side, price, usd: b.usd };
+    const entry = { side: b.side, price, usd: b.usd };
+    if (!top || b.usd > top.usd) top = entry;
+    if (price >= priceRef) {
+      if (!topAbove || b.usd > topAbove.usd) topAbove = entry;
+    } else if (!topBelow || b.usd > topBelow.usd) topBelow = entry;
   }
   return {
     instId,
@@ -352,7 +364,64 @@ export function summarizeLiquidations(items, opts = {}) {
     totalUsd: longUsd + shortUsd,
     count: rows.length,
     top,
+    topAbove,
+    topBelow,
+    priceRef,
     windowMs: Number(windowMs),
     ts: Number(nowMs),
+  };
+}
+
+// 从「BTC 开仓提示」会话最新推送正文中提取 CoinGlass 清算地图消息：
+// - **清算地图**：未清算合计 761.1M，多空各 50%，单档最大 41.3M；
+//   上方空单密集 50,069（29.7M）、49,769（21.2M）、50,327（20.5M）；
+//   下方多单密集 48,737（41.3M）、49,081（29.7M）、48,265（21.7M）
+function parseFeedMoney(s) {
+  const m = String(s || '').replace(/[$,\s]/g, '').match(/^(\d+(?:\.\d+)?)([KMB]?)$/i);
+  if (!m) return 0;
+  const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || '').toUpperCase()] || 1;
+  return Number(m[1]) * mult;
+}
+function parseFeedLevels(s, side) {
+  if (!s) return [];
+  const out = [];
+  const re = /(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*[（(]\s*\$?([\d.]+[KMB]?)\s*[）)]/gi;
+  let m;
+  while ((m = re.exec(s))) {
+    const price = Number(m[1].replace(/,/g, ''));
+    const usd = parseFeedMoney(m[2]);
+    if (Number.isFinite(price) && price > 0 && usd > 0) out.push({ side, price, usd });
+  }
+  return out.sort((a, b) => b.usd - a.usd);
+}
+export function parseSessionLiquidation(text, opts = {}) {
+  if (typeof text !== 'string') return null;
+  const line = text.split(/\r?\n/).find((l) => /清算地图\*{0,2}\s*[：:]/.test(l) && /上方/.test(l) && /下方/.test(l));
+  if (!line) return null;
+  const upper = line.match(/上方[^；;]*?密集\s*([^；;]+)/);
+  const lower = line.match(/下方[^；;]*?密集\s*([^；;]+)/);
+  const aboveLevels = parseFeedLevels(upper && upper[1], 'short');
+  const belowLevels = parseFeedLevels(lower && lower[1], 'long');
+  if (!aboveLevels.length && !belowLevels.length) return null;
+  const total = line.match(/未清算合计\s*\$?([\d.]+[KMB]?)/i);
+  const totalUsd = total ? parseFeedMoney(total[1]) : 0;
+  const pct = line.match(/多\s*([\d.]+)%\s*[，,/\s]*空\s*([\d.]+)%/);
+  const both = line.match(/多空各\s*([\d.]+)%/);
+  const longPct = pct ? Number(pct[1]) : (both ? Number(both[1]) : 0);
+  const shortPct = pct ? Number(pct[2]) : (both ? Number(both[1]) : 0);
+  return {
+    coin: String(opts.coin || 'BTC').toUpperCase(),
+    totalUsd,
+    longUsd: totalUsd * longPct / 100,
+    shortUsd: totalUsd * shortPct / 100,
+    longPct,
+    shortPct,
+    aboveLevels,
+    belowLevels,
+    topAbove: aboveLevels[0] || null,
+    topBelow: belowLevels[0] || null,
+    source: 'coinglass',
+    from: 'btc-session',
+    ts: Number(opts.ts) || Date.now(),
   };
 }

@@ -708,6 +708,33 @@ function marketView(config, pf, idx) {
       addBotPos(bt, instId, ps, 0, e.avgPx ?? e.openPx ?? null);
     }
   }
+  // OKX 交易所侧机器人（DCA 马丁格尔 / 网格）只读持仓：由 data_refresher 子进程低频写入快照，
+  // 与程序内四种交易范围分属不同来源。两盘快照合并展示（按 algoId 去重），不提供任何操作入口。
+  const EXCHANGE_BOT_KEY = {
+    CONTRACT_GRID: 'contractGrid', CONTRACT_MARTINGALE: 'contractDca',
+    SPOT_GRID: 'spotGrid', SPOT_MARTINGALE: 'spotDca',
+  };
+  const exchangeBotRows = (botType) => {
+    const key = EXCHANGE_BOT_KEY[botType];
+    if (!key) return [];
+    const seen = new Set();
+    const out = [];
+    for (const file of [SNAPSHOT_LIVE, SNAPSHOT_DEMO, SNAPSHOT_FILE]) {
+      const snap = readSnapshot(file) || {};
+      for (const b of (snap.exchangeBots && snap.exchangeBots[key]) || []) {
+        const id = String(b.algoId || '');
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const instType = String(instTypeOfId(b.instId) || '').toUpperCase();
+        out.push({
+          ...quoteRow({ instId: b.instId, instType }, config, idx),
+          __bot: b,
+          botType,
+        });
+      }
+    }
+    return out;
+  };
   const botSector = (botType, instType) => {
     const mainList = instType === 'SPOT' ? spotMain : [...MAINSTREAM_CONTRACT];
     const enabled = botTypes.includes(botType);
@@ -735,8 +762,9 @@ function marketView(config, pf, idx) {
       mainstream: attach(rowsOf(mainList, config, idx)),
       favorites: attach(rowsOf(favGroup(instType), config, idx)),
       positions,
+      exchangeBots: exchangeBotRows(botType),
       botType, enabled,
-      hint: enabled ? '机器人策略已启用' : '未启用该交易范围（在「实盘 → 交易范围」勾选）',
+      hint: enabled ? '机器人策略已启用' : '未启用该交易范围（在「实盘设置 → 交易范围」勾选）',
     };
   };
   return {
