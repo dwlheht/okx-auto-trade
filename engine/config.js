@@ -186,10 +186,11 @@ export function defaultConfig() {
       },
     },
     strategy: {
-      // 策略库选择（11 选 1）：见 engine/strategies.js 的 STRATEGIES。
-      // donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion
-      // | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend
-      strategyId: '[待补充:策略选择（十一选一）]',
+      // 策略库选择（9 选 1，另有 2 个策略已停用）：见 engine/strategies.js 的 STRATEGIES。
+      // donchian-breakout | ema-trend-pullback | macd-momentum | dual-ma-cross
+      // | volume-breakout | keltner-breakout | volatility-squeeze | volume-energy
+      // | multi-factor-trend（停用：bollinger-reversion、rsi-extreme）
+      strategyId: '[待补充:策略选择（九选一）]',
       // 风险档位（3 选 1，由激进到保守）：aggressive | balanced | steady
       // 老档位 id 自动归并兼容：extreme/growth/plus→aggressive、even→balanced、cautious/conservative/ultra→steady
       tier: '[待补充:风险档位（三选一）]',

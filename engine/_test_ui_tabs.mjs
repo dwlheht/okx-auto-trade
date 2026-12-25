@@ -43,9 +43,12 @@ for (const label of ['策略选择', '风险档位', '风控边界', '外部 AI 
   ok(`「${label}」在风险控制页`, risk.includes(`<h2>${label}`));
   ok(`「${label}」不在系统设置页`, !sys.includes(`<h2>${label}`));
 }
-for (const label of ['外观', '基本', '关注的交易货币', '原始配置']) {
+for (const label of ['外观', '基本', '关注的交易货币']) {
   ok(`「${label}」保留在系统设置页`, sys.includes(label));
 }
+ok('系统设置页已移除「原始配置」卡', !sys.includes('原始配置') && !html.includes('id="rawCard"') && !html.includes("id='f_raw'"));
+ok('策略选择提示为九选一', /策略选择 <span class="hint">九选一<\/span>/.test(risk));
+ok('无 RAW_EDITED / f_raw 残留', !html.includes('RAW_EDITED') && !html.includes('f_raw'));
 for (const label of ['启用前检查', '运行模式', '交易范围', '仓位显示', '同步开单', '自动买卖循环']) {
   ok(`「${label}」保留在实盘设置页`, live.includes(`<h2>${label}`));
 }

@@ -43,10 +43,10 @@
     }
   },
   "strategy": {
-    "strategyId": "[待补充:策略选择（十一选一）— donchian-breakout | ema-trend-pullback | macd-momentum | bollinger-reversion | dual-ma-cross | volume-breakout | keltner-breakout | multi-factor-trend | volatility-squeeze | volume-energy | rsi-extreme]",
+    "strategyId": "[待补充:策略选择（九选一）— donchian-breakout | ema-trend-pullback | macd-momentum | dual-ma-cross | volume-breakout | keltner-breakout | volatility-squeeze | volume-energy | multi-factor-trend（停用：bollinger-reversion、rsi-extreme）]",
     "tier": "[待补充:风险档位（三选一）— aggressive | balanced | steady]",
     "bar": "1H",
-    "signalSource": "已改为策略库（11 策略 × 3 档位），不再手填阈值",
+    "signalSource": "已改为策略库（9 个启用策略 × 3 档位，另有 2 个停用），不再手填阈值",
     "openCondition": "由 engine/strategies.js 的所选策略定义（策略与档位清单见 node engine/cli.js matrix）",
     "closeCondition": "ATR 止损 / 档位止盈 / 反向通道突破",
     "positionSizing": "按实时 totalEq × 档位 positionPct/leverage/riskPerTradePct 自动换算张数（engine/sizing.js）",

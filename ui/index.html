@@ -427,18 +427,13 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <div class="note" style="margin-top:8px" id="focusNote">勾选即关注；纳入交易范围的类型会参与自动买卖；现货只做多、期权仅买方；都空 = 零下单。</div>
   </div>
 
-  <details class="card" id="rawCard">
-    <summary>原始配置 <span class="hint">直接编辑 config.json</span></summary>
-    <textarea id="f_raw" spellcheck="false" style="min-height:200px;margin-top:12px"></textarea>
-    <div class="note" style="margin-top:6px">改这里存整份 JSON；分区表单只覆盖对应字段</div>  </details>
-
   <div class="msg" id="cfgMsg"></div>
 </section>
 
 <!-- ============ 风险控制 ============ -->
 <section class="tab" id="tab-risk">
   <div class="card">
-    <h2>策略选择 <span class="hint">十一选一</span></h2>
+    <h2>策略选择 <span class="hint">九选一</span></h2>
     <div class="note" id="regimeHint" style="margin-bottom:10px"></div>
     <div class="sg" id="stratCards"></div>
     <div class="note" style="margin-top:10px" id="stratInfo"></div>
@@ -628,7 +623,6 @@ let ENGINE_MODE = 'demo';
 let PROFILES = null;
 // 表单脏标记：用户点选/改过但还没保存时，自动刷新不许把表单冲掉
 let FORM_DIRTY = false;
-let RAW_EDITED = false;   // 原始配置框是否被用户手工改过（区别于程序 fillForm 回填）
 function markDirty(){ FORM_DIRTY = true; }
 
 // 同源前缀：通过 DSH Web 的 /api/okx 反向代理访问本机面板时，给所有 API 请求
@@ -841,9 +835,8 @@ if(window.matchMedia){
 
 // 系统设置 / 风险控制两页里任何用户输入/改动都算「有未保存的编辑」：
 // 自动刷新此时只更新状态胶囊，不覆盖表单（否则刚点选的策略/档位会被冲掉）。
-function onCfgFormEdit(e){
+function onCfgFormEdit(){
   markDirty();
-  if (e.target && e.target.id === 'f_raw') RAW_EDITED = true;
 }
 for(const tabId of ['tab-system','tab-risk']){
   const el = document.getElementById(tabId);
@@ -857,16 +850,6 @@ function showSaveMsg(txt, ok){
   showMsg('cfgMsg', txt, ok);
   showMsg('riskMsg', txt, ok);
 }
-// 原始配置卡片展开时兜底回填：状态加载时序/空值导致 textarea 空白时立即补上当前配置
-const rawCardEl = document.getElementById('rawCard');
-if (rawCardEl) rawCardEl.addEventListener('toggle', () => {
-  if (!rawCardEl.open) return;
-  const el = document.getElementById('f_raw');
-  if (!el || document.activeElement === el) return;
-  if (!el.value.trim() || el.value.trim() === 'undefined') {
-    el.value = JSON.stringify(CUR || {}, null, 2);
-  }
-});
 
 // ---------- pills / state ----------
 // 刷新节奏：值由服务端下发（config.watch.refreshMs），最小 2000ms。
@@ -1753,9 +1736,6 @@ async function applyPreset(){
 
 function fillForm(c){
   const g=(id)=>document.getElementById(id);
-  // 原始配置：第一时间回填，避免后续字段渲染异常或状态加载时序导致 textarea 空白
-  const rawEl = g('f_raw');
-  if(rawEl){ rawEl.value = JSON.stringify(c ?? {}, null, 2); RAW_EDITED = false; }
   g('f_uid').value = c.account?.uid && !String(c.account.uid).includes('[待补充') ? c.account.uid : '';
   g('f_interval').value = c.watch?.intervalMs ?? 1000;
   // 行情刷新间隔：数值才显示；正在输入时不要覆盖（自动刷新会把半截数字冲掉）
@@ -1950,20 +1930,11 @@ async function toggleSharedEngine(field, on){
 
 // ---------- config save ----------
 function buildConfigFromForm(opts={}){
-  // 两种编辑方式：改了「原始配置」就整份采用它；否则用分区表单覆盖对应字段。
+  // 只按分区表单覆盖对应字段（原始配置入口已移除，避免整份 JSON 手改覆盖刚勾选的范围/关注）。
   // opts.base：自动保存时传服务端最新 config（本地 CUR 可能陈旧，会覆盖刚勾选的范围/关注）。
   // opts.skipUid：自动保存不动 UID（UID 由「绑定」按钮专管，避免输入中被写入并清验证）。
   const BASE = opts.base || CUR;
-  const rawText = document.getElementById('f_raw').value;
-  let base;
-  try{ base = JSON.parse(rawText||'{}'); }
-  catch(e){ throw new Error('原始配置 JSON 解析失败: '+e.message); }
-  // 自动保存永远按分区表单覆盖，不看 raw 框（raw 框可能是上一次 fillForm 的旧快照，
-  // 用它整份提交会把刚勾选的范围/关注覆盖回旧值）。手动点保存仍尊重 raw 框编辑。
-  const rawEdited = !opts.ignoreRaw && rawText.trim() !== JSON.stringify(BASE,null,2).trim();
-  if(rawEdited) return base;
-
-  const c = structuredClone(BASE||base);
+  const c = structuredClone(BASE||{});
   const g=(id)=>document.getElementById(id).value;
   // 账户 UID：只在用户改了输入框时才写入（绑定状态由「绑定并校验」负责落盘）
   // 自动保存时跳过：UID 由「绑定」按钮专管，避免输入半截时被顺带写入并清掉验证状态。
@@ -2099,27 +2070,11 @@ async function autoSaveConfig(){
     // 取服务端最新配置作为 base：本地 CUR 可能落后于刚勾选的范围/关注列表，直接提交会覆盖回去。
     let fresh = CUR;
     try{ const s = await get('/api/state'); if(s && s.config) fresh = s.config; }catch{}
-    let c, r;
-    if(RAW_EDITED){
-      // 原始配置框被手工编辑：合法 JSON 才提交（非法就提示并等用户改好，不写入旧值）。
-      const rawEl = document.getElementById('f_raw');
-      const rawText = rawEl ? rawEl.value.trim() : '';
-      let parsed;
-      try{ parsed = JSON.parse(rawText); }
-      catch(e){ throw new Error('原始配置 JSON 解析失败: '+e.message); }
-      if(!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('原始配置必须是 JSON 对象');
-      c = parsed;
-      r = await post('/api/config',{config:c});
-    }else{
-      c = buildConfigFromForm({ base:fresh, skipUid:true, ignoreRaw:true });
-      r = await post('/api/config',{config:c});
-    }
+    const c = buildConfigFromForm({ base:fresh, skipUid:true });
+    const r = await post('/api/config',{config:c});
     if(!r.ok) throw new Error(r.error || '保存失败');
     // 本地同步：不调用 loadState（那会重填表单、冲掉用户正在编辑的其它字段）。
     CUR = c;
-    RAW_EDITED = false;
-    const raw = document.getElementById('f_raw');
-    if(raw && document.activeElement !== raw) raw.value = JSON.stringify(c,null,2);
     FORM_DIRTY = false;
     const stamp = new Date().toLocaleTimeString('zh-CN',{hour12:false});
     showSaveMsg(`✓ ${stamp} 已自动应用：${r.riskChanged ? '止损止盈已同步到现有仓位；' : ''}下一轮扫描起生效`, true);
@@ -2214,9 +2169,6 @@ function bindAutoSave(){
     // change：数字框失焦/回车、下拉选择、复选框切换时触发，表示「改完了」。
     el.addEventListener('change', scheduleAutoSave);
   }
-  // 原始配置框：边改边校验，合法 JSON 自动提交（700ms 防抖）；非法 JSON 只提示不保存。
-  const rawEl = document.getElementById('f_raw');
-  if(rawEl) rawEl.addEventListener('input', scheduleAutoSave);
   // 同步开关独立绑定（两盘同时写，不走单盘 /api/config）
   const syncEl = document.getElementById('f_sync_enabled');
   if(syncEl) syncEl.addEventListener('change', saveTradeSync);
