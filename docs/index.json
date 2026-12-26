@@ -76,7 +76,7 @@
         "en": "Auto buy/sell plus a resident market-watch loop on the official OKX CLI. Includes 9 active strategies x 3 risk tiers (2 disabled after the 2026-12-25 review), fail-closed risk gates, a margin budget hard cap, an embedded local UI, and a floating overlay with four boards. Trade scope is configurable across SWAP/SPOT plus CONTRACT_MARTINGALE/SPOT_MARTINGALE bots: spot is long-only and sized in USDT. The market board has four tabs (SWAP / SPOT / contract martingale / spot martingale). For cryptocurrency markets.",
         "zh": "按板块自动买卖 + 常驻盯盘：信号→风控前置→门禁→组单→下单→对账。含 9 启用策略 × 3 档位（2026-12-25 回溯后停用 2 个均值回归策略）、fail-closed 风控闸、保证金预算硬上限、内嵌本地界面，悬浮窗四板块（合约/现货/合约马丁格尔/现货马丁格尔）。交易范围四项可勾选纳入自动买卖：合约 SWAP / 现货 SPOT（只做多、按 USDT 金额买入）/ 合约马丁格尔 / 现货马丁格尔。2026-12-26 起已移除交割期货、期权、合约网格与现货网格。"
       },
-      "icon": "icons/okx-auto-trade.svg",
+      "icon": "https://raw.githubusercontent.com/dwlheht/okx-auto-trade/main/assets/icon-180.png",
       "author": "dwlheht",
       "homepage": "https://github.com/dwlheht/okx-auto-trade#readme",
       "repository": {
