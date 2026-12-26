@@ -78,16 +78,11 @@ ok('SPOT 平仓 tdMode=cash', pSpot.order?.tdMode === 'cash', JSON.stringify(pSp
 ok('SPOT 平仓不传 posSide', pSpot.order?.posSide === undefined, JSON.stringify(pSpot.order));
 ok('SPOT 平仓不传 reduceOnly', pSpot.order?.reduceOnly === undefined, JSON.stringify(pSpot.order));
 ok('SPOT 平仓 = sell', pSpot.order?.side === 'sell', JSON.stringify(pSpot.order));
-// 期权自 2026-12-02 起可自动买卖（仅买方）：平仓必须限价，缺价拒绝（绝不猜价）。
+// 2026-12-26 期权与交割已移除：平仓也必须拒绝。
 const p3 = closePlan({ instId: 'ETH-USD-261225-2000-C', instType: 'OPTION', posSide: 'long', sz: 1 }, 'OPTION', {});
-ok('OPTION 缺权利金价被拒', p3.ok === false);
-ok('OPTION 拒绝理由提到 px', /px/.test(String(p3.reason)), String(p3.reason));
-const p3b = closePlan({ instId: 'ETH-USD-261225-2000-C', instType: 'OPTION', posSide: 'long', sz: 1, tdMode: 'isolated' }, 'OPTION', {}, { px: 0.007 });
-ok('OPTION 有价可平', p3b.ok === true, JSON.stringify(p3b));
-ok('OPTION 平仓 = sell', p3b.order?.side === 'sell');
-ok('OPTION 平仓限价带 px', p3b.order?.ordType === 'limit' && p3b.order?.px === 0.007);
-ok('OPTION 平仓无 posSide', p3b.order?.posSide === undefined);
-ok('OPTION 平仓带 reduceOnly', p3b.order?.reduceOnly === true);
+ok('OPTION 平仓被拒（期权已移除）', p3.ok === false);
+const p3f = closePlan({ instId: 'BTC-USD-261225', instType: 'FUTURES', posSide: 'long', sz: 1 }, 'FUTURES', {});
+ok('FUTURES 平仓被拒（交割已移除）', p3f.ok === false);
 
 ok('缺 instId 拒绝', closePlan({ posSide: 'long', sz: 1 })?.ok === false);
 ok('sz=0 拒绝', closePlan({ instId: 'X', instType: 'SWAP', posSide: 'long', sz: 0 })?.ok === false);

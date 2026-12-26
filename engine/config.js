@@ -6,63 +6,54 @@ import { resolve } from 'node:path';
 
 export const PENDING = '[待补充';
 
-// 交易范围（用户 2026-11-29 首轮放宽 SWAP/FUTURES/SPOT；2026-12-02 再次要求纳入 OPTION）。
-// 四类型均可纳入自动买卖，但各自的硬约束不同：
-//   · SWAP   永续：双向、按档位杠杆。
-//   · FUTURES 交割：币本位反向合约，双向、按档位杠杆。
-//   · SPOT   现货：只做多、现金账户（tdMode=cash）、不加杠杆、无 posSide/reduceOnly；
+// 交易范围（2026-12-26 用户要求「期权和交割使用量较少，直接去掉」）：
+// 仅保留两类，各自的硬约束：
+//   · SWAP 永续：双向、按档位杠杆。
+//   · SPOT 现货：只做多、现金账户（tdMode=cash）、不加杠杆、无 posSide/reduceOnly；
 //            统一账户下**市价买入必须按 USDT 金额 + --tgtCcy quote_ccy**（2026-12-02 实测 51020）。
-//   · OPTION 期权（用户 2026-12-02 明确授权纳入自动买卖）：**只做买方**（buy 开仓 / sell 平仓，
-//            风险有界=权利金），无 posSide、无杠杆、tdMode 必须 isolated/cross（不能 cash）、
-//            **不支持市价单**（实测 50016）→ 只能限价；持仓在 `option positions` 不在 account.positions；
-//            价格是权利金、以标的币计价（反向合约），张数按「权利金折 USDT」算，不套用 computeSize。
+// FUTURES 交割与 OPTION 期权已整体移除：不出现在盯盘页签、关注候选、交易范围勾选与手动下单；
+// 底层识别函数 instTypeOfId 仍保留对它们的识别，用于入口 fail-closed 拒绝越界输入。
 // 这是结构性硬约束，不随 config.json 放宽：即便配置里写了别的类型，也只取这里的交集；
 // 下单层（okx.js）、风控层（risk.js）、扫单层（trader.js）会各自再拦一次。
-// 注意：放宽交易范围不改变资金上限硬约束（budgetUsd）。
-export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'FUTURES', 'SPOT', 'OPTION']);
+// 注意：交易范围调整不改变资金上限硬约束（budgetUsd）。
+export const ALLOWED_INST_TYPES = Object.freeze(['SWAP', 'SPOT']);
 
-// 交易范围新增的四种机器人策略类型（2026-12-25 用户要求）：
-//   CONTRACT_GRID 合约网格、CONTRACT_MARTINGALE 合约马丁格尔、
-//   SPOT_GRID 现货网格、SPOT_MARTINGALE 现货马丁格尔。
+// 交易范围的两种机器人策略类型（2026-12-25 用户要求；2026-12-26 删除合约网格与现货网格）：
+//   CONTRACT_MARTINGALE 合约马丁格尔、SPOT_MARTINGALE 现货马丁格尔。
 // 它们是「程序内策略状态机」而不是 OKX 交易所侧机器人，生成的信号仍走同一条下单链路
 // （预算闸 / 最低可用资金 / 风控 / 止损闸 / 防重复 / 台账），不绕过任何安全边界。
-// 每个机器人类型隐含一个底层 instType（合约网格/马丁作用于 SWAP，现货网格/马丁作用于 SPOT），
+// 每个机器人类型隐含一个底层 instType（合约马丁作用于 SWAP，现货马丁作用于 SPOT），
 // 用于决定哪些标的归它运行；同一标的只运行优先级最高的一个机器人类型（见 bot-strategies.js）。
 export const BOT_SCOPE_TYPES = Object.freeze([
-  'CONTRACT_GRID', 'CONTRACT_MARTINGALE', 'SPOT_GRID', 'SPOT_MARTINGALE',
+  'CONTRACT_MARTINGALE', 'SPOT_MARTINGALE',
 ]);
 export const BOT_SCOPE_LABELS = Object.freeze({
-  CONTRACT_GRID: '合约网格',
   CONTRACT_MARTINGALE: '合约马丁格尔',
-  SPOT_GRID: '现货网格',
   SPOT_MARTINGALE: '现货马丁格尔',
 });
 // 机器人类型 → 隐含底层 instType。
 export const BOT_SCOPE_INST = Object.freeze({
-  CONTRACT_GRID: 'SWAP',
   CONTRACT_MARTINGALE: 'SWAP',
-  SPOT_GRID: 'SPOT',
   SPOT_MARTINGALE: 'SPOT',
 });
-// 手动买卖类型与自动一致（期权手动也仅买方）。保留该常量是为了区分「手动入口」语义。
+// 手动买卖类型与自动一致（仅 SWAP / SPOT）。保留该常量是为了区分「手动入口」语义。
 export const MANUAL_INST_TYPES = Object.freeze([...ALLOWED_INST_TYPES]);
-// 盯盘列表允许看所有类型参考价（含 OPTION 只读）。
-export const WATCHABLE_INST_TYPES = Object.freeze(['SPOT', 'SWAP', 'FUTURES', 'OPTION']);
+// 盯盘列表只看 SWAP / SPOT 参考价（交割与期权已移除）。
+export const WATCHABLE_INST_TYPES = Object.freeze(['SPOT', 'SWAP']);
 // instId 白名单：仅字母数字与 . _ -，不含空格/引号/shell 元字符（与 okx.js 的 SAFE_ARG 对齐）。
 export const VALID_INST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
 
 export function isAllowedInstType(t) {
   return ALLOWED_INST_TYPES.includes(String(t || '').toUpperCase());
 }
-// 手动买卖可用类型（含期权买方）。注意：这**不是**自动交易白名单，
-// 自动策略/风控/扫单层用的仍是 isAllowedInstType（不含 OPTION）。
+// 手动买卖可用类型（与自动白名单一致，仅 SWAP / SPOT）。
 export function isManualInstType(t) {
   return MANUAL_INST_TYPES.includes(String(t || '').toUpperCase());
 }
 // 从 instId 反推类型（只有 instId、没有 instType 时的兜底）。
 // 顺序很重要：期权结尾是 -C/-P，必须排在交割的 -YYMMDD 之前判断，
-// 否则 ETH-USD-261225-2000-C 会被误判（历史上 ws_price 就这么错过一次，
-// 导致浮层期权行永远「无行情」）。现货无后缀，落最后。
+// 否则 ETH-USD-261225-2000-C 会被误判成 FUTURES；反推出来的类型仍须过白名单，
+// FUTURES / OPTION 会被 isAllowedInstType / isManualInstType 拒绝（fail-closed）。现货无后缀，落最后。
 export function instTypeOfId(instId) {
   const s = String(instId || '').toUpperCase();
   if (!s) return '';
@@ -70,15 +61,6 @@ export function instTypeOfId(instId) {
   if (/-[CP]$/.test(s)) return 'OPTION';
   if (/-\d{6}$/.test(s)) return 'FUTURES';
   return 'SPOT';
-}
-// 交割「主流」清单：不写死到期日（会过期），从当前快照里筛 BTC/ETH 的币本位交割，
-// 按 instId 排序取前 limit 个。期权（-C/-P 结尾）与永续（-SWAP）天然不匹配，
-// 但仍显式排除一次，防止以后改正则时把期权漏进来。
-export function futuresMainIds(instIds, limit = 6) {
-  const out = (Array.isArray(instIds) ? instIds : [])
-    .map((x) => String(x || '').toUpperCase())
-    .filter((k) => /^(BTC|ETH)-USD-\d{6}$/.test(k) && !/-[CP]$/.test(k));
-  return [...new Set(out)].sort().slice(0, Math.max(1, Number(limit) || 6));
 }
 // 保证金模式：默认逐仓 isolated；配置显式写 cross 才用全仓。
 // 任何非法/缺失值一律回退 isolated（fail-safe，风险隔离优先）。
@@ -167,9 +149,9 @@ export function defaultConfig() {
       permissions: '[待补充:账户权限（API Key 权限、是否含提现、IP 白名单）]',
     },
     scope: {
-      sectorsDefinition: '已确认：交易范围含 OKX 交割期货(FUTURES)、合约(SWAP)、现货(SPOT，仅做多)、期权(OPTION，仅买方)，以及合约网格、合约马丁格尔、现货网格、现货马丁格尔；八项在设置页「交易范围」卡各自勾选是否纳入自动买卖',
+      sectorsDefinition: '已确认：交易范围含 OKX 合约(SWAP)、现货(SPOT，仅做多)，以及合约马丁格尔、现货马丁格尔；四项在设置页「交易范围」卡各自勾选是否纳入自动买卖（交割、期权、合约网格、现货网格已移除）',
       // 允许的 instType。引擎会与 ALLOWED_INST_TYPES 取交集，配置不能扩权。
-      allowedInstTypes: ['SWAP', 'FUTURES', 'SPOT'],
+      allowedInstTypes: ['SWAP', 'SPOT'],
       // 机器人策略类型（多选，可为空 = 不启用任何机器人）。与 allowedInstTypes 合计至少保留一项。
       allowedBotTypes: [],
       // 机器可读来源：{ 板块名: [ { instId, instType, ... } ] }。
@@ -245,7 +227,7 @@ export function defaultConfig() {
       intervalMs: 1000,
       // 界面看板 / 悬浮窗的行情刷新间隔（毫秒）。三处共用这一个值：
       // 设置界面看板、桌面悬浮窗、服务端 ticker 缓存 TTL，改一处全都跟着变。
-      // 下限 2000ms 的由来：一轮全市场 tickers 要 3 次 CLI 调用（SPOT/SWAP/FUTURES），
+      // 下限 2000ms 的由来：一轮全市场 tickers 要 2 次 CLI 调用（SPOT/SWAP），
       // 本机实测 1.5~1.8s；官方行情接口限速 20 次/2s（按 IP），再快只会排队而不是更快。
       refreshMs: 3000,
       bar: '1H',
@@ -253,7 +235,7 @@ export function defaultConfig() {
       //            '24h'   = 滚动 24 小时（open24h）。
       changeBasis: 'today',
       // 用户自定义盯盘货币：[{ instId, instType, sector? }]，可在设置界面增删。
-      // 其中的四类型只要在 scope.allowedInstTypes 内就一并纳入自动买卖扫描（现货仅做多、期权仅买方）。
+      // 其中的 SWAP/SPOT 只要在 scope.allowedInstTypes 内就一并纳入自动买卖扫描（现货仅做多）。
       // 空 => 除公开行情速览外不订阅任何货币。
       symbols: [],
       indicators: '[待补充:盯盘指标]',
@@ -440,7 +422,7 @@ export function scopeAllowedInstTypes(config) {
 
 // 机器人类型规范化（纯函数）：未知类型拒绝；允许空数组（= 不启用机器人）。
 export function normalizeBotScopeTypes(raw) {
-  if (!Array.isArray(raw)) throw new Error('botTypes 必须是数组，如 ["CONTRACT_GRID","SPOT_GRID"]');
+  if (!Array.isArray(raw)) throw new Error('botTypes 必须是数组，如 ["CONTRACT_MARTINGALE","SPOT_MARTINGALE"]');
   const want = [...new Set(raw.map((t) => String(t || '').toUpperCase()).filter(Boolean))];
   const bad = want.filter((t) => !BOT_SCOPE_TYPES.includes(t));
   if (bad.length) {
@@ -449,7 +431,7 @@ export function normalizeBotScopeTypes(raw) {
   return want;
 }
 
-// 八项合计规范化（纯函数）：技术类型数组允许为空（只勾机器人时），但两者合计至少一项。
+// 四项合计规范化（纯函数）：技术类型数组允许为空（只勾机器人时），但两者合计至少一项。
 export function normalizeScopeSelection(typesRaw, botTypesRaw) {
   const typesList = Array.isArray(typesRaw) ? typesRaw : [];
   const botTypes = normalizeBotScopeTypes(botTypesRaw);
@@ -461,10 +443,10 @@ export function normalizeScopeSelection(typesRaw, botTypesRaw) {
 }
 
 // 界面「交易范围」提交的类型清单 → 规范化 + 校验（纯函数，便于离线单测）。
-// 规则：每项必须在 ALLOWED_INST_TYPES 内（四类型都可选，期权仅买方）；
+// 规则：每项必须在 ALLOWED_INST_TYPES 内（仅 SWAP/SPOT）；
 //       去重、大写；空数组拒绝（自动买卖零目标 = 零下单，属误操作）。
 export function normalizeScopeTypes(raw) {
-  if (!Array.isArray(raw)) throw new Error('types 必须是数组，如 ["SWAP","FUTURES"]');
+  if (!Array.isArray(raw)) throw new Error('types 必须是数组，如 ["SWAP","SPOT"]');
   const want = [...new Set(raw.map((t) => String(t || '').toUpperCase()).filter(Boolean))];
   const bad = want.filter((t) => !ALLOWED_INST_TYPES.includes(t));
   if (bad.length) {
@@ -485,7 +467,7 @@ export function changeBasisOf(config) {
 
 // 行情刷新间隔（毫秒）：界面看板、桌面悬浮窗、服务端 ticker 缓存共用这一个值。
 // 下限 2000ms 是硬下限，理由见 docs/DETAIL.md「刷新频率」：
-//   一轮全市场 tickers = 3 次 CLI（SPOT/SWAP/FUTURES），本机实测 1.5~1.8s；
+//   一轮全市场 tickers = 2 次 CLI（SPOT/SWAP），本机实测约 1.2~1.5s；
 //   OKX 行情接口官方限速 20 次/2s（按 IP），再快只会排队，不会更快。
 export const REFRESH_MIN_MS = 2000;
 export const REFRESH_MAX_MS = 60000;
@@ -514,7 +496,7 @@ export function changePct(last, open24h, basis = 'today', sodUtc8 = null) {
   return Math.round(((l - o) / o) * 10000) / 100;
 }
 
-// 自定义盯盘货币：归一化 + 格式校验 + 去重。只读用途，允许 SPOT/OPTION 参考价。
+// 自定义盯盘货币：归一化 + 格式校验 + 去重。只读用途，仅允许 SWAP/SPOT 参考价。
 export function watchSymbols(config) {
   const raw = config?.watch?.symbols;
   if (!Array.isArray(raw)) return [];
@@ -538,7 +520,7 @@ export function watchSymbols(config) {
 }
 
 // 展平已确认交易标的：只认 scope.sectors 里 instId 合法、instType 在期货/合约白名单内的条目。
-// 越界条目（SPOT/OPTION 等）不返回，单独记入 excluded 供界面提示与门禁拦截。
+// 越界条目（FUTURES/OPTION 或未纳入范围的 SPOT 等）不返回，单独记入 excluded 供界面提示与门禁拦截。
 export function inspectInstruments(config) {
   const allowed = scopeAllowedInstTypes(config);
   const sectors = config?.scope?.sectors;
@@ -646,7 +628,7 @@ export function preflight(config) {
   const pending = pendingOf(config);
   const { instruments, excluded } = inspectInstruments(config);
   const watchList = watchListOf(config, instruments);
-  // 交易目标 = scope.sectors ∪ 盯盘里的 SWAP/FUTURES（用户已确认盯盘合约也能交易）
+  // 交易目标 = scope.sectors ∪ 盯盘里的 SWAP/SPOT（用户已确认盯盘合约也能交易）
   const tradeTargets = tradeTargetsOf(config, instruments);
   const blockers = [];
   const confirmedInstIds = new Set(tradeTargets.map((i) => i.instId));

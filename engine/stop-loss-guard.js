@@ -3,8 +3,7 @@
 // 放在下单前的最后一道闸，覆盖策略信号与跟随信号两路（trader.js 的 for(signals) 循环）。
 //
 // 规则：
-//   - 期权买方：最大亏损=权利金、本就不挂交易所 OCO（slTriggerPx=null）→ 豁免；
-//   - 其余类型（SWAP/FUTURES/SPOT）：slTriggerPx 必须是有限正数，且落在开仓价
+//   - SWAP/SPOT：slTriggerPx 必须是有限正数，且落在开仓价
 //     正确一侧（多单 SL < refPrice，空单 SL > refPrice）；refPrice 也必须有效正数。
 //   - 任一项不满足 → fail-closed 拒单（pass=false），由调用方拒单并发事件。
 //
@@ -12,12 +11,6 @@
 // stopLossPct 算出（固定%模式），本闸只确认它存在且方向正确。
 
 export function stopLossGuard(signal, config) {
-  const instType = String(signal?.instType || '').toUpperCase();
-  // 期权买方最大亏损=权利金，不挂 OCO（语义不同、流动性差）→ 豁免止损闸。
-  if (instType === 'OPTION') {
-    return { pass: true, exempt: true, reason: '期权买方最大亏损=权利金，不挂 OCO，豁免' };
-  }
-
   const side = String(signal?.side || '').toLowerCase();
   if (side !== 'buy' && side !== 'sell') {
     return { pass: false, reason: `方向非法（side=${side || '空'}）` };

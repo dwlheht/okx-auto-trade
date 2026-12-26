@@ -348,14 +348,13 @@ t('SPOT 做空信号被跳过（现金账户只做多）', () => {
   assert.equal(r.signal, undefined);
   assert.ok(/现货只做多/.test(r.skip), 'skip=' + r.skip);
 });
-t('OPTION 做空信号被跳过（只做买方）', () => {
+t('OPTION 被交易范围拒绝（2026-12-26 期权已移除）', () => {
   const c = mkConfig('donchian-breakout');
-  // 2026-12-02 起期权纳入自动买卖（仅买方）：做空信号必须跳过，不能变成卖方。
   const optSpec = { ...SPEC, isOption: true };
   const r = evaluateWithCandles(c, { instId: 'BTC-USD-261225-100000-C', instType: 'OPTION' },
     candlesFrom(breakoutDown()), { spec: optSpec, equity: EQUITY });
   assert.equal(r.signal, undefined);
-  assert.ok(/期权只做买方/.test(r.skip), 'skip=' + r.skip);
+  assert.ok(/交易范围限制/.test(r.skip), 'skip=' + r.skip);
 });
 t('未知类型仍被交易范围拒绝', () => {
   const c = mkConfig('donchian-breakout');

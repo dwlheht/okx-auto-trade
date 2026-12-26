@@ -321,20 +321,16 @@ export function makeClOrdId(seq = 0) {
 export function programExposureFromFills(fillsByInst, opts = {}) {
   const map = fillsByInst && typeof fillsByInst === 'object' ? fillsByInst : {};
   const spotIds = opts.spotInstIds instanceof Set ? opts.spotInstIds : new Set();
-  // 期权同理：自动买卖只做买方（long），而且期权 fills 往往不带 posSide。
-  // 若不特殊处理会落到默认 'short' → 拿 sell 当开仓方向 → 永远找不到程序开仓 → 漏检敞口（fail-open）。
-  const optIds = opts.optionInstIds instanceof Set ? opts.optionInstIds : new Set();
   const out = { positions: [] };
   for (const [instId, rows] of Object.entries(map)) {
     if (!Array.isArray(rows)) continue;
     const key = String(instId).toUpperCase();
     const isSpot = spotIds.has(key);
-    const isOption = optIds.has(key);
-    // 按 posSide 分组：现货/期权无 posSide → 统一归到 long（只做多）。
+    // 按 posSide 分组：现货无 posSide → 统一归到 long（只做多）。
     const sides = new Map();
     for (const f of rows) {
       if (!f || typeof f !== 'object') continue;
-      const side = (isSpot || isOption) ? 'long' : String(f.posSide || 'short').toLowerCase();
+      const side = isSpot ? 'long' : String(f.posSide || 'short').toLowerCase();
       if (!sides.has(side)) sides.set(side, []);
       sides.get(side).push(f);
     }
@@ -386,7 +382,7 @@ export function applyCloseToLedger(allEntries, entry, filledSz) {
 // 预算闸必须用 max(台账占用, 本函数) 作为已用额度，野仓才能被计入。
 // positionRows: 交易所真实持仓行 [{instId,posSide,pos,margin}]；
 // exposure: programExposureFromFills 的结果（只认 clOrdId=okxa 的程序开仓净额）。
-// opts.spotInstIds / optionInstIds：无 posSide 的品种归到 long。
+// opts.spotInstIds：无 posSide 的品种归到 long。
 // 返回 { marginUsd, positions:[{instId,posSide,netSz,perSzMargin,marginUsd}] }。
 export function programExposureMargin(exposure, positionRows, opts = {}) {
   const rows = Array.isArray(positionRows) ? positionRows : [];

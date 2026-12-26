@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "OKX auto-trading",
-    "description": "Connects OKX through the official CLI with a market-watch loop and sector-based auto-trading engine. All four instrument types (perpetual / futures / spot / options) can be enabled for auto-trading (spot long-only, options buy-side limit only), with 9 active strategies x 3 tiers (2 mean-reversion strategies disabled), fail-closed risk gates, a margin budget hard cap, and a floating overlay showing all four types.",
+    "description": "Connects OKX through the official CLI with a market-watch loop and sector-based auto-trading engine. Trade scope covers SWAP and SPOT (spot long-only) plus two in-program martingale bots (contract martingale and spot martingale); 9 active strategies x 3 tiers (2 mean-reversion strategies disabled), fail-closed risk gates, a margin budget hard cap, and a floating overlay with four market boards.",
     "detail": "docs/DETAIL.md"
   }
 }

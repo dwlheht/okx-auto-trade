@@ -1,7 +1,8 @@
 // engine/_test_stop_loss_guard.mjs
 // 强制止损闸纯函数测试（engine/stop-loss-guard.js）。
-// 覆盖：期权豁免、正常多/空单、止损缺失/非数/非正、开仓价非法、方向错误、侧向错误。
+// 覆盖：正常多/空单、止损缺失/非数/非正、开仓价非法、方向错误、侧向错误。
 // 用户 2026-12-21 要求：程序开仓必须带合法止损位，绝不裸仓（fail-closed）。
+// 2026-12-26：期权与交割已移除，期权不再有豁免分支。
 import { stopLossGuard } from './stop-loss-guard.js';
 
 let pass = 0, fail = 0;
@@ -11,12 +12,6 @@ const ok = (name, cond, extra) => {
 };
 
 const cfg = {}; // guard 目前不读配置，保留参数位置便于未来扩展
-
-// [1] 期权买方豁免
-{
-  const r = stopLossGuard({ instType: 'OPTION', side: 'buy', refPrice: 0.05, slTriggerPx: null }, cfg);
-  ok('[1] 期权豁免通过', r.pass === true && r.exempt === true, r);
-}
 
 // [2] 正常多单 / 空单
 {

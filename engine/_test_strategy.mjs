@@ -245,14 +245,18 @@ t('填好档位预设 -> 通过（权益够时）', () => {
   });
   assert.equal(r.pass, true, r.reasons.join('; '));
 });
-t('四类型都在交易范围内（2026-12-02 期权授权后）；未知类型仍拒', () => {
+t('仅 SWAP/SPOT 在交易范围内；OPTION/FUTURES/未知类型被范围限制拒', () => {
   const c = JSON.parse(JSON.stringify(cfg));
   c.risk = riskPreset('balanced');
-  // OPTION 已按用户 2026-12-02 授权纳入自动买卖（仅买方），范围不再拒
+  // 2026-12-26 用户要求移除期权与交割：两者都必须被范围限制拒绝
   const opt = riskCheck(c, { instId: 'ETH-USD-261225-2000-C', instType: 'OPTION', notional: 1 }, {
     confirmedInstIds: new Set(['ETH-USD-261225-2000-C']), maxOrderSize: 1e9, maxTotalPosition: 1e9, currentNotional: 0,
   });
-  assert.ok(!opt.reasons.some((x) => /交易范围限制/.test(x)), 'OPTION 不应被范围限制拒绝');
+  assert.ok(opt.reasons.some((x) => /交易范围限制/.test(x)), 'OPTION 应被范围限制拒绝');
+  const fut = riskCheck(c, { instId: 'BTC-USD-261225', instType: 'FUTURES', notional: 1 }, {
+    confirmedInstIds: new Set(['BTC-USD-261225']), maxOrderSize: 1e9, maxTotalPosition: 1e9, currentNotional: 0,
+  });
+  assert.ok(fut.reasons.some((x) => /交易范围限制/.test(x)), 'FUTURES 应被范围限制拒绝');
   // SPOT 已按用户要求纳入（范围不再拒；可能因其它风控项拒，但不该是"交易范围限制"）
   const spot = riskCheck(c, { instId: 'BTC-USDT', instType: 'SPOT', notional: 1 }, {
     confirmedInstIds: new Set(['BTC-USDT']), maxOrderSize: 1e9, maxTotalPosition: 1e9, currentNotional: 0,

@@ -1,11 +1,10 @@
 // _test_inst_type.mjs
-// 四类型行情分页的纯逻辑单测：
-//   1) instTypeOfId —— 从 instId 反推类型（期权 -C/-P 必须排在交割 -YYMMDD 之前）
-//   2) futuresMainIds —— 交割「主流」清单只收 BTC/ETH 币本位交割，排除期权/永续/现货
-// 背景：2026-12-02 浮层/盯盘不显示期权，根因是 ws_price 把 -C 结尾判成了 SPOT。
+// instTypeOfId 纯逻辑单测：从 instId 反推类型。
+// 2026-12-26：交割与期权已移除（FUTURES/OPTION 会被交易范围 fail-closed 拒绝），
+// 但 instTypeOfId 仍能识别它们，用于拒绝而不是误判成 SPOT。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { instTypeOfId, futuresMainIds } from './config.js';
+import { instTypeOfId } from './config.js';
 
 test('instTypeOfId：永续', () => {
   assert.equal(instTypeOfId('BTC-USDT-SWAP'), 'SWAP');
@@ -32,38 +31,4 @@ test('instTypeOfId：空/非法值返回空串', () => {
   assert.equal(instTypeOfId(''), '');
   assert.equal(instTypeOfId(null), '');
   assert.equal(instTypeOfId(undefined), '');
-});
-
-test('futuresMainIds：只留 BTC/ETH 币本位交割并按 instId 排序', () => {
-  const ids = [
-    'BTC-USD-270625',
-    'ETH-USD-261225',
-    'BTC-USD-261225',
-    'SOL-USDT-SWAP',
-    'ETH-USDT',
-    'ETH-USD-261225-2000-C',
-    'DOGE-USD-261225',
-  ];
-  assert.deepEqual(futuresMainIds(ids), ['BTC-USD-261225', 'ETH-USD-261225', 'BTC-USD-270625'].sort());
-});
-
-test('futuresMainIds：排除期权与永续、去重、限流', () => {
-  const ids = [
-    'ETH-USD-261225-2000-C',
-    'BTC-USDT-SWAP',
-    'BTC-USD-261225',
-    'BTC-USD-261225',
-    'ETH-USD-270129',
-    'ETH-USD-270326',
-  ];
-  const out = futuresMainIds(ids, 2);
-  assert.equal(out.length, 2);
-  assert.ok(out.every((k) => /^(BTC|ETH)-USD-\d{6}$/.test(k)));
-  assert.ok(!out.some((k) => /-[CP]$/.test(k)));
-});
-
-test('futuresMainIds：空输入与非数组安全', () => {
-  assert.deepEqual(futuresMainIds([]), []);
-  assert.deepEqual(futuresMainIds(null), []);
-  assert.deepEqual(futuresMainIds(undefined, 6), []);
 });

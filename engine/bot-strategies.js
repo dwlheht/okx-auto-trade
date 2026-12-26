@@ -1,14 +1,14 @@
 // engine/bot-strategies.js
-// 交易范围新增的四类机器人策略：合约网格、合约马丁格尔、现货网格、现货马丁格尔。
+// 交易范围的两类机器人策略：合约马丁格尔、现货马丁格尔（合约网格/现货网格已于 2026-12-26 删除）。
 // 设计原则：
 //   1) 这些是「程序内策略状态机」，不调用 OKX 交易所侧机器人，也不新增任何绕过链路；
 //      生成的信号与现有 11 策略库完全同一条下单链路（预算闸 / 最低可用资金 / 风控 /
 //      强制止损闸 / 防重复 / 台账），所以不会绕过任何安全边界。
-//   2) 每个机器人类型隐含一个底层 instType（合约网格/马丁 → SWAP，现货网格/马丁 → SPOT）。
+//   2) 每个机器人类型隐含一个底层 instType（合约马丁 → SWAP，现货马丁 → SPOT）。
 //      同一标的若勾了多个机器人类型，按 BOT_SCOPE_TYPES 顺序只运行优先级最高的一个。
 //   3) 状态（锚定价、已加仓层数、最近买入价、持仓量、均价）持久化在 bot-state*.json，
 //      路径由台账路径派生，按实盘/模拟盘隔离。
-//   4) 纯函数（gridPlan / martingalePlan）与 I/O 分开，便于离线单测。
+//   4) 纯函数（martingalePlan）与 I/O 分开，便于离线单测。
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
@@ -22,15 +22,9 @@ import { emit } from './events.js';
 
 // 内置参数（不新增配置项；如需调整可后续加配置，本次不动其它配置项）。
 export const BOT_PARAMS = Object.freeze({
-  CONTRACT_GRID: Object.freeze({ stepPct: 1, maxLevels: 5, mult: 1 }),
   CONTRACT_MARTINGALE: Object.freeze({ stepPct: 2, maxLayers: 4, mult: 2, takeProfitPct: 3 }),
-  SPOT_GRID: Object.freeze({ stepPct: 1, maxLevels: 5, mult: 1 }),
   SPOT_MARTINGALE: Object.freeze({ stepPct: 2, maxLayers: 4, mult: 2, takeProfitPct: 3 }),
 });
-
-export function isGridBot(botType) {
-  return botType === 'CONTRACT_GRID' || botType === 'SPOT_GRID';
-}
 
 // 台账路径派生机器人状态路径：program_positions-live.json → bot-state-live.json。
 export function botStatePath(config) {
@@ -71,37 +65,6 @@ export function botStateKey(botType, instId) {
 
 export function botStrategyId(botType) {
   return `bot:${String(botType).toUpperCase()}`;
-}
-
-// 网格纯函数：跌到锚定价下方 stepPct 买入，再跌加仓（最多 maxLevels 层），
-// 涨回最近买入价上方 stepPct 全部止盈。状态只读，不修改传入对象。
-export function gridPlan({ px, state, params }) {
-  const p = Number(px);
-  const stepPct = Number(params?.stepPct);
-  const maxLevels = Number(params?.maxLevels);
-  if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(stepPct) || stepPct <= 0) {
-    return { action: 'hold', reason: '价格或参数无效' };
-  }
-  const st = state || {};
-  const anchor = Number(st.anchorPx);
-  const layers = Math.max(0, Number(st.layers) || 0);
-  const lastBuy = Number(st.lastBuyPx);
-  if (!Number.isFinite(anchor) || anchor <= 0) {
-    return { action: 'hold', reason: '锚定价未初始化' };
-  }
-  if (layers > 0) {
-    if (Number.isFinite(lastBuy) && lastBuy > 0 && p >= lastBuy * (1 + stepPct / 100)) {
-      return { action: 'close', reason: `网格止盈：现价 ${p} 回到最近买入价 ${lastBuy} 上方 ${stepPct}%` };
-    }
-    if (layers < maxLevels && p <= anchor * (1 - (stepPct / 100) * (layers + 1))) {
-      return { action: 'buy', layer: layers + 1, reason: `网格加仓：第 ${layers + 1} 层触发` };
-    }
-    return { action: 'hold' };
-  }
-  if (p <= anchor * (1 - stepPct / 100)) {
-    return { action: 'buy', layer: 1, reason: '网格首买：跌破锚定价' };
-  }
-  return { action: 'hold' };
 }
 
 // 马丁格尔纯函数：首层直接开，价格每跌 stepPct 加一层（最多 maxLayers 层，金额按 mult 倍递增），
@@ -180,9 +143,7 @@ export function scanBotStrategies(config, targets, opts = {}) {
       dirty = true;
     }
     const params = BOT_PARAMS[botType];
-    const plan = isGridBot(botType)
-      ? gridPlan({ px, state: st, params })
-      : martingalePlan({ px, state: st, params });
+    const plan = martingalePlan({ px, state: st, params });
     if (plan.action === 'hold') continue;
 
     if (plan.action === 'close') {
@@ -227,7 +188,7 @@ export function scanBotStrategies(config, targets, opts = {}) {
       out.skips.push({ instId, botType, reason: size?.binding || '算仓失败' });
       continue;
     }
-    // 马丁格尔加仓金额按 mult^(layer-1) 放大；网格每层等额。
+    // 马丁格尔加仓金额按 mult^(layer-1) 放大。
     const layer = Number(plan.layer) || 1;
     const mult = Math.pow(Number(params.mult) || 1, layer - 1);
     const rawSz = Number(size.sz) * mult;
@@ -276,7 +237,7 @@ export function scanBotStrategies(config, targets, opts = {}) {
 }
 
 // 下单成功后更新机器人状态（由 trader 在真实下单成功 / 全部平仓成功后调用）。
-// fill: { sz } 实际成交张数（现货/期权回查值优先）。
+// fill: { sz } 实际成交张数（现货回查值优先）。
 export function noteBotOrder(config, signal, fill = {}) {
   if (!signal?.botType) return { ok: true };
   const state = readBotState(config);

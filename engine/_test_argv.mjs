@@ -66,33 +66,34 @@ console.log('[4] 可选字段缺省时不产生空参数');
   ok('无 posSide 时不出现该键', !has(a, '--posSide'));
 }
 
-console.log('[5] 交易类型白名单：四类放行（期权自 2026-12-02 起仅买方），未知类型拒');
+console.log('[5] 交易类型白名单：仅 SWAP/SPOT 放行，OPTION/FUTURES/未知类型拒');
 {
   let threw = false;
   try { assertTradeableInstType('OPTION'); } catch { threw = true; }
-  ok('OPTION 放行', !threw);
+  ok('OPTION 被拒', threw);
+  threw = false;
+  try { assertTradeableInstType('FUTURES'); } catch { threw = true; }
+  ok('FUTURES 被拒', threw);
+  threw = false;
+  try { assertTradeableInstType('SWAP'); } catch { threw = true; }
+  ok('SWAP 放行', !threw);
   threw = false;
   try { assertTradeableInstType('SPOT'); } catch { threw = true; }
   ok('SPOT 放行', !threw);
   threw = false;
   try { assertTradeableInstType('BOGUS'); } catch { threw = true; }
   ok('未知类型被拒', threw);
-  // 期权组单：仅买方 + 强制限价带 px，且无 posSide / 无 lever
-  const opt = placeOrderArgs('OPTION', { instId: 'ETH-USD-261225-2000-C', side: 'buy', sz: 1, px: 0.007, tdMode: 'isolated' });
-  ok('OPTION 路由到 option place', opt[0] === 'option' && opt[1] === 'place', opt.join(' '));
-  ok('OPTION 强制限价', opt[idx(opt, '--ordType') + 1] === 'limit', opt.join(' '));
-  ok('OPTION 带 px', opt[idx(opt, '--px') + 1] === '0.007');
-  ok('OPTION 无 posSide', !has(opt, '--posSide'));
-  ok('OPTION 无 lever', !has(opt, '--lever'));
-  let t2 = false;
-  try { placeOrderArgs('OPTION', { instId: 'X', side: 'sell', sz: 1, px: 0.007 }); } catch { t2 = true; }
-  ok('OPTION 卖方被拒', t2);
+  let tOpt = false;
+  try { placeOrderArgs('OPTION', { instId: 'ETH-USD-261225-2000-C', side: 'buy', sz: 1, px: 0.007, tdMode: 'isolated' }); } catch { tOpt = true; }
+  ok('OPTION 下单被拒', tOpt);
+  let tFut = false;
+  try { placeOrderArgs('FUTURES', { instId: 'BTC-USD-261127', side: 'buy', sz: 1 }); } catch { tFut = true; }
+  ok('FUTURES 下单被拒', tFut);
   const spot = placeOrderArgs('SPOT', { instId: 'BTC-USDT', side: 'buy', sz: 1, posSide: 'short', reduceOnly: true });
   ok('SPOT 路由到 spot place', spot[0] === 'spot' && spot[1] === 'place', spot.join(' '));
   ok('SPOT 固定 --tdMode cash', spot[idx(spot, '--tdMode') + 1] === 'cash', spot.join(' '));
   ok('SPOT 不传 --posSide（CLI 不支持）', !has(spot, '--posSide'), spot.join(' '));
   ok('SPOT 不传 --reduceOnly（CLI 不支持）', !has(spot, '--reduceOnly'), spot.join(' '));
-  ok('FUTURES 路由正确', placeOrderArgs('FUTURES', { instId: 'BTC-USD-261127', side: 'buy', sz: 1 })[0] === 'futures');
 }
 
 console.log('[6] reduceOnly（平程序自己的仓，必须只减不增）');
@@ -129,9 +130,9 @@ console.log('[3] 杠杆设置 argv（下单前按策略档位设置）');
   const cross = setLeverageArgs('SWAP', 'BTC-USDT-SWAP', 20, 'cross', 'long');
   ok('全仓不带 posSide', !has(cross, '--posSide'), cross.join(' '));
 
-  const fut = setLeverageArgs('FUTURES', 'BTC-USD-261127', 20, 'isolated', 'short');
-  ok('FUTURES 路由到 futures leverage', fut[0] === 'futures' && fut[1] === 'leverage', fut.join(' '));
-  ok('逐仓 short posSide 正确', fut[idx(fut, '--posSide') + 1] === 'short', fut.join(' '));
+  let futThrew = false;
+  try { setLeverageArgs('FUTURES', 'BTC-USD-261127', 20, 'isolated', 'short'); } catch { futThrew = true; }
+  ok('FUTURES 杠杆设置被拒（交割已移除）', futThrew);
 
   const bare = setLeverageArgs('SWAP', 'ETH-USDT-SWAP', 20, 'isolated', null);
   ok('逐仓缺 posSide 不拼 --posSide（由调用方保证）', !has(bare, '--posSide'), bare.join(' '));
@@ -141,10 +142,9 @@ console.log('[3] 杠杆设置 argv（下单前按策略档位设置）');
 
   const spotLev = setLeverageArgs('SPOT', 'BTC-USDT', 1, 'cash', null);
   ok('SPOT 杠杆 argv 走 spot leverage（但 trader 层会跳过不调用）', spotLev[0] === 'spot' && spotLev[1] === 'leverage', spotLev.join(' '));
-  // 期权没有 lever 概念：tradeModule 现在支持 OPTION，但 trader 层会显式跳过 setLeverage。
-  // 这里只断言 argv 形状仍然合法（如有调用不会崩），不再要求抛错。
-  const optLev = setLeverageArgs('OPTION', 'ETH-USD-261225-2000-C', 20, 'cross', null);
-  ok('OPTION 杠杆 argv 走 option 模块', optLev[0] === 'option' && optLev[1] === 'leverage', optLev.join(' '));
+  let optThrew = false;
+  try { setLeverageArgs('OPTION', 'ETH-USD-261225-2000-C', 20, 'cross', null); } catch { optThrew = true; }
+  ok('OPTION 杠杆设置被拒（期权已移除）', optThrew);
 }
 
 console.log('[3] globalArgs：--profile 与 --demo 必须配套');

@@ -111,10 +111,10 @@ window.__ModuleLoader__.load({
     const FLOAT_MIN_SCALE = 0.58;    // 缩放下限：再小字就不好读了；极窄屏仍可拖动查看
     const ORDER_KEY = 'okx-float-order-v1'; // 拖拽排序的本地持久化（纯前端，不写配置）
     const BOARDS_KEY = 'okx-float-boards-v2'; // 各板块「显示/隐藏」偏好（纯 UI，不碰交易循环/配置）
-    const BOARD_KEYS = ['live', 'demo', 'contractGrid', 'contractMartingale', 'spotGrid', 'spotMartingale'];
-    // 右上角新增四个机器人板块默认不选中；实盘/模拟盘默认选中。
+    const BOARD_KEYS = ['live', 'demo', 'contractMartingale', 'spotMartingale'];
+    // 右上角两个机器人板块默认不选中；实盘/模拟盘默认选中。
     // 用 v2 key 隔离 v1 旧偏好（v1 里四个默认全开），避免老用户被旧值强行打开。
-    const DEFAULT_BOARDS = { live: true, demo: true, contractGrid: false, contractMartingale: false, spotGrid: false, spotMartingale: false };
+    const DEFAULT_BOARDS = { live: true, demo: true, contractMartingale: false, spotMartingale: false };
 
     function loadBoards() {
       try {
@@ -647,7 +647,7 @@ window.__ModuleLoader__.load({
         const isLong = pp.some((p) => /long/i.test(String(p.posSide)));
         const isShort = pp.some((p) => /short/i.test(String(p.posSide)));
         // 方向不再单独占一列文字：币名颜色就是方向信号——多=红 / 空=绿 / 无仓位=白。
-        // 机器人行（网格/马丁）：网格是中性策略用棕色；马丁按方向（多红/空绿）。
+        // 机器人行（马丁格尔）：按方向（多红/空绿）。
         // 同币种多空并存时展开成两行，每行只带自己那一条，所以这里不会再出现「双向」。
         const isExchangeBot = /_x$/.test(modeKey);
         // 合约马丁格尔的交易所机器人行：第2列显示开仓均价、第3列显示止盈价（对应专属表头）。
@@ -804,9 +804,9 @@ window.__ModuleLoader__.load({
         );
       };
 
-      // 机器人板块（合约网格/合约马丁格尔/现货网格/现货马丁格尔）：
+      // 机器人板块（合约马丁格尔/现货马丁格尔；合约网格/现货网格已删除）：
       // 先列程序机器人仓（来自 /api/quotes 的 positions），再列 OKX 交易所侧机器人仓
-      // （exchangeBots：交易所 DCA 马丁格尔/网格，只读展示，不提供操作入口）；不参与持仓排序。
+      // （exchangeBots：交易所 DCA 马丁格尔，只读展示，不提供操作入口）；不参与持仓排序。
       // 按钮选中但未开仓时板块照常出现并标注「未开仓」；未启用交易范围时标注原因。
       const botBoard = (key, meta, isFirst) => {
         const d = (market && market[key]) || { positions: [] };
@@ -849,10 +849,8 @@ window.__ModuleLoader__.load({
       const BOARD_META = {
         live: { label: zh ? '实盘' : 'Live', accent: '#f6465d', bg: 'rgba(246,70,93,.18)' },
         demo: { label: zh ? '模拟盘' : 'Demo', accent: '#4a9eff', bg: 'rgba(74,158,255,.18)' },
-        // 板块文字颜色按用户要求：合约网格黄 / 合约马丁格尔浅黄 / 现货网格亮灰蓝紫 / 现货马丁格尔亮灰紫（黑底清晰可读）。
-        contractGrid: { label: zh ? '合约网格' : 'Swap Grid', accent: '#f0b90b', bg: 'rgba(240,185,11,.16)' },
+        // 板块文字颜色：合约马丁格尔浅黄 / 现货马丁格尔亮灰紫（黑底清晰可读）。
         contractMartingale: { label: zh ? '合约马丁格尔' : 'Swap Martingale', accent: '#f5e6a8', bg: 'rgba(245,230,168,.16)' },
-        spotGrid: { label: zh ? '现货网格' : 'Spot Grid', accent: '#9fb4ff', bg: 'rgba(159,180,255,.16)' },
         spotMartingale: { label: zh ? '现货马丁格尔' : 'Spot Martingale', accent: '#c8a2ff', bg: 'rgba(200,162,255,.16)' },
       };
       // 纯显示开关：只切换该板块在浮层里显不显示，完全不碰后台交易循环/配置。
@@ -867,8 +865,7 @@ window.__ModuleLoader__.load({
       // 控制栏常驻：每个板块一个按钮，只控制板块显隐，不动交易。
       const CTRL_LABEL = {
         live: zh ? '实' : 'Live', demo: zh ? '虚' : 'Demo',
-        contractGrid: zh ? '合网' : 'CG', contractMartingale: zh ? '合马' : 'SM',
-        spotGrid: zh ? '现网' : 'SG', spotMartingale: zh ? '现马' : 'SM',
+        contractMartingale: zh ? '合马' : 'SM', spotMartingale: zh ? '现马' : 'SM',
       };
       const ctrlBtn = (pid) => {
         const meta = BOARD_META[pid];

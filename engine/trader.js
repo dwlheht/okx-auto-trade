@@ -9,9 +9,9 @@
 //   4) 只用「程序自己的仓位」算已用敞口 —— 用户手工开的仓既不计额度、也不阻拦程序
 //   5) 新增 engine.budgetUsd 硬上限：程序累计占用保证金不能超过这笔钱
 import { preflight, isAllowedInstType, deriveRiskCaps, reloadLoopConfig, ALLOWED_INST_TYPES, resolveTdMode, allowedBotTypes, botInstTypesFor } from './config.js';
-import { scanDetailed, equityOf, contractSpec, lastPrice, underlyingUsdOf } from './strategy.js';
+import { scanDetailed, equityOf, contractSpec, lastPrice } from './strategy.js';
 import { scanBotStrategies, noteBotOrder } from './bot-strategies.js';
-import { computeSize, computeOptionSize } from './sizing.js';
+import { computeSize } from './sizing.js';
 import { riskCheck } from './risk.js';
 import { trade, account } from './okx.js';
 import { emit, alert } from './events.js';
@@ -92,44 +92,6 @@ function spotPositionsOf(config, entries) {
       instId: e.instId, posSide: 'long', pos: coin.eq,
       notionalUsd: coin.eqUsd, markPx: coin.eq > 0 ? coin.eqUsd / coin.eq : 0,
     });
-  }
-  return { ok: true, rows };
-}
-
-// 期权持仓不在 account.positions 里，必须按标的 uly 走 `option positions`。
-// 只对台账里出现的期权合约构造（与现货同一思路），返回 long 方向 pseudo 行，
-// 这样 reconcile / 敞口校验 / 平仓路径可以完全复用现有逻辑。
-function optionPositionsOf(config, entries) {
-  const optEntries = (entries || []).filter((e) => String(e.instType).toUpperCase() === 'OPTION');
-  if (!optEntries.length) return { ok: true, rows: [] };
-  // instId 形如 ETH-USD-261225-2000-C → uly = ETH-USD
-  const ulys = new Set();
-  for (const e of optEntries) {
-    const m = /^([A-Z0-9]+)-(USD|USDT)-/.exec(String(e.instId).toUpperCase());
-    if (m) ulys.add(`${m[1]}-${m[2]}`);
-  }
-  if (!ulys.size) return { ok: true, rows: [] };
-  const rows = [];
-  for (const uly of ulys) {
-    const res = account.optionPositions(config, uly);
-    if (!res.ok) return { ok: false, rows: [], error: res.error };
-    let list = Array.isArray(res.data) ? res.data : [];
-    if (list.length && Array.isArray(list[0]?.data)) list = list[0].data;
-    for (const p of list) {
-      if (!p || !p.instId) continue;
-      const pos = Math.abs(Number(p.pos) || 0);
-      if (!(pos > 0)) continue;
-      const ps = normalizePosSide(p.posSide) || 'long';
-      // 自动买卖只做期权买方（long）；卖方仓不归程序管，绝不认领。
-      if (ps !== 'long') continue;
-      rows.push({
-        instId: String(p.instId).toUpperCase(),
-        posSide: 'long',
-        pos,
-        notionalUsd: Number(p.notionalUsd) || 0,
-        markPx: Number(p.markPx) || Number(p.avgPx) || 0,
-      });
-    }
   }
   return { ok: true, rows };
 }
@@ -224,17 +186,7 @@ function checkPartialTakes(config, pf, rows, rec) {
       continue;
     }
     const order = { ...e, sz };
-    // 期权部分止盈同样必须限价：取当前权利金价，取不到就跳过（不猜价）。
-    const cpOpts = {};
-    if (String(e.instType).toUpperCase() === 'OPTION') {
-      const lp = lastPrice(config, e.instId);
-      if (!lp.ok) {
-        emit(config, 'partial_take_skip', { instId: e.instId, reason: `期权权利金取不到：${lp.error}` });
-        continue;
-      }
-      cpOpts.px = lp.last;
-    }
-    const cp = closePlan(order, e.instType, config, cpOpts);
+    const cp = closePlan(order, e.instType, config);
     if (!cp.ok) {
       emit(config, 'partial_take_skip', { instId: e.instId, reason: `组单失败：${cp.reason}` });
       continue;
@@ -296,7 +248,7 @@ export function tradeOnce(config, { limiter } = {}) {
   const safetyTrip = sf.enabled ? readTripMarker(config) : null;
   let safetyState = sf.enabled ? readSafetyState(config) : null;
   const criticals = []; // 本轮累计的严重异常（资金/台账红线）
-  // 扫描目标 = 已确认交易标的 ∪ 盯盘里的 SWAP/FUTURES（用户已确认盯盘合约也能交易）
+  // 扫描目标 = 已确认交易标的（SWAP/SPOT，用户已确认盯盘合约也能交易）
   const targets = pf.tradeTargets;
   const summary = {
     scanned: targets.length,
@@ -355,16 +307,7 @@ export function tradeOnce(config, { limiter } = {}) {
   const spotRes = spotPositionsOf(config, ledger.entries);
   const spotIds = new Set(targets.filter((t) => String(t.instType).toUpperCase() === 'SPOT')
     .map((t) => String(t.instId).toUpperCase()));
-  // 期权 pseudo 持仓行：期权不在 account.positions 里，单独拉后与合约持仓合并，
-  // 让 reconcile / 敞口校验 / liveSideSz 共用同一份「当前还持有什么」。
-  const optRes = optionPositionsOf(config, ledger.entries);
-  const posRows = [
-    ...(posRes.ok ? posRes.rows : []),
-    ...(optRes.ok ? optRes.rows : []),
-  ];
-  if (!optRes.ok) {
-    emit(config, 'option_positions_error', { error: optRes.error, note: '期权持仓取不到 → 按无期权持仓处理（若有台账会由对账 fail-closed 保留）' });
-  }
+  const posRows = posRes.ok ? posRes.rows : [];
   const rec = reconcile(ledger.entries, posRows, fillsMap, spotRes.rows);
   if (rec.dropped.length) {
     // 仓位已平/已减 → 释放额度并落盘
@@ -377,13 +320,7 @@ export function tradeOnce(config, { limiter } = {}) {
   // 从「所有交易标的」的成交独立算程序敞口；若台账没记但成交显示仍净持有，
   // fail-closed：补记台账 + 本轮直接返回不开新仓（下一轮用补好的台账重新对账）。
   if (fillsMap) {
-    const optionIds = new Set([
-      ...targets.filter((t) => String(t.instType).toUpperCase() === 'OPTION')
-        .map((t) => String(t.instId).toUpperCase()),
-      ...rec.kept.filter((e) => String(e.instType).toUpperCase() === 'OPTION')
-        .map((e) => String(e.instId).toUpperCase()),
-    ]);
-    const exposure = programExposureFromFills(fillsMap, { spotInstIds: spotIds, optionInstIds: optionIds });
+    const exposure = programExposureFromFills(fillsMap, { spotInstIds: spotIds });
     const ledgerKeys = new Set(rec.kept.map((e) => `${String(e.instId).toUpperCase()}|${String(e.posSide || '').toLowerCase()}`));
     // 交叉校验：成交净额说「还持有」，但交易所此刻这个方向根本没有持仓时，
     // 说明那些成交早已被人工平掉（clOrdId 为空的手工平仓也会进 fills，
@@ -593,13 +530,7 @@ export function tradeOnce(config, { limiter } = {}) {
   // 用成交独立算出的程序净敞口 × 真实持仓每保证金额，作为占用的硬下限。
   let exposureFloor = 0;
   if (fillsMap) {
-    const floorOptionIds = new Set([
-      ...targets.filter((t) => String(t.instType).toUpperCase() === 'OPTION')
-        .map((t) => String(t.instId).toUpperCase()),
-      ...rec.kept.filter((e) => String(e.instType).toUpperCase() === 'OPTION')
-        .map((e) => String(e.instId).toUpperCase()),
-    ]);
-    const expAll = programExposureFromFills(fillsMap, { spotInstIds: spotIds, optionInstIds: floorOptionIds });
+    const expAll = programExposureFromFills(fillsMap, { spotInstIds: spotIds });
     const expMargin = programExposureMargin(expAll, posRows);
     exposureFloor = expMargin.marginUsd;
     if (exposureFloor > 0) {
@@ -636,17 +567,7 @@ export function tradeOnce(config, { limiter } = {}) {
       );
       if (liveSpot && Number(liveSpot.pos) > 0) closeEntry = { ...entry, sz: Number(liveSpot.pos) };
     }
-    // 期权平仓必须限价 → 先取当前权利金最新价；取不到就拒绝平仓（绝不猜价）。
-    const closeOpts = {};
-    if (String(closeEntry.instType).toUpperCase() === 'OPTION') {
-      const lp = lastPrice(config, closeEntry.instId);
-      if (!lp.ok) {
-        emit(config, 'close_rejected', { instId: entry.instId, reason: `期权权利金取不到：${lp.error}` });
-        return false;
-      }
-      closeOpts.px = lp.last;
-    }
-    const plan = closePlan(closeEntry, closeEntry.instType, config, closeOpts);
+    const plan = closePlan(closeEntry, closeEntry.instType, config);
     if (!plan.ok) {
       emit(config, 'close_rejected', { instId: entry.instId, reason: plan.reason });
       return false;
@@ -925,10 +846,8 @@ export function tradeOnce(config, { limiter } = {}) {
     const wantLever = Number(s.leverage);
     const mgnMode = String(s.tdMode || 'isolated').toLowerCase() === 'cross' ? 'cross' : 'isolated';
     const isSpot = String(s.instType).toUpperCase() === 'SPOT';
-    // 期权是反向合约、买方无杠杆（max-size 只认 isolated/cross，且没有 lever 概念）→ 跳过 setLeverage。
-    const isOption = String(s.instType).toUpperCase() === 'OPTION';
     // 现货现金账户无杠杆概念：跳过 setLeverage（否则 spot leverage 命令在 cash 账户失败 → 现货永不下单）。
-    if (!isSpot && !isOption && Number.isFinite(wantLever) && wantLever > 0) {
+    if (!isSpot && Number.isFinite(wantLever) && wantLever > 0) {
       const levRes = trade.setLeverage(config, s.instType, s.instId, wantLever, mgnMode, s.posSide);
       if (!levRes.ok) {
         summary.errors++;
@@ -1010,10 +929,10 @@ export function tradeOnce(config, { limiter } = {}) {
     // 5) 记账：这笔单占用的额度从此刻起只属于程序
     // 现货买单是按 USDT 金额成交的，实际到手币数与下单前估算的 s.sz 有微小差异；
     // 台账记「实际成交币数」，部分止盈/展示才准（平仓另用余额兜底，见 closeOwn）。
-    // 现货按 USDT 金额成交、期权按限价可能部分成交：都回查真实成交量，
+    // 现货按 USDT 金额成交可能部分成交：回查真实成交量，
     // 否则台账 sz 与实际持仓不一致（下一轮对账会误判/平不干净）。
     let spotFilledSz = 0;
-    if ((isSpot || isOption) && ord?.ordId) {
+    if (isSpot && ord?.ordId) {
       const det = trade.get(config, s.instType, s.instId, ord.ordId);
       let dd = Array.isArray(det.data) ? det.data[0] : det.data;
       if (Array.isArray(dd?.data)) dd = dd.data[0];

@@ -10,7 +10,7 @@
 //     2) 按选中的策略规则判断方向，命中后按 ATR 算止损止盈
 //     3) 按账户权益 + 档位风控算张数（engine/sizing.js）
 //
-// 硬约束：只对 SWAP/FUTURES 产出信号；现货/期权即使被塞进来也不会产生信号。
+// 硬约束：只对 SWAP/SPOT 产出信号；其它类型即使被塞进来也不会产生信号。
 // 空选择（没选策略 / 没选档位）=> 零信号，绝不猜默认策略。
 import { market, account } from './okx.js';
 import { emit } from './events.js';
@@ -50,7 +50,7 @@ import {
 } from './adaptive-share.js';
 import { htfBarOf, htfEnabled } from './config.js';
 import { roundToTick } from './indicators.js';
-import { computeSize, computeOptionSize } from './sizing.js';
+import { computeSize } from './sizing.js';
 
 // 引擎内部统一用 1H K 线判断结构，用当前 ticker 作为最新价。
 const DEFAULT_BAR = '1H';
@@ -99,16 +99,13 @@ export function contractSpec(config, instType, instId) {
   if (!hit) return { ok: false, error: `未找到合约规格 ${instId}` };
   // 现货 SPOT 的 instruments 里 ctVal 是空串（没有合约面值）：sz 就是币数量。
   // 归一化 ctVal=1（"1 份"=1 币），配合 sizing 传 leverage=1，perContract=px，量纲正确。
-  // OPTION 等其它类型仍按原样取 ctVal。
   const t = String(instType).toUpperCase();
   const isSpot = t === 'SPOT';
-  const isOption = t === 'OPTION';
   const rawCtVal = hit.ctVal;
   const ctVal = (isSpot && (rawCtVal === '' || rawCtVal == null)) ? 1 : Number(rawCtVal);
   return {
     ok: true,
     isSpot,
-    isOption,
     ctVal,
     ctValCcy: hit.ctValCcy,
     lotSz: Number(hit.lotSz),
@@ -116,20 +113,6 @@ export function contractSpec(config, instType, instId) {
     tickSz: Number(hit.tickSz),
     maxLever: Number(hit.lever),
   };
-}
-
-// 期权权利金以标的币计价（反向合约），折算成 USDT 需要标的现货价。
-// ETH-USD-261225-2000-C → 标的 ETH → 取 ETH-USDT 的 last。
-export function underlyingUsdOf(config, instId) {
-  const m = /^([A-Z0-9]+)-/.exec(String(instId || '').toUpperCase());
-  if (!m) return { ok: false, error: `无法从 ${instId} 解析标的币` };
-  const pair = `${m[1]}-USDT`;
-  const res = market.ticker(config, pair);
-  if (!res.ok) return { ok: false, error: res.error };
-  const row = Array.isArray(res.data) ? res.data[0] : (res.data?.data?.[0] ?? res.data);
-  const px = Number(row?.last);
-  if (!Number.isFinite(px) || px <= 0) return { ok: false, error: `${pair} 最新价不可用` };
-  return { ok: true, price: px, pair };
 }
 
 // 取最新价（ticker.last）。
@@ -858,14 +841,9 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
     slPct = Math.min(maxPct, Math.max(minPct, atrMult * atrPct));
     slBasis = 'atr';
   }
-  // 期权：权利金波动远大于标的，ATR 归一化会把止损放到离谱位置（动辄 8% 上限），
-  // 而且买方最大亏损天然就是权利金，所以不用 ATR，固定用档位的 stopLossPct。
-  if (spec.isOption) { slPct = slPctCfg; slBasis = 'pct'; }
   const isLong = hit.side === 'buy';
   // 现货现金账户只能做多：做空信号（sell）直接跳过，绝不悄悄变成保证金卖空。
   if (spec.isSpot && !isLong) return { skip: '现货只做多：跳过做空信号' };
-  // 期权只做买方（用户 2026-12-02 授权）：卖方需保证金且亏损可能远超本金，绝不自动做。
-  if (spec.isOption && !isLong) return { skip: '期权只做买方：跳过做空信号' };
   const stopDistance = refPrice * (slPct / 100);
   const slPx = isLong ? refPrice - stopDistance : refPrice + stopDistance;
 
@@ -901,42 +879,23 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
   if (!eq.ok) return { skip: `账户权益取不到：${eq.error}` };
 
   const currentNotional = opts.currentNotional || 0;
-  let size;
-  if (spec.isOption) {
-    // 期权（反向合约、只做买方、无杠杆）：权利金以标的币计价，
-    // 每张权利金 USDT = premiumPx × ctVal × 标的价，用 computeOptionSize 单独算。
-    const und = underlyingUsdOf(config, inst.instId);
-    if (!und.ok) return { skip: `期权标的价取不到：${und.error}` };
-    size = computeOptionSize({
-      equityUsd: eq.equity,
-      premiumPx: refPrice,
-      ctVal: spec.ctVal,
-      underlyingPx: und.price,
-      positionPct: config.risk.positionPct,
-      riskPerTradePct: config.risk.riskPerTradePct,
-      maxMargin: opts.maxMargin != null ? opts.maxMargin : undefined,
-      lotSz: spec.lotSz,
-      minSz: spec.minSz,
-    });
-  } else {
-    size = computeSize({
-      equityUsd: eq.equity,
-      price: refPrice,
-      ctVal: spec.ctVal,
-      positionPct: config.risk.positionPct,
-      // 现货现金账户无杠杆：按 leverage=1 全额付款，避免名义被放大数倍超预算。
-      leverage: spec.isSpot ? 1 : config.risk.leverage,
-      riskPerTradePct: config.risk.riskPerTradePct,
-      stopLossPct: config.risk.stopLossPct,
-      maxOrderSize: config.risk.maxOrderSize,
-      maxTotalPosition: config.risk.maxTotalPosition,
-      currentNotional,
-      // 程序可支配总额里还剩多少保证金（由 trader 传入；未传 = 不按预算约束）
-      maxMargin: opts.maxMargin != null ? opts.maxMargin : undefined,
-      lotSz: spec.lotSz,
-      minSz: spec.minSz,
-    });
-  }
+  const size = computeSize({
+    equityUsd: eq.equity,
+    price: refPrice,
+    ctVal: spec.ctVal,
+    positionPct: config.risk.positionPct,
+    // 现货现金账户无杠杆：按 leverage=1 全额付款，避免名义被放大数倍超预算。
+    leverage: spec.isSpot ? 1 : config.risk.leverage,
+    riskPerTradePct: config.risk.riskPerTradePct,
+    stopLossPct: config.risk.stopLossPct,
+    maxOrderSize: config.risk.maxOrderSize,
+    maxTotalPosition: config.risk.maxTotalPosition,
+    currentNotional,
+    // 程序可支配总额里还剩多少保证金（由 trader 传入；未传 = 不按预算约束）
+    maxMargin: opts.maxMargin != null ? opts.maxMargin : undefined,
+    lotSz: spec.lotSz,
+    minSz: spec.minSz,
+  });
   if (size.sz == null) {
     emit(config, 'size_skipped', { instId: inst.instId, reasons: size.reasons });
     return { skip: `仓位不足最小张数：${size.reasons[size.reasons.length - 1] || ''}` };
@@ -954,19 +913,17 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
           regime: adaptiveUsed.regime, adx: adaptiveUsed.adx }
       : { active: false },
     side: hit.side,
-    // 现货无 posSide（只做多）；期权买方统一记 long（无 posSide 概念）。
-    posSide: (spec.isSpot || spec.isOption) ? 'long' : hit.posSide,
+    // 现货无 posSide（只做多）。
+    posSide: spec.isSpot ? 'long' : hit.posSide,
     tdMode: spec.isSpot ? 'cash' : resolveTdMode(config),
-    // 期权不支持市价单 → 限价（带 px）。
-    ordType: spec.isOption ? 'limit' : 'market',
-    ...(spec.isOption ? { px: refPrice } : {}),
+    ordType: 'market',
     sz: size.sz,
     refPrice,
-    // 止损止盈（触发价）：期权不挂交易所 OCO（语义不同、流动性差），只记入台账由程序侧判断。
-    slTriggerPx: spec.isOption ? null : slTick,
-    slOrdPx: spec.isOption ? null : -1,   // -1 = 市价止损，避免跳空挂不上
-    tpTriggerPx: spec.isOption ? null : tpTick,
-    tpOrdPx: spec.isOption ? null : -1,
+    // 止损止盈（触发价）。
+    slTriggerPx: slTick,
+    slOrdPx: -1,   // -1 = 市价止损，避免跳空挂不上
+    tpTriggerPx: tpTick,
+    tpOrdPx: -1,
     atr: atrNow,
     stopDistance,
     slPct: Number(slPct.toFixed(4)),
@@ -977,7 +934,7 @@ export function evaluateWithCandles(config, inst, newestFirst, opts = {}) {
     partialPct2,
     notional: size.notional,
     margin: size.margin,
-    leverage: (spec.isSpot || spec.isOption) ? 1 : config.risk.leverage,
+    leverage: spec.isSpot ? 1 : config.risk.leverage,
     binding: size.binding,
     reason: hit.reason,
   };

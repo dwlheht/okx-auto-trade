@@ -17,7 +17,7 @@ import {
   watchSymbols, allowedInstTypes, allowedBotTypes, scopeAllowedInstTypes, normalizeScopeSelection, normalizeScopeTypes, ALLOWED_INST_TYPES, MANUAL_INST_TYPES, isManualInstType,
   isValidInstId, WATCHABLE_INST_TYPES, isPending, defaultConfig, resolveTdMode,
   changeBasisOf, changePct, refreshMsOf, REFRESH_MIN_MS, REFRESH_DEFAULT_MS,
-  aiOf, instTypeOfId, futuresMainIds,
+  aiOf, instTypeOfId,
 } from '../engine/config.js';
 import { readAiCache, testAiConnection } from '../engine/ai.js';
 import { market, account, trade } from '../engine/okx.js';
@@ -86,7 +86,7 @@ process.chdir(ROOT); // 让 engine 的相对 logPath 与子进程 cwd 一致
 
 // 只读展示用「主流币种」清单（已用官方 CLI `market tickers` 逐个核实真实存在）。
 // 它们绝不写入 scope.sectors，不产生任何信号/委托，与「已确认交易范围」无关。
-// 现货页只是只读看行情；交易范围仍被五层白名单锁定为 SWAP/FUTURES。
+// 现货页只是只读看行情；交易范围仍被五层白名单锁定为 SWAP/SPOT。
 // 10 个不同主流币种（只用行情展示，绝不写入 scope.sectors）。均已核实是 OKX 真实存在的 USDT 永续。
 const MAINSTREAM_CONTRACT = ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'ADA', 'LINK', 'AVAX', 'OKB']
   .map((c) => ({ instId: `${c}-USDT-SWAP`, instType: 'SWAP', sector: '主流永续合约' }));
@@ -554,7 +554,7 @@ function readSnapshot(file = SNAPSHOT_FILE) {
 }
 
 // 全市场 ticker 索引：只从快照读，找不到时回空（绝不 spawnSync）。
-// 高频价格快照（SWAP，~1.6s）覆盖到低频完整快照（SPOT/SWAP/FUTURES，~9s）之上，
+// 高频价格快照（SWAP，~1.6s）覆盖到低频完整快照（SPOT/SWAP，~9s）之上，
 // 这样浮层关注的 SWAP 币价格几秒内就新鲜，其余类型币仍走低频快照。
 let bulkFallback = null;
 let priceFallback = null;
@@ -584,7 +584,7 @@ function tickerIndex(config) {
   return bulkFallback || {};
 }
 
-// 批量索引里没有的标的（OPTION / 自定义 / 极少数没进批量表）：只从快照索引找。
+// 批量索引里没有的标的（自定义 / 极少数没进批量表）：只从快照索引找。
 // 主进程绝不 spawnSync（那会把事件循环堵死、浮层超时）——找不到就返回「无行情」。
 function singleTicker(config, instId) {
   const snap = readSnapshot();
@@ -594,7 +594,7 @@ function singleTicker(config, instId) {
   return { value: null, error: '无行情' };
 }
 
-// 用批量索引补上行情 + 涨跌%；索引里没有的（如 OPTION / 自定义）回落到单 ticker。
+// 用批量索引补上行情 + 涨跌%；索引里没有的（如自定义标的）回落到单 ticker。
 function quoteRow(i, config, idx) {
   let t = idx[i.instId];
   let missErr = '无行情';
@@ -645,19 +645,16 @@ function availableInstruments(config, instType) {
   return rows;
 }
 
-// 首页行情视图：永续 / 交割 / 现货 / 期权 四类，每类「主流」+「我的关注」，全部只读、带涨跌%。
+// 首页行情视图：永续 / 现货两类 + 四个机器人板块，每类「主流」+「我的关注」，全部只读、带涨跌%。
 // 纯视图函数：由统一的 quotesFor() 调用，确保行情首页、仓位表、悬浮窗拿的是同一份行情快照。
 function marketView(config, pf, idx) {
-  // instType 优先；只给了 instId 时用统一判定兜底（期权 -C/-P 必须排在交割 -YYMMDD 前）。
+  // instType 优先；只给了 instId 时用统一判定兜底。
   const typeOf = (s) => String(s.instType || instTypeOfId(s.instId) || '').toUpperCase();
   const favs = watchSymbols(config);
-  // 关注按类型分组：永续 / 交割 / 现货 / 期权 各一页（用户 2026-12-02 要求四类型分开看）。
+  // 关注按类型分组：永续 / 现货 各一页（2026-12-26 交割与期权已移除）。
   const favGroup = (t) => favs.filter((s) => typeOf(s) === t);
-  // 交割「主流」不写死合约（到期日会过期）：从快照索引里筛 BTC/ETH 的币本位交割，
-  // 按 instId 排序取前 6 个 —— 主进程只读快照、不 spawnSync，不会阻塞事件循环。
-  const futuresMain = futuresMainIds(Object.keys(idx), 6).map((instId) => ({ instId, instType: 'FUTURES' }));
   const spotMain = MAINSTREAM_SPOT;
-  // 机器人板块：合约网格 / 合约马丁格尔（SWAP）、现货网格 / 现货马丁格尔（SPOT）。
+  // 机器人板块：合约马丁格尔（SWAP）、现货马丁格尔（SPOT）；合约网格/现货网格已删除。
   // 每板块「主流」沿用对应 instType 的主流，「我的关注」为该 instType 的关注标的（看板页签用）；
   // 「positions」= 实盘/模拟盘两盘有仓位的机器人币种（悬浮窗只显示这些，未开仓默认隐藏）。
   const botTypes = allowedBotTypes(config);
@@ -695,7 +692,7 @@ function marketView(config, pf, idx) {
       const bt = String(key).slice(0, sep).toUpperCase();
       const instId = String(key).slice(sep + 1).toUpperCase();
       const layers = Number(v?.layers) || 0;
-      if (layers > 0) addBotPos(bt, instId, /GRID$/.test(bt) ? 'neutral' : 'long', layers, v?.avgPx);
+      if (layers > 0) addBotPos(bt, instId, 'long', layers, v?.avgPx);
     }
     const led = readLedger(cfg);
     for (const e of (led.entries || [])) {
@@ -704,15 +701,14 @@ function marketView(config, pf, idx) {
       const bt = sid.slice(4).toUpperCase();
       const instId = String(e.instId || '').toUpperCase();
       if (!instId) continue;
-      const ps = /GRID$/.test(bt) ? 'neutral' : String(e.posSide || 'long').toLowerCase();
+      const ps = String(e.posSide || 'long').toLowerCase();
       addBotPos(bt, instId, ps, 0, e.avgPx ?? e.openPx ?? null);
     }
   }
-  // OKX 交易所侧机器人（DCA 马丁格尔 / 网格）只读持仓：由 data_refresher 子进程低频写入快照，
-  // 与程序内四种交易范围分属不同来源。两盘快照合并展示（按 algoId 去重），不提供任何操作入口。
+  // OKX 交易所侧机器人（DCA 马丁格尔）只读持仓：由 data_refresher 子进程低频写入快照，
+  // 与程序内两类交易范围分属不同来源。两盘快照合并展示（按 algoId 去重），不提供任何操作入口。
   const EXCHANGE_BOT_KEY = {
-    CONTRACT_GRID: 'contractGrid', CONTRACT_MARTINGALE: 'contractDca',
-    SPOT_GRID: 'spotGrid', SPOT_MARTINGALE: 'spotDca',
+    CONTRACT_MARTINGALE: 'contractDca', SPOT_MARTINGALE: 'spotDca',
   };
   const exchangeBotRows = (botType) => {
     const key = EXCHANGE_BOT_KEY[botType];
@@ -769,22 +765,13 @@ function marketView(config, pf, idx) {
   };
   return {
     ts: beijingISO(),
-    // 四类型分组（新前端用这个）
+    // 两类型分组（新前端用这个）
     swap: { mainstream: rowsOf([...MAINSTREAM_CONTRACT], config, idx), favorites: rowsOf(favGroup('SWAP'), config, idx) },
-    futures: { mainstream: rowsOf(futuresMain, config, idx), favorites: rowsOf(favGroup('FUTURES'), config, idx) },
     spot: { mainstream: rowsOf(spotMain, config, idx), favorites: rowsOf(favGroup('SPOT'), config, idx) },
-    option: {
-      // 期权有 800+ 合约，不能列「主流」（会拖垮页面）；只显示关注里的，并给提示。
-      mainstream: [],
-      favorites: rowsOf(favGroup('OPTION'), config, idx),
-      hint: '期权合约太多，手动添加期权合约后，可在悬浮窗与折线图查看行情。',
-    },
-    // 机器人板块（新增四种交易范围）：与「合约/现货」同一套行情，附机器人启用状态与层数。
-    contractGrid: botSector('CONTRACT_GRID', 'SWAP'),
+    // 机器人板块（两种交易范围）：与「合约/现货」同一套行情，附机器人启用状态与层数。
     contractMartingale: botSector('CONTRACT_MARTINGALE', 'SWAP'),
-    spotGrid: botSector('SPOT_GRID', 'SPOT'),
     spotMartingale: botSector('SPOT_MARTINGALE', 'SPOT'),
-    // 兼容旧前端：contract = 非现货（永续+交割+期权）、spot = 现货。
+    // 兼容旧前端：contract = 非现货（永续）、spot = 现货。
     contract: {
       mainstream: rowsOf([...MAINSTREAM_CONTRACT], config, idx),
       favorites: rowsOf(favs.filter((s) => typeOf(s) !== 'SPOT'), config, idx),
@@ -1297,8 +1284,7 @@ function closeMyPosition(config, body) {
 //   - 回查真实成交张数确认，发 position_closed 事件留痕；
 //   - 不写程序台账（手动仓本就不在台账里），不动预算额度。
 //   - 自动买卖循环永不调用此入口。
-// 期权手动仓暂不开放：期权持仓在 option positions（读取路径不同、权利金以标的币计），
-//   fail-closed 拒绝并提示用户到 OKX 网页/App 操作，避免用错口径误平。
+// 程序代平手动仓：仅 SWAP/SPOT；交割/期权已移除，入口 fail-closed 拒绝。
 function closeManualPosition(config, body) {
   const instId = String(body?.instId || '').trim().toUpperCase();
   let posSide = String(body?.posSide || '').trim().toLowerCase();
@@ -1306,9 +1292,6 @@ function closeManualPosition(config, body) {
   const instType = instTypeOfId(instId) || String(body?.instType || '').toUpperCase();
   if (!ALLOWED_INST_TYPES.includes(instType)) {
     return { ok: false, error: `只允许平 ${ALLOWED_INST_TYPES.join('/')}，收到 ${instType}` };
-  }
-  if (instType === 'OPTION') {
-    return { ok: false, error: '期权手动仓暂不支持程序代平（持仓口径不同），请在 OKX 网页/App 自行平仓' };
   }
   // 现货只做多：posSide 归一化为 long；合约必须 long/short。
   if (instType === 'SPOT') posSide = 'long';
@@ -1419,47 +1402,26 @@ function manualOrder(config, body) {
   const szRaw = body?.sz;
   const sz = Number(szRaw);
   if (!instId || !isValidInstId(instId)) return { ok: false, error: 'instId 不合法' };
-  // 四类都允许（期权仅买方）；自动与手动共用同一份 ALLOWED_INST_TYPES。
+  // 仅 SWAP/SPOT 允许（自动与手动共用同一份 ALLOWED_INST_TYPES）。
   if (!isManualInstType(instType)) {
     return { ok: false, error: `买卖仅支持 ${MANUAL_INST_TYPES.join('/')}，拒绝 ${instType}` };
   }
   if (!['buy', 'sell'].includes(side)) return { ok: false, error: 'side 必须是 buy 或 sell' };
-  // 期权只开放买方：卖方风险无限，绝不开放（用户 2026-12-02 授权范围明确限定买方）。
-  if (instType === 'OPTION' && side !== 'buy') {
-    return { ok: false, error: '期权手动买卖仅支持买方（buy）：卖方风险无限，不开放' };
-  }
   if (!Number.isFinite(sz) || sz <= 0) return { ok: false, error: 'sz 必须是正数（币数量 / 合约张数）' };
   if (body?.confirm !== true) return { ok: false, error: '手动买卖会真实下单，需要显式确认' };
 
   const isSpot = instType === 'SPOT';
-  const isOption = instType === 'OPTION';
-  // 现货现金账户：tdMode=cash，无 posSide；期权：tdMode 用配置档位(isolated/cross)、无 posSide；
+  // 现货现金账户：tdMode=cash，无 posSide；
   // 合约：按 side 定 long/short，tdMode 用配置档位。
   const mgnMode = resolveTdMode(config);
   const order = {
     instId, instType, side, ordType: 'market', sz,
     tdMode: isSpot ? 'cash' : mgnMode,
-    ...(isSpot || isOption ? {} : { posSide: side === 'buy' ? 'long' : 'short' }),
+    ...(isSpot ? {} : { posSide: side === 'buy' ? 'long' : 'short' }),
   };
   // 现货买入按 USDT 金额下单（实测币数量无论多大都报 51020）；界面买入时输入的 sz 即 USDT 金额。
   // 现货卖出仍按币数量（base_ccy 实测正常），因为卖出要精确扣减持仓。
   if (isSpot && side === 'buy') { order.tgtCcy = 'quote_ccy'; order.szQuote = sz; }
-  // 期权不支持市价单（demo 实测 50016「instId and ordType don't match」），必须限价。
-  // 价格优先用调用方传的 px（前端取行情最新价），否则自己拉 ticker 的 last/ask/bid。
-  if (isOption) {
-    let px = Number(body?.px);
-    if (!(px > 0)) {
-      const tk = market.ticker(config, instId);
-      let td = Array.isArray(tk?.data) ? tk.data[0] : tk?.data;
-      if (Array.isArray(td?.data)) td = td.data[0];
-      px = Number(td?.last) || Number(td?.askPx) || Number(td?.bidPx) || 0;
-    }
-    if (!(px > 0)) {
-      return { ok: false, error: '期权只支持限价单：取不到最新价，请稍后重试或填写价格' };
-    }
-    order.ordType = 'limit';
-    order.px = px;
-  }
   const pf = preflight(config);
   const clOrdId = makeClOrdId(Math.floor(Math.random() * 1000));
   if (!pf.canTrade) {
@@ -1471,7 +1433,7 @@ function manualOrder(config, body) {
     return { ok: false, error: '自动买卖门禁未通过，未真实下单：\n' + pf.blockers.join('\n') };
   }
   // 最低可用资金硬规则（用户 2026-12-22 要求）：账户可用 USDT 不到 100U 不开新单。
-  // 现货卖出属于卖出/减仓，不受此限；其余手动单（现货买入、合约开多/开空、期权买方）都要检查。
+  // 现货卖出属于卖出/减仓，不受此限；其余手动单（现货买入、合约开多/开空）都要检查。
   // 不依赖配置开关，低余额或取不到 → fail-closed 拒单。
   if (!(isSpot && side === 'sell')) {
     const availUsd = usdtAvailableFromBalance(account.balance(config));
@@ -1483,7 +1445,7 @@ function manualOrder(config, body) {
       return { ok: false, error: minAvail.reason, availableUsd: availUsd, minUsd: MIN_OPEN_AVAILABLE_USD };
     }
   }
-  // 走 placeManual：手动单不写程序台账、程序不代管；自动路径走 trade.place（同一白名单，期权仅买方）。
+  // 走 placeManual：手动单不写程序台账、程序不代管；自动路径走 trade.place（同一白名单）。
   const res = trade.placeManual(config, instType, { ...order, clOrdId });
   if (!res.ok) {
     emit(config, 'manual_order_error', { ...order, clOrdId, argv: res.argv, error: res.error });
@@ -1493,9 +1455,7 @@ function manualOrder(config, body) {
   emit(config, 'manual_order_placed', {
     ...order, clOrdId, ordId: ord?.ordId || null,
     reason: '看板行情行手动买卖',
-    note: isOption
-      ? '用户手动期权买方单：不写入程序台账，程序不代管其风控/平仓'
-      : '用户手动单，不写入程序台账，程序不代管其风控/平仓',
+    note: '用户手动单，不写入程序台账，程序不代管其风控/平仓',
   });
   // 手动买卖也会改变持仓 → 立即刷新该盘真实持仓覆盖快照。
   refreshPositionsNow(config);
@@ -1631,7 +1591,7 @@ function candlesFor(config, instId, bar) {
 }
 
 // 行情状态诊断（策略适配提示用）：复用 K 线缓存，对「代表性标的」算一次 regime。
-// 标的优先级：第一个交易目标 → 第一个盯盘 SWAP/FUTURES → BTC-USDT-SWAP。
+// 标的优先级：第一个交易目标 → 第一个盯盘 SWAP → BTC-USDT-SWAP。
 // 只读、纯提示，绝不进入下单决策。
 function regime() {
   const config = readConfig();
@@ -1775,8 +1735,7 @@ function scopeEntries(config) {
 function writeScope(config, entries) {
   const grouped = {};
   for (const e of entries) {
-    const sector = e.sector || (e.instType === 'FUTURES' ? '自选交割期货'
-      : (e.instType === 'SPOT' ? '自选现货' : '自选永续合约'));
+    const sector = e.sector || (e.instType === 'SPOT' ? '自选现货' : '自选永续合约');
     (grouped[sector] = grouped[sector] || []).push({ instId: e.instId, instType: e.instType });
   }
   config.scope = { ...(config.scope || {}), sectors: grouped };
@@ -1803,9 +1762,9 @@ function setScopeItem(body) {
   return { ok: true, on, current: scopeEntries(readConfig()) };
 }
 
-// 交易范围：技术类型（合约 SWAP / 交割 FUTURES / 现货 SPOT / 期权 OPTION）与
-// 四种机器人策略类型（合约网格 / 合约马丁格尔 / 现货网格 / 现货马丁格尔）各自多选。
-// 八项合计至少保留一项，且合约 SWAP 强制必选、不能取消；只传 types 的旧客户端仍兼容（保留现有 botTypes）。
+// 交易范围：技术类型（合约 SWAP / 现货 SPOT）与
+// 两种机器人策略类型（合约马丁格尔 / 现货马丁格尔）各自多选。
+// 四项合计至少保留一项，且合约 SWAP 强制必选、不能取消；只传 types 的旧客户端仍兼容（保留现有 botTypes）。
 export function setScopeTypes(body) {
   const cur = readConfig();
   const curTypes = Array.isArray(cur?.scope?.allowedInstTypes)
@@ -2325,13 +2284,13 @@ function saveConfig(obj, opts = {}) {
   if (cmd != null && String(cmd).includes(' ')) {
     throw new Error('engine.cliCommand 不能含空格（引擎 SAFE_ARG 会拒绝）');
   }
-  // 交易范围硬约束：scope.sectors 里不允许出现非 SWAP/FUTURES 的条目。
+  // 交易范围硬约束：scope.sectors 里不允许出现非 SWAP/SPOT 的条目。
   // 引擎层本就会排除它们（preflight 还会拦截），这里在写入前再挡一道，避免配置里留下越界脏数据。
   if (!opts.allowOutOfScope) {
     const { excluded } = inspectInstruments(obj);
     if (excluded.length) {
       const names = excluded.slice(0, 5).map((e) => `${e.instId}(${e.instType})`).join(', ');
-      throw new Error(`交易范围仅限期货+合约（${ALLOWED_INST_TYPES.join('/')}），拒绝越界标的: ${names}${excluded.length > 5 ? ' …' : ''}`);
+      throw new Error(`交易范围仅限合约+现货（${ALLOWED_INST_TYPES.join('/')}），拒绝越界标的: ${names}${excluded.length > 5 ? ' …' : ''}`);
     }
   }
   mkdirSync(dirname(CONFIG_FILE), { recursive: true });
@@ -2598,7 +2557,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/quotes') return send(res, 200, quotes());
       if (p === '/api/market') return send(res, 200, marketHome(readConfig()));
       if (p === '/api/available-instruments') {
-        const instType = String(q.get('instType') || 'FUTURES').toUpperCase();
+        const instType = String(q.get('instType') || 'SWAP').toUpperCase();
         if (!WATCHABLE_INST_TYPES.includes(instType)) {
           return send(res, 400, { ok: false, error: `不支持的类型 ${instType}` });
         }

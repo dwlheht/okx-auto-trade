@@ -67,7 +67,6 @@ export function closePlan(entry, instType, config, opts = {}) {
   }
   const typeU = String(inst).toUpperCase();
   const isSpot = typeU === 'SPOT';
-  const isOption = typeU === 'OPTION';
   // 现货：现金账户 tdMode=cash，无 posSide/reduceOnly（CLI 不支持）；
   // 平仓 sz 取台账币数量，超卖会被交易所拒单（不会反手开空）。
   const tdMode = isSpot ? 'cash' : (
@@ -77,28 +76,6 @@ export function closePlan(entry, instType, config, opts = {}) {
         ? 'isolated'
         : resolveTdMode(config))
   );
-  // 期权：无 posSide、只买方（平多 = sell 卖出平仓），**不支持市价** → 必须限价带 px。
-  // px 由调用方传（opts.px = 当前权利金最新价），缺价直接拒绝，绝不猜测价格。
-  if (isOption) {
-    const px = Number(opts.px);
-    if (!Number.isFinite(px) || px <= 0) {
-      return { ok: false, reason: `期权平仓需要当前权利金价（opts.px），收到 ${JSON.stringify(opts.px ?? null)}` };
-    }
-    return {
-      ok: true,
-      order: {
-        instId: entry.instId,
-        instType: inst,
-        side: side === 'long' ? 'sell' : 'buy',
-        tdMode,
-        ordType: 'limit',
-        px,
-        sz,
-        reduceOnly: true,
-        reason: `平掉程序自己的期权买方 ${sz} 张（权利金 ${px}，反向信号触发）`,
-      },
-    };
-  }
   return {
     ok: true,
     order: {
@@ -131,8 +108,8 @@ export function decide(signal, entries, opts = {}) {
   }
   const allowHedge = opts?.allowHedge === true;
   const same = findOwn(entries, signal.instId, side);
-  // 机器人策略（网格/马丁）允许对「同一策略自己的同向仓」加仓：
-  // 必须 opts.allowAdd=true 且同向仓的 strategyId 与信号完全一致（如 bot:CONTRACT_GRID），
+  // 机器人策略（马丁格尔）允许对「同一策略自己的同向仓」加仓：
+  // 必须 opts.allowAdd=true 且同向仓的 strategyId 与信号完全一致（如 bot:CONTRACT_MARTINGALE），
   // 绝不允许跨策略/跨来源加仓。默认行为不变：同向仓一律 skip。
   const allowAdd = !!same && opts?.allowAdd === true
     && String(same.strategyId || '') === String(signal.strategyId || '');

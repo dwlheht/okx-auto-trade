@@ -40,14 +40,14 @@ console.log('[2] 两处都空 -> 零下单硬门禁仍然成立');
   ok('canWatch=false', pf.canWatch === false);
 }
 
-console.log('[3] 盯盘里的 OPTION 只读不进交易目标；SPOT 已纳入可交易');
+console.log('[3] 盯盘里的 OPTION 已被移除（不进交易目标也不进 watchList）；SPOT 已纳入可交易');
 {
   const c = base();
   c.scope = { ...c.scope, sectors: {} };
   c.watch = { ...c.watch, symbols: [{ instId: 'BTC-USDT', instType: 'SPOT' }, { instId: 'BTC-USD-260327-60000-C', instType: 'OPTION' }] };
   const pf = preflight(c);
   ok('tradeTargets 只含 SPOT（OPTION 被过滤）', ids(pf.tradeTargets).join() === 'BTC-USDT', JSON.stringify(pf.tradeTargets));
-  ok('watchList 仍包含两者（盯盘照看行情）', pf.watchList.length === 2);
+  ok('watchList 只含 SPOT（OPTION 已移除）', pf.watchList.length === 1 && pf.watchList[0].instId === 'BTC-USDT');
   ok('canWatch=true', pf.canWatch === true);
   ok('无「交易目标为空」阻断', !pf.blockers.some((b) => b.includes('交易目标为空')));
 }

@@ -14,13 +14,13 @@ export function riskCheck(config, signal, ctx) {
   const reasons = [];
   const r = config.risk || {};
 
-  // 0) 结构性硬约束：交易范围限 ALLOWED_INST_TYPES（SWAP/FUTURES/SPOT）。
+  // 0) 结构性硬约束：交易范围限 ALLOWED_INST_TYPES（SWAP/SPOT）。
   //    这是用户已确认的边界，与 [待补充] 无关，任何信号都必须满足，否则一律拒单。
   if (!isAllowedInstType(signal.instType)) {
     reasons.push(`交易范围限制：仅允许 ${ALLOWED_INST_TYPES.join('/')}，信号类型 ${JSON.stringify(signal.instType)} 越界`);
   }
 
-  // 1) 标的必须在交易目标集合里（scope.sectors ∪ 盯盘里的 SWAP/FUTURES）
+  // 1) 标的必须在交易目标集合里（scope.sectors ∪ 盯盘里的 SWAP）
   if (!ctx.confirmedInstIds.has(signal.instId)) {
     reasons.push('标的不在交易目标里（scope.sectors 与盯盘货币均未包含它）');
   }

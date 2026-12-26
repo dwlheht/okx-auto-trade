@@ -268,22 +268,6 @@ function pilotFetch() {
   let got = 0;
   let touched = 0;
   for (const type of instTypesNeeded()) {
-    // 期权全量 tickers 有 2798 行约 1MB、0.8s，每 1s 拉一次太浪费；
-    // 改成只对「关注里的期权」逐个拉单 ticker（上限 3 个），够浮层显示。
-    if (type === 'OPTION') {
-      try {
-        const optIds = [...want].filter((id) => /-[CP]$/.test(id)).slice(0, 3);
-        for (const id of optIds) {
-          const r = market.ticker(config, id);
-          const row = r.ok ? (Array.isArray(r.data) ? r.data[0] : (r.data?.data?.[0])) : null;
-          if (row && row.instId) { idx[row.instId] = row; touched++; }
-        }
-        got++;
-      } catch (e) {
-        console.error('[ws-price] Pilot 拉 OPTION 失败:', e.message);
-      }
-      continue;
-    }
     try {
       const r = market.tickers(config, type);
       const arr = r.ok ? (Array.isArray(r.data) ? r.data : (r.data?.data || [])) : [];

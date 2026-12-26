@@ -27,7 +27,7 @@ function instIdsOf() {
     const entries = (led.entries || []).map((e) => String(e.instId).toUpperCase());
     const pf = preflight(config);
     const targets = (pf.tradeTargets || []).map((t) => String(t.instId).toUpperCase());
-    // 关注里可能含期权/冷门交割：批量 tickers 不含 OPTION，必须靠下面的单 ticker 补齐。
+    // 关注里可能含自定义/极少数未进批量表的标的，靠下面的单 ticker 补齐。
     const watch = (pf.watchList || []).map((t) => String(t.instId || t).toUpperCase());
     return [...new Set([...entries, ...targets, ...watch])];
   } catch {
@@ -64,7 +64,7 @@ function refresh() {
   if (fullTickers) {
     try {
       const idx = { ...(cachedIdx || {}) };
-      for (const t of ['SWAP', 'SPOT', 'FUTURES']) {
+      for (const t of ['SWAP', 'SPOT']) {
         const r = market.tickers(config, t);
         const arr = r.ok ? (Array.isArray(r.data) ? r.data : (r.data?.data || [])) : [];
         for (const row of arr) if (row && row.instId) idx[row.instId] = row;
@@ -72,8 +72,7 @@ function refresh() {
       if (Object.keys(idx).length) cachedIdx = idx;
     } catch { /* 保留上一轮 */ }
   }
-  // 1b) 批量 tickers 不含 OPTION（2798 行约 1MB，太重），冷门交割也可能漏；
-  //     对「配置里关注/盯盘、但批量索引里没有」的标的逐个补单 ticker。
+  // 1b) 对「配置里关注/盯盘、但批量索引里没有」的标的逐个补单 ticker。
   //     最多 4 个、每 3 轮一次：每个单 ticker 约 0.8s CLI，不能每轮都跑。
   if (fullTickers) {
     try {
