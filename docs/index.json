@@ -117,7 +117,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/dwlheht/okx-auto-trade.git",
-            "commit": "f2e582c"
+            "commit": "26027e66c689abbfb470b6f34b3025220dce2a38"
           },
           "engines": {
             "dsh": ">=0.2.0-rc.2"
