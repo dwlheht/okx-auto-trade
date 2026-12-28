@@ -818,8 +818,8 @@ function marketHome(config) { return quotesFor(config).market; }
 
 // ---------- K 线（行情页下方「坐标图」用） ----------
 // 官方支持：1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 2D 3D 1W 1M 3M。
-// 这里只放常用四档，够看趋势又不会一次拉太多数据。
-const BAR_WHITELIST = Object.freeze(['15m', '1H', '4H', '1D']);
+// 这里放常用五档，够看趋势又不会一次拉太多数据。
+const BAR_WHITELIST = Object.freeze(['15m', '1H', '4H', '1D', '1W']);
 const CANDLE_LIMIT = 300;      // 官方单次最多 300 根；左侧价格刻度左对齐后给 K 线留出更多宽度
 
 // 8 秒缓存：K 线不用跟行情一样勤，避免同一根 K 线反复打官方接口。
@@ -2123,7 +2123,7 @@ function checklist() {
     { label: `交易目标 ≥ 1（scope.sectors ∪ 盯盘里的交易范围标的）`, ok: pf.tradeTargets.length > 0 },
     { label: strategyOk ? `已选策略：${strategyById(sid).name} · ${tierById(tier).name}` : '已选策略 + 档位（9 选 1 × 3 选 1）', ok: strategyOk },
     { label: riskOk ? `风控 ${REQUIRED_RISK_KEYS.length} 项均为数值（已由档位自动填充）` : `风控仍有 ${pendingRisk.length} 项未填：${pendingRisk.join(', ')}`, ok: riskOk },
-    { label: acct.bound ? `账户已绑定 UID ${acct.uid}（已由官方 CLI 校验）` : '账户已绑定 UID（填 UID 后点「绑定并校验」）', ok: acct.bound },
+    { label: acct.bound ? '账户已绑定并通过 UID 校验（UID 不在界面显示）' : '账户已绑定 UID（填 UID 后点「绑定并校验」）', ok: acct.bound },
     { label: '范围/策略/风控/账户的 [待补充] 全部清除', ok: tradePending.length === 0 },
     { label: '运行模式为「实盘」（enabled=true 且 dryRun=false）', ok: true },
     {
@@ -2534,6 +2534,11 @@ const server = http.createServer(async (req, res) => {
       if (p === '/' || p === '/index.html') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(readFileSync(INDEX_HTML, 'utf8'));
+      }
+      // 设置页首页图标直接复用 package.json 的 icon.svg（与安装包图标同源）
+      if (p === '/icon.svg') {
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+        return res.end(readFileSync(join(ROOT, 'icon.svg')));
       }
       if (p === '/api/health') {
         // 返回运行版本 + 文件版本，供宿主入口检测「代码已升级但进程还是旧的」：

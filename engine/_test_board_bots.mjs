@@ -59,7 +59,10 @@ ok('悬浮窗从 /api/quotes 的 market 取板块行情', client.includes('setMa
 
 console.log('[4] 悬浮窗机器人板块：只显示有仓位币种 / 颜色');
 ok('机器人板块用 positions（有仓位币种）而非主流行情', client.includes('const list = Array.isArray(d.positions) ? d.positions : [];'));
-ok('有仓位（含手动仓）机器人板块自动展示，按钮选中即展示', client.includes('const shown = BOARD_KEYS.filter((k) => showBoard[k] || (k !== \'live\' && k !== \'demo\' && botHasPos(k)));'));
+ok('有仓位（含手动仓）机器人板块自动展示，按钮选中即展示，显式隐藏优先于自动展示', client.includes('const shown = BOARD_KEYS.filter(boardShown)') && client.includes('return !!(showBoard[k] || botHasPos(k));') && client.includes('const HIDDEN_KEY') && client.includes('const [hiddenBoards, setHiddenBoards]'));
+ok('按钮点击按当前是否真的可见决定隐藏/显示（默认自动出现的合马点一次即隐藏）', client.includes('const nextVisible = !boardShown(pid);') && client.includes('const next = { ...h, [pid]: !nextVisible };'));
+ok('实盘/模拟盘有仓位或该盘循环运行时点「实」「虚」才显示（未运行且空仓不出空窗口）', client.includes('const dualHasPos = (k) => {') && client.includes("if (k === 'live' || k === 'demo') return !!(showBoard[k] && (dualHasPos(k) || dualRunning(k)));") && client.includes('const emptyDual = (pid === \'live\' || pid === \'demo\') && !dualHasPos(pid);'));
+ok('悬浮窗从 /api/state 同步两盘循环运行状态并渲染「运行中 · 暂无仓位」', client.includes('const [loopRunning, setLoopRunning]') && client.includes('s.loops.tradeLive') && client.includes('s.loops.tradeDemo') && client.includes("zh ? '运行中 · 暂无仓位' : 'Running · no position'"));
 ok('botHasPos 按 positions 与 exchangeBots 判断有仓位', client.includes('const botHasPos = (k) => {') && client.includes('d.positions.length > 0') && client.includes('d.exchangeBots.length > 0'));
 ok('做多红色 / 做空绿色字体', client.includes("isLong ? '#f6465d' : '#2ebd85'") && client.includes("botSide === 'short' ? '#2ebd85' : '#f6465d'"));
 ok('合约马丁格尔板块文字浅黄色', client.includes("contractMartingale: { label: zh ? '合约马丁格尔' : 'Swap Martingale', accent: '#f5e6a8'"));

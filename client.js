@@ -111,6 +111,19 @@ window.__ModuleLoader__.load({
     const FLOAT_MIN_SCALE = 0.58;    // 缩放下限：再小字就不好读了；极窄屏仍可拖动查看
     const ORDER_KEY = 'okx-float-order-v1'; // 拖拽排序的本地持久化（纯前端，不写配置）
     const BOARDS_KEY = 'okx-float-boards-v2'; // 各板块「显示/隐藏」偏好（纯 UI，不碰交易循环/配置）
+    // 用户显式「隐藏」的板块：优先级高于“有仓位自动显示”。存独立 key，避免和 v2 的默认偏好混在一起。
+    const HIDDEN_KEY = 'okx-float-boards-hidden-v1';
+    const DEFAULT_HIDDEN = { live: false, demo: false, contractMartingale: false, spotMartingale: false };
+    function loadHiddenBoards() {
+      try {
+        const a = JSON.parse(localStorage.getItem(HIDDEN_KEY) || '{}');
+        const out = { ...DEFAULT_HIDDEN };
+        for (const k of BOARD_KEYS) if (typeof a[k] === 'boolean') out[k] = a[k];
+        return out;
+      } catch (_) {
+        return { ...DEFAULT_HIDDEN };
+      }
+    }
     const BOARD_KEYS = ['live', 'demo', 'contractMartingale', 'spotMartingale'];
     // 右上角两个机器人板块默认不选中；实盘/模拟盘默认选中。
     // 用 v2 key 隔离 v1 旧偏好（v1 里四个默认全开），避免老用户被旧值强行打开。
@@ -257,16 +270,42 @@ window.__ModuleLoader__.load({
       // 双盘持仓：每盘只保留 program(程序仓) 桶；手动仓一律不显示（2026-12-03 用户要求）。
       const emptyBucket = () => ({ program: [], manual: [] });
       const [dualPos, setDualPos] = React.useState({ live: emptyBucket(), demo: emptyBucket() });
+      // 两盘交易循环是否各自在运行（来自 /api/state 的 loops.tradeLive / loops.tradeDemo），
+      // 只读展示用：运行中且空仓时，点「实」「虚」也能看到「运行中·暂无仓位」的空板，
+      // 不再像「点不动」；循环未启动且空仓时点按钮仍不出空窗口。
+      const [loopRunning, setLoopRunning] = React.useState({ live: false, demo: false });
       // 各盘板块「显示/隐藏」偏好（纯 UI：只决定浮层里显不显示该盘行情，不碰交易循环）。
       const [showBoard, setShowBoard] = React.useState(loadBoards);
+      // 显式隐藏的板块（优先于“有仓位自动显示”）：点一次合马/现马 = 隐藏；
+      // 再点一次 = 恢复显示；偏好存在 localStorage，刷新与重启都保持。
+      const [hiddenBoards, setHiddenBoards] = React.useState(loadHiddenBoards);
+      // 实盘/模拟盘板块：有仓位，或该盘交易循环单独在运行时，点「实」「虚」才显示窗口；
+      // 两盘都空仓且循环未启动时点按钮不出空窗口。
+      // 过滤口径与 boardRows/boardUpl 一致：pos !== 0 且按程序/手动桶归属。
+      const dualHasPos = (k) => {
+        const b = dualPos[k] || {};
+        const valid = (l, isProgram) => (Array.isArray(l) ? l : []).some((p) => {
+          if (!p || Number(p.pos) === 0) return false;
+          if (isProgram) return (p.source || (p.clOrdId ? 'program' : 'manual')) === 'program';
+          return String(p.source || '').toLowerCase() === 'manual';
+        });
+        return valid(b.program, true) || valid(b.manual, false);
+      };
       // 机器人板块显示有仓位的币种（含程序仓与 OKX 交易所侧机器人仓）；未开仓且按钮未选中时隐藏。
       const botHasPos = (k) => {
         const d = market && market[k];
         return !!(d && ((Array.isArray(d.positions) && d.positions.length > 0)
           || (Array.isArray(d.exchangeBots) && d.exchangeBots.length > 0)));
       };
-      // 全部板块都隐藏时的提示只显示 5 秒，之后自动收掉，避免一直占着一条空占位。
-      const shownCount = BOARD_KEYS.filter((k) => showBoard[k] || (k !== 'live' && k !== 'demo' && botHasPos(k))).length;
+      const dualRunning = (k) => !!loopRunning[k];
+      // 统一的板块显隐判定：显式隐藏优先；实盘/模拟盘须有仓位或本盘循环正在运行。
+      const boardShown = (k) => {
+        if (hiddenBoards[k]) return false;
+        if (k === 'live' || k === 'demo') return !!(showBoard[k] && (dualHasPos(k) || dualRunning(k)));
+        return !!(showBoard[k] || botHasPos(k));
+      };
+      // 全部板块都隐藏/无仓位时的提示只显示 5 秒，之后自动收掉，避免一直占着一条空占位。
+      const shownCount = BOARD_KEYS.filter(boardShown).length;
       const [bothHiddenHint, setBothHiddenHint] = React.useState(false);
       React.useEffect(() => {
         if (shownCount > 0) { setBothHiddenHint(false); return undefined; }
@@ -380,6 +419,10 @@ window.__ModuleLoader__.load({
             // 也不碰任何交易设置）。刷新页面即失效，浮层照常出现。
             const enabled = !!(s && s.float && s.float.running) && !hiddenByMe.current;
             setOn(enabled);
+            if (s) setLoopRunning({
+              live: !!(s.loops ? s.loops.tradeLive : s.running && s.running.live),
+              demo: !!(s.loops ? s.loops.tradeDemo : s.running && s.running.demo),
+            });
             if (enabled) {
               applyQuotes(q, pf);
               setDualPos(dp
@@ -792,9 +835,13 @@ window.__ModuleLoader__.load({
             )   // 关闭右侧 span
           ),    // 关闭头部 div
           isFirst ? tableHead() : null,
-          // 程序仓列表（子区块小标题按要求删掉；未持仓不显示，空仓时不渲染占位文字）
+          // 程序仓列表（子区块小标题按要求删掉）；
+          // 空仓但本盘循环在跑时给一行「运行中 · 暂无仓位」，让点「实」「虚」看得到窗口状态。
           h('div', { style: { padding: '2px 0 6px' } },
-            progList.map((r, idx) => rowNode(r, idx, modeKey))),
+            allCount === 0 && dualRunning(modeKey)
+              ? h('div', { style: { padding: '6px 4px', fontSize: 11, opacity: .65, textAlign: 'center' } },
+                  zh ? '运行中 · 暂无仓位' : 'Running · no position')
+              : progList.map((r, idx) => rowNode(r, idx, modeKey))),
           // 手动仓行：只有设置页勾选「显示手动仓」且确有手动仓时才出现。
           // 小标题「手动仓」已按用户要求去掉，来源改由每行币名后的「手动」/「程序」文字标签区分。
           manList.length
@@ -854,11 +901,21 @@ window.__ModuleLoader__.load({
         spotMartingale: { label: zh ? '现货马丁格尔' : 'Spot Martingale', accent: '#c8a2ff', bg: 'rgba(200,162,255,.16)' },
       };
       // 纯显示开关：只切换该板块在浮层里显不显示，完全不碰后台交易循环/配置。
+      // 点击语义按「当前板块是否真的可见」判断：可见 → 隐藏，不可见 → 显示。
+      // 这样默认未选中但因有仓位自动出现的合马/现马，点一次就能直接隐藏。
       // 偏好存 localStorage（下次刷新仍保持），刷新/重启都不影响真实交易。
       const toggleBoard = (pid) => {
+        const nextVisible = !boardShown(pid);
         setShowBoard((s) => {
-          const next = { ...s, [pid]: !s[pid] };
+          const next = { ...s, [pid]: nextVisible };
           try { localStorage.setItem(BOARDS_KEY, JSON.stringify(next)); } catch (_) {}
+          return next;
+        });
+        // 隐藏同时落在「显式隐藏」集合里：隐藏后即使有仓位也不自动出现；
+        // 恢复时清掉显式隐藏，立即显示（不再等下一次轮询/有新仓位）。
+        setHiddenBoards((h) => {
+          const next = { ...h, [pid]: !nextVisible };
+          try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(next)); } catch (_) {}
           return next;
         });
       };
@@ -872,9 +929,15 @@ window.__ModuleLoader__.load({
         const visible = !!showBoard[pid];
         const off = pid !== 'live' && pid !== 'demo' && market && market[pid] && market[pid].enabled === false;
         const offHint = off ? (market[pid].hint || '') : '';
+        const emptyDual = (pid === 'live' || pid === 'demo') && !dualHasPos(pid);
+        const emptyHint = emptyDual
+          ? (dualRunning(pid)
+              ? (zh ? '运行中 · 暂无仓位 · ' : 'running, no position · ')
+              : (zh ? '未运行且无仓位，暂不显示窗口 · ' : 'not running, no position · '))
+          : '';
         return h('button', {
           key: pid,
-          title: `${meta.label} · ${off ? offHint + ' · ' : ''}${visible ? (zh ? '点击隐藏该板块（不影响交易）' : 'click to hide (trading unaffected)') : (zh ? '点击显示该板块' : 'click to show')}`,
+          title: `${meta.label} · ${off ? offHint + ' · ' : ''}${emptyHint}${visible ? (zh ? '点击隐藏该板块（不影响交易）' : 'click to hide (trading unaffected)') : (zh ? '点击显示该板块' : 'click to show')}`,
           onClick: () => toggleBoard(pid),
           style: {
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -925,16 +988,18 @@ window.__ModuleLoader__.load({
             h('span', { style: { display: 'flex', gap: 2, flexShrink: 0, marginLeft: 'auto', justifyContent: 'flex-end' } }, BOARD_KEYS.map(ctrlBtn)),
           );
       // 按显示偏好渲染板块（纯 UI），与后台交易是否运行无关。
-      // 实盘/模拟盘由对应按钮控制；机器人板块有仓位（含手动仓）时自动展示，
-      // 按钮选中则即使未开仓也展示并标注「未开仓」，未启用交易范围时标注原因。
-      const shown = BOARD_KEYS.filter((k) => showBoard[k] || (k !== 'live' && k !== 'demo' && botHasPos(k)));
+      // 实盘/模拟盘有仓位、或本盘循环单独在运行时点「实」「虚」才显示（空仓显示「运行中·暂无仓位」）；
+      // 两盘均未运行且空仓时点按钮不出空窗口；机器人板块有仓位时自动展示，按钮选中则即使未开仓也展示并标注「未开仓」。
+      const shown = BOARD_KEYS.filter(boardShown);
       return h('div', { 'data-okx-float': '1', style: { ...boxStyle, ...(collapsed ? { width: 'fit-content' } : {}) } },
         h('style', null, '@keyframes okx-feed-mq{0%{transform:translateX(0)}100%{transform:translateX(-100%)}}'),
         controlBar,
         collapsed ? null : (
           shown.length === 0
             ? (bothHiddenHint ? null : h('div', { style: { ...boardStyle, padding: '14px 12px', textAlign: 'center', opacity: .75 } },
-                zh ? '全部板块都已隐藏（交易不受影响）' : 'All boards hidden (trading unaffected)'))
+                BOARD_KEYS.every((k) => hiddenBoards[k])
+                  ? (zh ? '全部板块都已隐藏（交易不受影响）' : 'All boards hidden (trading unaffected)')
+                  : (zh ? '当前无持仓，板块暂不显示（交易不受影响）' : 'No positions to show (trading unaffected)')))
             : shown.map((k, i) => (k === 'live' || k === 'demo')
                 ? board(k, BOARD_META[k].label, BOARD_META[k].accent, BOARD_META[k].bg, i === 0)
                 : botBoard(k, BOARD_META[k], i === 0))

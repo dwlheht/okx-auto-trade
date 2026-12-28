@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iMCAwIDY0IDY0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9Ik9LWCBhdXRvLXRyYWRlIj4KICA8cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNCIgZmlsbD0iIzBiMGUxMSIvPgogIDxyZWN0IHg9IjEwIiB5PSIxMCIgd2lkdGg9IjQ0IiBoZWlnaHQ9IjQ0IiByeD0iMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2YwYjkwYiIgc3Ryb2tlLXdpZHRoPSIyIi8+CiAgPCEtLSBjYW5kbGVzdGljayAvIHdhdGNoIC0tPgogIDxnIHN0cm9rZT0iI2YwYjkwYiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiPgogICAgPGxpbmUgeDE9IjIyIiB5MT0iMjQiIHgyPSIyMiIgeTI9IjQyIi8+CiAgICA8bGluZSB4MT0iMzIiIHkxPSIxOCIgeDI9IjMyIiB5Mj0iNDYiLz4KICAgIDxsaW5lIHgxPSI0MiIgeTE9IjI4IiB4Mj0iNDIiIHkyPSI0MCIvPgogIDwvZz4KICA8cmVjdCB4PSIxOSIgeT0iMjkiIHdpZHRoPSI2IiBoZWlnaHQ9IjkiIGZpbGw9IiNmMGI5MGIiLz4KICA8cmVjdCB4PSIyOSIgeT0iMjQiIHdpZHRoPSI2IiBoZWlnaHQ9IjE1IiBmaWxsPSIjZjBiOTBiIi8+CiAgPHJlY3QgeD0iMzkiIHk9IjMyIiB3aWR0aD0iNiIgaGVpZ2h0PSI2IiBmaWxsPSIjZjBiOTBiIi8+CiAgPCEtLSBleWUgLyB3YXRjaCBkb3QgLS0+CiAgPGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMjMiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzJiMzEzOSIgc3Ryb2tlLXdpZHRoPSIxIi8+Cjwvc3ZnPgo=">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OKX自动交易 · 设置与盯盘</title>
 <style>
@@ -16,7 +17,8 @@ body{margin:0;min-height:100vh;background:var(--bg);color:var(--txt);font:15px/1
 a{color:var(--yellow)}
 .wrap{max-width:100%;margin:0 auto;padding:16px 14px 60px;overflow-x:hidden}
 header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:6px 0 18px;border-bottom:1px solid var(--line)}
-.logo{width:36px;height:36px;border-radius:9px;background:var(--yellow);color:#0b0e13;font-weight:800;font-size:21px;display:grid;place-items:center;flex:none}
+.logo{width:36px;height:36px;border-radius:8px;display:block;flex:none}
+.logo-fallback{display:grid;place-items:center;background:var(--yellow);color:#0b0e13;font-weight:800;font-size:13px}
 h1{font-size:19px;margin:0;font-weight:650;letter-spacing:.3px}
 .sub{color:var(--dim);font-size:13px;margin-top:2px}
 .pills{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
@@ -212,8 +214,6 @@ details.card[open]>summary::before{content:'▾'}
 .chart-svg{flex:1;min-width:0;display:block;cursor:grab}
 .chart-box.chart-dragging{user-select:none}
 .chart-box.chart-dragging .chart-svg{cursor:grabbing}
-.chart-x{position:relative;height:15px;font:11px var(--mono);color:var(--dim);margin-top:4px;margin-left:58px;white-space:nowrap}
-.chart-x span{position:absolute;top:0;white-space:nowrap}
 .chart-hover-tip{font:12px var(--mono);color:var(--txt);margin-top:6px;min-height:18px}
 .chart-tip{position:absolute;display:none;z-index:5;pointer-events:none;min-width:150px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--txt);font:12px/1.55 var(--mono);box-shadow:0 4px 16px rgba(0,0,0,.35);white-space:nowrap}
 .chart-tip .ct-time{color:var(--dim);font-size:11px;margin-bottom:4px}
@@ -240,7 +240,6 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
 :root[data-theme="light"] .scard:hover,
 :root[data-theme="light"] .tbtn:hover,
 :root[data-theme="light"] .ck:hover{border-color:#d99b0088}
-:root[data-theme="light"] .logo{color:#fff}
 :root[data-theme="light"] button.btn,
 :root[data-theme="light"] .seg button.on{color:#fff}
 :root[data-theme="light"] .evt .k{background:#f0b90b26}
@@ -257,7 +256,6 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   :root[data-theme="system"] .scard:hover,
   :root[data-theme="system"] .tbtn:hover,
   :root[data-theme="system"] .ck:hover{border-color:#d99b0088}
-  :root[data-theme="system"] .logo{color:#fff}
   :root[data-theme="system"] button.btn,
   :root[data-theme="system"] .seg button.on{color:#fff}
   :root[data-theme="system"] .evt .k{background:#f0b90b26}
@@ -275,7 +273,21 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
 <body>
 <div class="wrap">
 <header>
-  <div class="logo">O</div>
+  <span class="logo" title="OKX自动交易" aria-label="OKX自动交易" style="width:48px;height:48px;border-radius:10px;display:block;flex:none;overflow:hidden;border:1px solid var(--line);background:#0b0e11">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="48" height="48" role="img" aria-label="OKX自动交易">
+      <rect width="64" height="64" rx="14" fill="#0b0e11"/>
+      <rect x="10" y="10" width="44" height="44" rx="10" fill="none" stroke="#f0b90b" stroke-width="2.5"/>
+      <g stroke="#f0b90b" stroke-width="2.5" stroke-linecap="round">
+        <line x1="22" y1="24" x2="22" y2="42"/>
+        <line x1="32" y1="18" x2="32" y2="46"/>
+        <line x1="42" y1="28" x2="42" y2="40"/>
+      </g>
+      <rect x="19" y="29" width="6" height="9" fill="#f0b90b"/>
+      <rect x="29" y="24" width="6" height="15" fill="#f0b90b"/>
+      <rect x="39" y="32" width="6" height="6" fill="#f0b90b"/>
+      <circle cx="32" cy="32" r="23" fill="none" stroke="#2b3139" stroke-width="1.5"/>
+    </svg>
+  </span>
   <div>
     <h1>OKX自动交易</h1>
     <div class="sub">自动扫单 · 盯盘循环</div>
@@ -302,7 +314,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
         <button data-k="contractMartingale" onclick="switchMarket('contractMartingale')">合约马丁格尔</button>
         <button data-k="spotMartingale" onclick="switchMarket('spotMartingale')">现货马丁格尔</button>
       </div>
-      <span class="note" id="mktHint">永续合约</span>
+      <span class="note" id="mktHint" style="display:none"></span>
       <span class="mkt-ts" id="mktTs">—</span>
     </div>
 
@@ -326,11 +338,12 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
     <h2>
       <span id="chartTitle">坐标图</span>
       <span class="hint" id="chartSub">点上面任意一行切换</span>
-      <span class="seg" id="chartBar" style="margin-left:auto">
+      <span class="seg" id="chartBar" style="margin-left:auto;flex:none">
         <button data-bar="15m" class="on" onclick="switchBar('15m')">15m</button>
         <button data-bar="1H" onclick="switchBar('1H')">1H</button>
         <button data-bar="4H" onclick="switchBar('4H')">4H</button>
         <button data-bar="1D" onclick="switchBar('1D')">1D</button>
+        <button data-bar="1W" onclick="switchBar('1W')">1W</button>
       </span>
     </h2>
     <div id="chartBox" class="chart-box"><span class="spin"></span> 读取 K 线中</div>
@@ -2194,13 +2207,16 @@ function renderMarket(){
   const d = MKT[MKT_KIND] || {mainstream:[],favorites:[]};
   document.querySelectorAll('#mktSeg button').forEach(b=>b.classList.toggle('on', b.dataset.k===MKT_KIND));
   const HINT = {
-    swap: '永续合约',
-    spot: '现货',
+    swap: '',
+    spot: '',
     contractMartingale: '合约马丁格尔 · 步长2% · 最多4层',
     spotMartingale: '现货马丁格尔 · 步长2% · 最多4层',
   };
   // 机器人板块未启用时优先显示后端提示（去设置页勾选对应交易范围）。
-  document.getElementById('mktHint').textContent = (d && d.enabled === false && d.hint) ? d.hint : (HINT[MKT_KIND] || '只读');
+  const hintText = (d && d.enabled === false && d.hint) ? d.hint : (HINT[MKT_KIND] || '');
+  const hintEl = document.getElementById('mktHint');
+  hintEl.textContent = hintText;
+  hintEl.style.display = hintText ? '' : 'none';
   document.getElementById('mktTs').textContent = beijingClock(MKT.ts);
   const mains = (d.mainstream || []).slice(0, 5);
   const favs = d.favorites || [];
@@ -2358,7 +2374,7 @@ async function loadChart(){
   if(!CHART.instId){ renderChartEmpty('（先在下面选一个标的）'); return; }
   const box = document.getElementById('chartBox');
   document.getElementById('chartTitle').textContent = CHART.instId;
-  document.getElementById('chartSub').textContent = `${CHART.bar} · ${TYPE_NAME[CHART.instType]||CHART.instType||''}`;
+  document.getElementById('chartSub').textContent = '';
   // 只在「一张图都还没有」时显示加载态。切换标的时保留旧图直到新图回来，
   // 否则轮询每 9 秒切一次币种、K 线要拉 3 秒，图表会一直闪。
   if(!CHART.data || !document.querySelector('#chartBox svg')){
@@ -2436,26 +2452,7 @@ function drawChart(candles){
   const chg = firstVis.open ? (lastVis.close-firstVis.open)/firstVis.open*100 : null;
   // 横坐标：按所选周期显示多个对齐时间刻度，格式随周期自适应
   const pad2 = v => String(v).padStart(2,'0');
-  const fmtTick = ts => {
-    const d = new Date(ts), yy = d.getFullYear(), mm = pad2(d.getMonth()+1),
-          dd = pad2(d.getDate()), hh = pad2(d.getHours()), mi = pad2(d.getMinutes());
-    if (CHART.bar === '1D') return `${yy}-${mm}-${dd}`;
-    if (CHART.bar === '4H') return `${mm}-${dd} ${hh}:00`;
-    if (CHART.bar === '1H') return `${mm}-${dd} ${hh}:00`;
-    return `${mm}-${dd} ${hh}:${mi}`; // 15m
-  };
-  // 标签数量随宽度自适应，首尾贴边、中间按可见区间位置排布，避免溢出
-  const tickCount = Math.max(2, Math.min(7, Math.floor(iw / 110)));
-  const xLabels = [];
-  for (let k = 0; k < tickCount; k++){
-    const idx = tickCount === 1 ? firstIdx : Math.round(firstIdx + (lastIdx - firstIdx) * k / (tickCount - 1));
-    const pct = viewCount <= 1 ? 0 : (idx + 0.5 - viewStart) / viewCount * 100;
-    const clampedPct = Math.max(0, Math.min(100, pct));
-    const style = k === 0 ? 'left:0' : (k === tickCount - 1 ? 'right:0' : `left:${clampedPct.toFixed(2)}%;transform:translateX(-50%)`);
-    xLabels.push(`<span style="${style}">${fmtTick(candles[idx].ts)}</span>`);
-  }
   box.innerHTML = `<div class="chart-wrap">${yl}${svg}</div>
-    <div class="chart-x">${xLabels.join('')}</div>
     <div class="chart-hover-tip">${n} 根 · 显示 ${Math.round(viewCount)} 根 · 最新 <b class="mono">${fmt(latest.close)}</b>
       区间涨跌 ${chgHtml(chg)} · 高 ${fmt(hi-(hi-lo)*0.06)} / 低 ${fmt(lo+(hi-lo)*0.06)}
       · 滚轮缩放 / 拖动平移

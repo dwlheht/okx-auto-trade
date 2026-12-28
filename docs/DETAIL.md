@@ -23,8 +23,6 @@
 
 ![风险控制：外部 AI 否决门](preview/preview-08.png)
 
-![实盘设置：运行模式](preview/preview-01.png)
-
 ![事件流水：日志](preview/preview-02.png)
 
 官方提供的是「按需调用的工具」，没有常驻循环。本插件补三块它缺的：
