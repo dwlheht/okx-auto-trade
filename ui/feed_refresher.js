@@ -18,7 +18,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import {
-  normalizeFloatFeed, parseRssItems, mergeNewsItems, parseCandles, parseTakerVolume,
+  normalizeFloatFeed, parseRssItems, mergeNewsItems, mergeNewsByPriority, formatCoinGlassEthNews,
+  parseCandles, parseTakerVolume,
   parseLongShortRatio, parseFundingRate, summarizeLiquidations,
   parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
   parseCoinGlassLongShortCard, parseCoinGlassTakerVolume,
@@ -47,7 +48,11 @@ const TRANSLATE_MAX_PER_SOURCE = 6;
 const TRANSLATE_CONCURRENCY = 4;
 const TRANSLATE_FAIL_COOLDOWN_MS = 60000;
 const BINANCE_SPOT_BASE = 'https://data-api.binance.vision';
+const BINANCE_ANNOUNCEMENT_BASE = 'https://www.binance.com/bapi/composite/v1/public/cms/article/catalog/list/query';
+const OKX_ANNOUNCEMENT_URL = 'https://www.okx.com/api/v5/support/announcements?page=1&limit=10';
 const COINGLASS_BASE = 'https://capi.coinglass.com';
+const CG_ETH_NEWS_MIN_INTERVAL_MS = 12 * 3600 * 1000; // 行情摘要每 12 小时最多刷新一次，避免滚动区被同一条刷屏
+const NEWS_MAX_ITEMS = 8;
 const REQUEST_TIMEOUT_MS = 6000;
 const OKX_REQUEST_TIMEOUT_MS = 5000;
 const OKX_COOLDOWN_MS = 60000;
@@ -465,7 +470,82 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-async function fetchNews() {
+// 新闻来源优先级（用户 2026-12-29 要求）：
+// 1) 已登录浏览器的 CoinGlass 行情数据 → 生成中文 ETH 消息（优先展示）；
+// 2) 币安公告；3) OKX 公告；前三级全部失败才回退 CoinTelegraph 中英文 RSS。
+// 所有英文标题均经 MyMemory 译为中文，翻译失败直接丢弃，绝不展示英文。
+async function fetchCoinGlassEthNews() {
+  const paths = [
+    '/api/futures/liquidation/today?symbol=ETH',
+    '/api/openInterest/info?symbol=ETH',
+    '/api/ls/card?time=h24&symbol=ETH',
+    '/api/futures/home/statistics',
+  ];
+  const settled = await Promise.allSettled(paths.map((p) => cgGet(p)));
+  const vals = settled.map((x) => (x.status === 'fulfilled' ? x.value : null));
+  const [liq, oi, ls, stats] = vals;
+  if (!liq && !oi && !ls && !stats) {
+    const err = settled.filter((x) => x.status === 'rejected').map((x) => String((x.reason && x.reason.message) || x.reason)).join('；');
+    throw new Error('CoinGlass 行情全部失败：' + err);
+  }
+  const item = formatCoinGlassEthNews({
+    ticker: liq && liq.ticker,
+    openInterest: oi,
+    liq,
+    ls,
+    stats,
+  });
+  if (!item) throw new Error('CoinGlass ETH 行情数据无有效字段');
+  return item;
+}
+
+async function fetchBinanceAnnouncements(limit = 4) {
+  const url = BINANCE_ANNOUNCEMENT_BASE + '?catalogId=48&pageNo=1&pageSize=' + Math.max(4, limit * 3);
+  const r = await fetch(url, {
+    headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' },
+    signal: AbortSignal.timeout(NEWS_TIMEOUT_MS),
+  });
+  if (!r.ok) throw new Error('Binance HTTP ' + r.status);
+  const j = await r.json();
+  if (!j || j.code !== '000000' || !j.data || !Array.isArray(j.data.articles)) {
+    throw new Error('Binance 公告返回异常');
+  }
+  const titles = j.data.articles.slice(0, limit * 3).map((a) => String((a && a.title) || '').trim()).filter(Boolean);
+  const translated = await mapLimit(titles, TRANSLATE_CONCURRENCY, async (t) => {
+    const zh = await translateToChinese(t);
+    return zh ? { title: zh, link: '', ts: 0, source: 'binance', translated: true } : null;
+  });
+  const items = translated.filter(Boolean).slice(0, limit);
+  if (!items.length) throw new Error('币安公告翻译全部失败');
+  return items;
+}
+
+async function fetchOkxAnnouncements(limit = 4) {
+  const r = await fetch(OKX_ANNOUNCEMENT_URL, {
+    headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' },
+    signal: AbortSignal.timeout(NEWS_TIMEOUT_MS),
+  });
+  if (!r.ok) throw new Error('OKX HTTP ' + r.status);
+  const j = await r.json();
+  if (!j || String(j.code) !== '0' || !Array.isArray(j.data)) throw new Error('OKX 公告返回异常');
+  const raw = [];
+  for (const group of j.data) {
+    for (const d of Array.isArray(group && group.details) ? group.details : []) {
+      if (!d || !d.title) continue;
+      raw.push({ title: String(d.title).trim(), link: String(d.url || ''), ts: Number(d.businessPTime || d.pTime) || 0 });
+    }
+  }
+  raw.sort((a, b) => b.ts - a.ts);
+  const translated = await mapLimit(raw.slice(0, limit * 3), TRANSLATE_CONCURRENCY, async (it) => {
+    const zh = await translateToChinese(it.title);
+    return zh ? { ...it, title: zh, source: 'okx', translated: true } : null;
+  });
+  const items = translated.filter(Boolean).slice(0, limit);
+  if (!items.length) throw new Error('OKX 公告翻译全部失败');
+  return items;
+}
+
+async function fetchCoinTelegraphNews() {
   const settled = await Promise.allSettled(RSS_SOURCES.map(async (src) => {
     const r = await fetch(src.url, {
       headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, application/xml, text/xml' },
@@ -497,7 +577,40 @@ async function fetchNews() {
       if (x.value.transErr) errs.push(x.value.transErr);
     } else errs.push(RSS_SOURCES[i].id + ': ' + String((x.reason && x.reason.message) || x.reason));
   });
-  const items = mergeNewsItems(lists, 8).filter((it) => isChineseNewsTitle(it.title));
+  const items = mergeNewsItems(lists, NEWS_MAX_ITEMS).filter((it) => isChineseNewsTitle(it.title));
+  if (!items.length) throw new Error('新闻源全部失败' + (errs.length ? '（' + errs.join('；') + '）' : ''));
+  return items;
+}
+
+let cgEthNewsCache = { ts: 0, item: null };
+async function fetchNews() {
+  const errs = [];
+  const lists = [];
+  // 第一来源：CoinGlass ETH 行情（每 12 小时更新一次摘要，避免滚动区被同一条占满）
+  if (Date.now() - cgEthNewsCache.ts < CG_ETH_NEWS_MIN_INTERVAL_MS && cgEthNewsCache.item) {
+    lists.push([cgEthNewsCache.item]);
+  } else {
+    try {
+      const cg = await fetchCoinGlassEthNews();
+      cgEthNewsCache = { ts: Date.now(), item: cg };
+      lists.push([cg]);
+    } catch (e) {
+      errs.push('coinglass=' + String((e && e.message) || e));
+      if (cgEthNewsCache.item) lists.push([cgEthNewsCache.item]);
+    }
+  }
+  // 第二、第三来源：币安公告、OKX 公告，按优先级补足
+  for (const [name, fn] of [['binance', fetchBinanceAnnouncements], ['okx', fetchOkxAnnouncements]]) {
+    if (lists.reduce((n, l) => n + l.length, 0) >= NEWS_MAX_ITEMS) break;
+    try { lists.push(await fn(4)); }
+    catch (e) { errs.push(name + '=' + String((e && e.message) || e)); }
+  }
+  // 前三级全失败时才回退 CoinTelegraph RSS
+  if (!lists.length) {
+    try { lists.push(await fetchCoinTelegraphNews()); }
+    catch (e) { errs.push('cointelegraph=' + String((e && e.message) || e)); }
+  }
+  const items = mergeNewsByPriority(lists, NEWS_MAX_ITEMS).filter((it) => isChineseNewsTitle(it.title));
   if (!items.length) throw new Error('新闻源全部失败' + (errs.length ? '（' + errs.join('；') + '）' : ''));
   return items;
 }

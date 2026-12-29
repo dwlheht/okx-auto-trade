@@ -92,6 +92,57 @@ export function parseRssItems(xml, limit = 8, source = '') {
   return items;
 }
 
+// 把 CoinGlass 已登录浏览器/公开接口的 ETH 行情快照整理成全中文滚动消息。
+// 只接受数值校验通过的真实字段，任何一项异常都不会生成臆测文案。
+export function formatCoinGlassEthNews(data, opts = {}) {
+  if (!data || typeof data !== 'object') return null;
+  const now = Number(opts.ts) || Date.now();
+  const fmtUsd = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return null;
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    if (n >= 1e4) return (n / 1e4).toFixed(1) + '万';
+    return n.toFixed(0);
+  };
+  const fmtPct = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : null;
+  };
+  const ticker = data.ticker && typeof data.ticker === 'object' ? data.ticker : {};
+  const price = Number(ticker.price);
+  const chg = fmtPct(ticker.priceChangePercent);
+  let header = '';
+  if (Number.isFinite(price) && price > 0) {
+    header = 'ETH 现价 $' + price.toLocaleString('en-US', { maximumFractionDigits: 2 })
+      + (chg ? '（24h ' + chg + '）' : '');
+  }
+  const oi = Array.isArray(data.openInterest) ? data.openInterest[0] : null;
+  const oiUsd = oi ? fmtUsd(oi.openInterest) : null;
+  const oiChg = oi ? fmtPct(oi.oichangePercent) : null;
+  const liq = data.liq && typeof data.liq === 'object' ? data.liq : null;
+  const longLiq = liq ? fmtUsd(liq.longLiquidationUsd) : null;
+  const shortLiq = liq ? fmtUsd(liq.shortLiquidationUsd) : null;
+  const ls = data.ls && typeof data.ls === 'object' ? data.ls : null;
+  const longVol = ls ? fmtUsd(ls.longVolUsd) : null;
+  const shortVol = ls ? fmtUsd(ls.shortVolUsd) : null;
+  const stats = data.stats && typeof data.stats === 'object' ? data.stats : {};
+  const statVol = fmtUsd(stats.volUsd);
+  const statLq = fmtUsd(stats.liquidationH24VolUsd);
+  const fragments = [];
+  if (header) fragments.push(header);
+  if (oiUsd) fragments.push('持仓 $' + oiUsd + (oiChg ? '（24h ' + oiChg + '）' : ''));
+  if (longLiq && shortLiq) fragments.push('24h 多单爆仓 $' + longLiq + ' / 空单爆仓 $' + shortLiq);
+  if (longVol && shortVol) fragments.push('24h 主动买 $' + longVol + ' / 卖 $' + shortVol);
+  if (statVol && statLq) fragments.push('全网成交额 $' + statVol + '、爆仓 $' + statLq);
+  if (!fragments.length) return null;
+  return {
+    title: 'CoinGlass ETH 行情：' + fragments.join('；'),
+    link: 'https://www.coinglass.com/zh/LongShortRatio/ETH',
+    ts: now,
+    source: 'coinglass',
+  };
+}
+
 // 多路 RSS 合并：按发布时间倒序，标题（忽略大小写）与链接去重，最多 limit 条。
 export function mergeNewsItems(lists, limit = 8) {
   const max = Math.max(1, Number(limit) || 8);
@@ -116,6 +167,30 @@ export function mergeNewsItems(lists, limit = 8) {
     if (link) seenLink.add(link);
     out.push({ ...r, title: r.title, link, ts: Number(r.ts) || 0 });
     if (out.length >= max) break;
+  }
+  return out;
+}
+
+// 按来源优先级合并（先入组优先，组内保持原顺序），只按标题/链接去重。
+// 用于新闻来源严格排序：CoinGlass → 币安 → OKX → 回退 RSS，不按时间戳打乱顺序。
+export function mergeNewsByPriority(lists, limit = 8) {
+  const max = Math.max(1, Number(limit) || 8);
+  const out = [];
+  const seenTitle = new Set();
+  const seenLink = new Set();
+  for (const list of Array.isArray(lists) ? lists : []) {
+    for (const it of Array.isArray(list) ? list : []) {
+      if (!it || typeof it !== 'object') continue;
+      const title = String(it.title || '').trim();
+      if (!title) continue;
+      const tk = title.toLowerCase();
+      const link = String(it.link || '').trim();
+      if (seenTitle.has(tk) || (link && seenLink.has(link))) continue;
+      seenTitle.add(tk);
+      if (link) seenLink.add(link);
+      out.push({ ...it, title, link, ts: Number(it.ts) || 0 });
+      if (out.length >= max) return out;
+    }
   }
   return out;
 }

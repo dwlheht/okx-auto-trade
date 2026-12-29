@@ -187,7 +187,7 @@ window.__ModuleLoader__.load({
       if (sel.includes('news') && Array.isArray(feed.news)) {
         for (const it of feed.news.slice(0, 5)) {
           const t = String((it && it.title) || '').trim();
-          if (t) parts.push('新闻：' + t);
+          if (t) parts.push('新闻：' + t + (it && it.source === 'binance' ? '（币安）' : it && it.source === 'okx' ? '（OKX）' : ''));
         }
       }
       if (sel.includes('longShort') && feed.longShort) {
@@ -304,15 +304,24 @@ window.__ModuleLoader__.load({
         if (k === 'live' || k === 'demo') return !!(showBoard[k] && (dualHasPos(k) || dualRunning(k)));
         return !!(showBoard[k] || botHasPos(k));
       };
-      // 全部板块都隐藏/无仓位时的提示只显示 5 秒，之后自动收掉，避免一直占着一条空占位。
-      const shownCount = BOARD_KEYS.filter(boardShown).length;
+      // 无仓位板块的 5 秒临时弹窗：点「实」「虚」或选中无仓位机器人板块时短暂显示，
+      // 5 秒后自动消失，避免空仓时一直占着窗口；有仓位的板块照常常驻。
+      const [emptyFlash, setEmptyFlash] = React.useState({});
+      const emptyFlashTimer = React.useRef(null);
+      const flashEmpty = (pid) => {
+        setEmptyFlash((f) => ({ ...f, [pid]: true }));
+        if (emptyFlashTimer.current) clearTimeout(emptyFlashTimer.current);
+        emptyFlashTimer.current = setTimeout(() => setEmptyFlash({}), 5000);
+      };
+      React.useEffect(() => () => {
+        if (emptyFlashTimer.current) clearTimeout(emptyFlashTimer.current);
+      }, []);
+      // 首次加载无板块时的提示只显示 5 秒；点击按钮的空仓反馈由 emptyFlash 负责。
       const [bothHiddenHint, setBothHiddenHint] = React.useState(false);
       React.useEffect(() => {
-        if (shownCount > 0) { setBothHiddenHint(false); return undefined; }
-        setBothHiddenHint(false);
         const timer = setTimeout(() => setBothHiddenHint(true), 5000);
         return () => clearTimeout(timer);
-      }, [shownCount]);
+      }, []);
       // 本次会话内手动点了「隐藏浮层」：只影响显示，不写后端 float.on。
       // 轮询据此不再把浮层拉回来；刷新页面后标记消失，浮层照常出现。
       const hiddenByMe = React.useRef(false);
@@ -838,9 +847,11 @@ window.__ModuleLoader__.load({
           // 程序仓列表（子区块小标题按要求删掉）；
           // 空仓但本盘循环在跑时给一行「运行中 · 暂无仓位」，让点「实」「虚」看得到窗口状态。
           h('div', { style: { padding: '2px 0 6px' } },
-            allCount === 0 && dualRunning(modeKey)
+            allCount === 0
               ? h('div', { style: { padding: '6px 4px', fontSize: 11, opacity: .65, textAlign: 'center' } },
-                  zh ? '运行中 · 暂无仓位' : 'Running · no position')
+                  dualRunning(modeKey)
+                    ? (zh ? '运行中 · 暂无仓位' : 'Running · no position')
+                    : (zh ? '实盘循环未运行且无仓位' : 'Live loop not running, no position'))
               : progList.map((r, idx) => rowNode(r, idx, modeKey))),
           // 手动仓行：只有设置页勾选「显示手动仓」且确有手动仓时才出现。
           // 小标题「手动仓」已按用户要求去掉，来源改由每行币名后的「手动」/「程序」文字标签区分。
@@ -863,6 +874,8 @@ window.__ModuleLoader__.load({
           __pos: [r.__bot || {}],
         }));
         const total = list.length + exBots.length;
+        const off = market && market[key] && market[key].enabled === false;
+        const offHint = off ? (market[key].hint || '') : '';
         return h('div', {
           key,
           style: isFirst ? boardStyle : { ...boardStyle, marginTop: 8 },
@@ -885,7 +898,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { padding: '2px 0 6px' } },
             total === 0
               ? h('div', { style: { padding: '6px 4px', fontSize: 11, opacity: .65, textAlign: 'center' } },
-                  zh ? '未开仓' : 'No position')
+                  offHint || (zh ? '未开仓' : 'No position'))
               : [
                   ...list.map((r, idx) => rowNode({ ...r, __pos: [] }, idx, key)),
                   ...exBots.map((r, idx) => rowNode(r, idx, key + '_x')),
@@ -905,7 +918,15 @@ window.__ModuleLoader__.load({
       // 这样默认未选中但因有仓位自动出现的合马/现马，点一次就能直接隐藏。
       // 偏好存 localStorage（下次刷新仍保持），刷新/重启都不影响真实交易。
       const toggleBoard = (pid) => {
-        const nextVisible = !boardShown(pid);
+        const hasPos = pid === 'live' || pid === 'demo' ? dualHasPos(pid) : botHasPos(pid);
+        // 按「当前板块是否真的可见」决定动作：可见就隐藏（含 5 秒临时弹窗），不可见才弹窗/显示。
+        // 空仓板块（含运行中的虚拟盘）点开只弹 5 秒临时窗口，5 秒后自动消失，不常驻；
+        // 有仓位才写回显示偏好常驻。这样点「虚」能立刻隐藏，再点看 5 秒窗口后自动收掉。
+        const wasVisible = shown.includes(pid);
+        const canStay = hasPos;
+        if (!wasVisible && !canStay && !emptyFlash[pid]) { flashEmpty(pid); return; }
+        const nextVisible = !wasVisible;
+        setEmptyFlash({});
         setShowBoard((s) => {
           const next = { ...s, [pid]: nextVisible };
           try { localStorage.setItem(BOARDS_KEY, JSON.stringify(next)); } catch (_) {}
@@ -924,9 +945,13 @@ window.__ModuleLoader__.load({
         live: zh ? '实' : 'Live', demo: zh ? '虚' : 'Demo',
         contractMartingale: zh ? '合马' : 'SM', spotMartingale: zh ? '现马' : 'SM',
       };
+      const shown = BOARD_KEYS.filter((k) => (
+        !!emptyFlash[k] || (!hiddenBoards[k] && boardShown(k) && (dualHasPos(k) || botHasPos(k)))
+      ));
       const ctrlBtn = (pid) => {
         const meta = BOARD_META[pid];
-        const visible = !!showBoard[pid];
+        // 按钮选中框跟随板块实际显示状态：空仓点击弹 5 秒窗口时同步亮框，窗口消失后同步熄灭。
+        const visible = shown.includes(pid);
         const off = pid !== 'live' && pid !== 'demo' && market && market[pid] && market[pid].enabled === false;
         const offHint = off ? (market[pid].hint || '') : '';
         const emptyDual = (pid === 'live' || pid === 'demo') && !dualHasPos(pid);
@@ -988,9 +1013,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { display: 'flex', gap: 2, flexShrink: 0, marginLeft: 'auto', justifyContent: 'flex-end' } }, BOARD_KEYS.map(ctrlBtn)),
           );
       // 按显示偏好渲染板块（纯 UI），与后台交易是否运行无关。
-      // 实盘/模拟盘有仓位、或本盘循环单独在运行时点「实」「虚」才显示（空仓显示「运行中·暂无仓位」）；
-      // 两盘均未运行且空仓时点按钮不出空窗口；机器人板块有仓位时自动展示，按钮选中则即使未开仓也展示并标注「未开仓」。
-      const shown = BOARD_KEYS.filter(boardShown);
+      // 有仓位/选中/本盘循环运行时板块常驻；空仓点按钮只弹 5 秒临时窗口（带原因），之后自动消失。
       return h('div', { 'data-okx-float': '1', style: { ...boxStyle, ...(collapsed ? { width: 'fit-content' } : {}) } },
         h('style', null, '@keyframes okx-feed-mq{0%{transform:translateX(0)}100%{transform:translateX(-100%)}}'),
         controlBar,

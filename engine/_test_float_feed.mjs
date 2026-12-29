@@ -8,10 +8,10 @@ import {
   FLOAT_FEED_KEYS, FLOAT_FEED_DEFAULT, normalizeFloatFeed, validateFloatFeedList,
   decodeXmlEntities, parseRssItems, parseCandles, parseTakerVolume,
   parseLongShortRatio, parseFundingRate, summarizeLiquidations,
-  mergeNewsItems, parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
+  mergeNewsItems, mergeNewsByPriority, parseBinanceKlines, parseCoinGlassPrice, parseBinanceTakerVolume,
   parseCoinGlassLongShortCard, parseCoinGlassTakerVolume,
   parseCoinGlassFundingList, parseCoinGlassLiquidation, parseSessionLiquidation,
-  isChineseNewsTitle, parseTranslatedTitle,
+  isChineseNewsTitle, parseTranslatedTitle, formatCoinGlassEthNews,
 } from './float_feed.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -199,7 +199,28 @@ console.log('[8] 联动静态检查');
   ok('CoinGlass 主源不标注、辅助源标注', client.includes("s === 'okx' ? '（OKX）'") && !client.includes("s === 'coinglass' ? '（CoinGlass）'"));
   ok('OKX 熔断与超时保护', refresher.includes('okxBlockedUntil') && refresher.includes('OKX_COOLDOWN_MS') && refresher.includes('withTimeout'));
   ok('中英文 RSS 来源与英文翻译接入', refresher.includes("url: 'https://cn.cointelegraph.com/rss'") && refresher.includes("url: 'https://cointelegraph.com/rss'") && refresher.includes('mymemory.translated.net') && refresher.includes('translateToChinese') && refresher.includes('parseTranslatedTitle') && refresher.includes('isChineseNewsTitle'));
-  ok('新闻展示前再次校验中文', refresher.includes('mergeNewsItems(lists, 8).filter((it) => isChineseNewsTitle(it.title))'));
+  ok('新闻展示前再次校验中文', refresher.includes('mergeNewsByPriority(lists, NEWS_MAX_ITEMS).filter((it) => isChineseNewsTitle(it.title))'));
+  const prio = mergeNewsByPriority([
+    [{ title: 'CoinGlass ETH 行情', source: 'coinglass' }],
+    [{ title: '币安公告一', source: 'binance' }, { title: '币安公告二', source: 'binance' }],
+    [{ title: 'OKX 公告一', source: 'okx' }],
+  ], 8);
+  ok('新闻严格按 CoinGlass→币安→OKX 优先级合并', prio.map((x) => x.source).join(',') === 'coinglass,binance,binance,okx', JSON.stringify(prio));
+  ok('新闻第一来源 CoinGlass ETH 中文消息、第二三来源币安与 OKX',
+    refresher.indexOf('fetchCoinGlassEthNews()') < refresher.indexOf('fetchBinanceAnnouncements')
+    && refresher.indexOf('fetchBinanceAnnouncements') < refresher.indexOf('fetchOkxAnnouncements')
+    && refresher.indexOf('fetchOkxAnnouncements') < refresher.indexOf('fetchCoinTelegraphNews')
+    && refresher.includes('formatCoinGlassEthNews')
+    && refresher.includes('BINANCE_ANNOUNCEMENT_BASE')
+    && refresher.includes('OKX_ANNOUNCEMENT_URL'));
+  const ethNews = formatCoinGlassEthNews({
+    ticker: { price: 1537.82, priceChangePercent: -3.59 },
+    openInterest: [{ openInterest: 7087392996, oichangePercent: -4.77 }],
+    liq: { longLiquidationUsd: 45368466, shortLiquidationUsd: 15724771 },
+    ls: { longVolUsd: 13117988851, shortVolUsd: 13523656270 },
+    stats: { volUsd: 147270324212, liquidationH24VolUsd: 321830826 },
+  }, { ts: 1798475926167 });
+  ok('CoinGlass ETH 行情生成全中文消息', ethNews && ethNews.source === 'coinglass' && ethNews.title.includes('ETH 现价 $1,537.82') && ethNews.title.includes('24h -3.59%') && ethNews.title.includes('多单爆仓') && ethNews.title.includes('空单爆仓') && isChineseNewsTitle(ethNews.title), JSON.stringify(ethNews));
   ok('仓位数据只读 OKX 快照', refresher.includes('readonly_snapshot-') && refresher.includes('readOpenPositions'));
   ok('无开仓币种时资金费率回退关注永续或 BTC', refresher.includes('function fundingInsts(open, watch)') && refresher.includes('fetchFunding(open, prev, watchInsts)') && refresher.includes("if (!out.length) out.push({ coin: 'BTC', instId: 'BTC-USDT-SWAP' })") && !client.includes('当前无开仓币种'));
   const sessLiq = parseSessionLiquidation('- **清算地图**：未清算合计 761.1M，多空各 50%，单档最大 41.3M；上方空单密集 50,069（29.7M）、49,769（21.2M）、50,327（20.5M）；下方多单密集 48,737（41.3M）、49,081（29.7M）、48,265（21.7M）', { ts: 1798225700000 });

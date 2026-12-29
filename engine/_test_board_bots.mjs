@@ -59,10 +59,11 @@ ok('悬浮窗从 /api/quotes 的 market 取板块行情', client.includes('setMa
 
 console.log('[4] 悬浮窗机器人板块：只显示有仓位币种 / 颜色');
 ok('机器人板块用 positions（有仓位币种）而非主流行情', client.includes('const list = Array.isArray(d.positions) ? d.positions : [];'));
-ok('有仓位（含手动仓）机器人板块自动展示，按钮选中即展示，显式隐藏优先于自动展示', client.includes('const shown = BOARD_KEYS.filter(boardShown)') && client.includes('return !!(showBoard[k] || botHasPos(k));') && client.includes('const HIDDEN_KEY') && client.includes('const [hiddenBoards, setHiddenBoards]'));
-ok('按钮点击按当前是否真的可见决定隐藏/显示（默认自动出现的合马点一次即隐藏）', client.includes('const nextVisible = !boardShown(pid);') && client.includes('const next = { ...h, [pid]: !nextVisible };'));
+ok('有仓位（含手动仓）机器人板块自动展示，按钮选中即展示，显式隐藏优先于自动展示', client.includes('const shown = BOARD_KEYS.filter(') && client.includes('!!emptyFlash[k] || (!hiddenBoards[k] && boardShown(k) && (dualHasPos(k) || botHasPos(k)))') && client.includes('return !!(showBoard[k] || botHasPos(k));') && client.includes('const HIDDEN_KEY') && client.includes('const [hiddenBoards, setHiddenBoards]'));
+ok('按钮点击按当前是否真的可见决定隐藏/显示（默认自动出现的合马点一次即隐藏）', client.includes('const wasVisible = shown.includes(pid);') && client.includes('const nextVisible = !wasVisible;') && client.includes('const next = { ...h, [pid]: !nextVisible };'));
 ok('实盘/模拟盘有仓位或该盘循环运行时点「实」「虚」才显示（未运行且空仓不出空窗口）', client.includes('const dualHasPos = (k) => {') && client.includes("if (k === 'live' || k === 'demo') return !!(showBoard[k] && (dualHasPos(k) || dualRunning(k)));") && client.includes('const emptyDual = (pid === \'live\' || pid === \'demo\') && !dualHasPos(pid);'));
 ok('悬浮窗从 /api/state 同步两盘循环运行状态并渲染「运行中 · 暂无仓位」', client.includes('const [loopRunning, setLoopRunning]') && client.includes('s.loops.tradeLive') && client.includes('s.loops.tradeDemo') && client.includes("zh ? '运行中 · 暂无仓位' : 'Running · no position'"));
+ok('无仓位点右上角按钮弹 5 秒临时窗口（带原因），之后自动消失', client.includes('const [emptyFlash, setEmptyFlash]') && client.includes('setTimeout(() => setEmptyFlash({}), 5000)') && client.includes('if (!wasVisible && !canStay && !emptyFlash[pid]) { flashEmpty(pid); return; }') && client.includes("zh ? '实盘循环未运行且无仓位' : 'Live loop not running, no position'") && client.includes('offHint || (zh ? \'未开仓\' : \'No position\')'));
 ok('botHasPos 按 positions 与 exchangeBots 判断有仓位', client.includes('const botHasPos = (k) => {') && client.includes('d.positions.length > 0') && client.includes('d.exchangeBots.length > 0'));
 ok('做多红色 / 做空绿色字体', client.includes("isLong ? '#f6465d' : '#2ebd85'") && client.includes("botSide === 'short' ? '#2ebd85' : '#f6465d'"));
 ok('合约马丁格尔板块文字浅黄色', client.includes("contractMartingale: { label: zh ? '合约马丁格尔' : 'Swap Martingale', accent: '#f5e6a8'"));
@@ -90,7 +91,7 @@ ok('悬浮窗机器人板块渲染交易所机器人行（_x 后缀）', client.
 ok('交易所机器人行标签显示「手」、程序仓「程」且无「只读」字样', client.includes("isExchangeBot ? (zh ? '手' : 'M')") && client.includes("(zh ? '程' : 'P')") && client.includes('OKX 交易所侧机器人，请在 OKX 网页/App 管理') && !client.includes('交易所机器人·只读') && !client.includes("borderRadius: '50%'"));
 ok('悬浮窗不显示「未启用该交易范围」文字', !client.includes('未启用该交易范围') && !client.includes('当前无开仓币种'));
 ok('悬浮窗选中板块未开仓标注「未开仓」', client.includes('zh ? \'未开仓\' : \'No position\''));
-ok('控制栏选中实线框、未选中无边框，四类文字用各自板块色', client.includes('border: visible ? \'1px solid \' + meta.accent : \'1px solid transparent\'') && client.includes('color: meta.accent') && !client.includes("color: off ? '#f0a020' : meta.accent") && !client.includes("'dashed'"));
+ok('控制栏选中实线框、未选中无边框，四类文字用各自板块色', client.includes('const visible = shown.includes(pid);') && client.includes('border: visible ? \'1px solid \' + meta.accent : \'1px solid transparent\'') && client.includes('color: meta.accent') && !client.includes("color: off ? '#f0a020' : meta.accent") && !client.includes("'dashed'"));
 ok('第2/3/4列左移、间隔 4px 且末列继续左移完整落在 427px 浮层内，表头与行一致', (client.match(/gridTemplateColumns: '120px 60px 54px 44px 60px 40px'/g) || []).length === 2 && (client.match(/gap: 4/g) || []).length >= 2);
 ok('刷新器低频拉取交易所机器人写快照', dataRefresher.includes('fetchExchangeBots(config)') && dataRefresher.includes('snap.exchangeBots = cachedExchangeBots'));
 ok('合约马丁格尔专属表头「均价 / 止盈价」', client.includes('const tableHead = (alt = false)') && client.includes("alt ? (zh ? '均价' : 'Avg')") && client.includes("alt ? (zh ? '止盈价' : 'TP')") && client.includes("key === 'contractMartingale' ? tableHead(true)"));
