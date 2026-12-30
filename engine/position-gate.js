@@ -49,13 +49,25 @@ export function exchangePositionIsProgram(row, fills, opts = {}) {
 // 返回 { blocked, reason, positions }；blocked=true 时调用方必须跳过本次开仓。
 export function checkExchangeSameSidePosition({
   signal, positionRows, fillsByInst, ledgerEntries = [], spotInstIds = new Set(),
-  now = Date.now(),
+  now = Date.now(), equityQueryOk, positionsQueryOk, fillsQueryOk,
 } = {}) {
   const instId = String(signal?.instId || '').toUpperCase();
   const posSide = normSide(signal?.posSide);
   if (!instId || !posSide) return { blocked: false, reason: null, positions: [] };
   // 机器人策略（马丁格尔）允许同策略同向加仓，仍走原 decide/策略状态机。
   if (signal.allowAdd === true) return { blocked: false, reason: null, positions: [] };
+  // 2026-12-31 重复开仓根因③：没有任何一手数据能证明「交易所此刻无同向程序仓」时
+  // （权益/持仓/成交任一查询失败，或 positionRows 非数组），fail-closed 拒开新仓。
+  // 旧实现把查询失败当空 rows 放行，导致台账漏记后的第二笔同向单直接打出去。
+  if (equityQueryOk === false || positionsQueryOk === false || fillsQueryOk === false
+    || !Array.isArray(positionRows) || !fillsByInst || typeof fillsByInst !== 'object') {
+    return {
+      blocked: true,
+      positions: [],
+      netSz: 0,
+      reason: '交易所权益/持仓/成交数据不完整或查询失败 → 无法排除同向程序仓，fail-closed 禁止开新仓',
+    };
+  }
   // 与程序台账重合的持仓行已由 decide 处理，这里只额外检查「台账漏掉的程序仓」。
   const ledgerKeys = new Set((Array.isArray(ledgerEntries) ? ledgerEntries : [])
     .filter((e) => e && Number(e.sz) > 0)

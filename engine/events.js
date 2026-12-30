@@ -23,6 +23,10 @@ export const LOGGABLE_EVENTS = new Set([
   'safety_warn',           // 安全等级升级预警
   'ledger_gap_detected',   // 台账漏记实盘敞口
   'ledger_gap_phantom',    // 台账幽灵仓（实盘已无）
+  'ledger_gap_unverified', // 台账敞口缺口无法证明已平仓 → fail-closed 补记暂停
+  'positions_query_failed',// 交易所持仓查询失败 → fail-closed 本轮零动作
+  'fills_query_failed',    // 交易所成交查询失败 → fail-closed 本轮零动作
+  'position_skip',         // 交易所同向仓位交叉校验拒单（低频，重复开仓核查必需）
   'exposure_mismatch',     // 台账与实盘敞口不符
   'budget_missing',        // 取不到预算（fail-closed 拒单）
   // ③ 程序错误事件

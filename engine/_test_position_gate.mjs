@@ -67,5 +67,33 @@ console.log('[4] 成交缺失时保守拦（fail-closed）');
   ok('成交缺失 + 同向实仓 → 拦', g.blocked === true, JSON.stringify(g));
 }
 
+console.log('[5] 2026-12-31 事故：一手查询失败/空持仓不得当作无仓放行');
+{
+  const sig = { instId: INST, posSide: 'short', strategyId: 'volume-energy' };
+  const failedVariants = [
+    ['equityQueryOk=false', { equityQueryOk: false, positionsQueryOk: true, fillsQueryOk: true }],
+    ['positionsQueryOk=false', { equityQueryOk: true, positionsQueryOk: false, fillsQueryOk: true }],
+    ['fillsQueryOk=false', { equityQueryOk: true, positionsQueryOk: true, fillsQueryOk: false }],
+    ['positionRows 非数组', { positionRows: null }],
+    ['fillsByInst 非对象', { fillsByInst: null }],
+  ];
+  for (const [label, extra] of failedVariants) {
+    const g = checkExchangeSameSidePosition({
+      signal: sig, positionRows: [], fillsByInst: {}, ledgerEntries: [], now, ...extra,
+    });
+    ok(`${label} + 空持仓 → fail-closed 拒单`, g.blocked === true && /fail-closed/.test(g.reason || ''), JSON.stringify(g));
+  }
+  const okGate = checkExchangeSameSidePosition({
+    signal: sig, positionRows: [], fillsByInst: {}, ledgerEntries: [], now,
+    equityQueryOk: true, positionsQueryOk: true, fillsQueryOk: true,
+  });
+  ok('三路查询均成功且确无同向仓 → 放行', okGate.blocked === false, JSON.stringify(okGate));
+  const allowAddFailed = checkExchangeSameSidePosition({
+    signal: { ...sig, allowAdd: true }, positionRows: [], fillsByInst: {},
+    ledgerEntries: [], now, equityQueryOk: false,
+  });
+  ok('马丁格尔 allowAdd → 仍按原规则放行', allowAddFailed.blocked === false);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exitCode = 1;

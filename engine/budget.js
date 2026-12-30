@@ -178,6 +178,7 @@ export function netOwnFromFills(fills, posSide, openedAtMs) {
 export const LEDGER_GRACE_MS = 180000;
 
 export function reconcile(entries, positionRows, fillsByInst, spotRows, opts = {}) {
+  const keepWhenPositionMissing = opts.keepWhenPositionMissing === true;
   const rows = [
     ...(Array.isArray(positionRows) ? positionRows : []),
     ...(Array.isArray(spotRows) ? spotRows : []),
@@ -231,6 +232,20 @@ export function reconcile(entries, positionRows, fillsByInst, spotRows, opts = {
     const fillsFor = fillsMap ? fillsMap[String(e.instId).toUpperCase()] : null;
 
     if (!hit) {
+      // 2026-12-31 重复开仓根因④：成交独立口径仍显示该程序仓净持有，或成交窗口
+      // 根本没覆盖到这笔开仓（own.opened===0），但此刻交易所持仓快照为空/滞后 →
+      // 绝不能 drop。否则会形成「补记台账 → 下一轮 reconcile 删除 → 再次补记」的
+      // 死循环，并在空窗期放行同向重复开仓（AGENTS.md 3.1：不确定就当仓还在）。
+      // 只有「看到了程序开仓、也看到了等量平仓」才允许删台账。
+      if (keepWhenPositionMissing && Array.isArray(fillsFor)) {
+        const own = netOwnFromFills(fillsFor, e.posSide, Date.parse(e.ts) || 0);
+        if (own.net > 0 || own.opened === 0) {
+          margin += Number(e.margin) || 0;
+          notional += Number(e.notional) || 0;
+          kept.push({ ...e });
+          continue;
+        }
+      }
       // 刚下单、快照还没反映：保留并按台账数值占额度，避免下一轮重复开仓。
       if (stillFresh(e, fillsFor)) {
         margin += Number(e.margin) || 0;

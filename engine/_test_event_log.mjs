@@ -27,9 +27,14 @@ ok('ledger_error 落盘（程序错误）', shouldLog({}, 'ledger_error'));
 console.log('\n[EVT-LOG] 高频噪声不落盘');
 for (const t of ['signal', 'signal_cleared', 'adaptive_decision', 'positions_snapshot',
   'trade_tick', 'trade_tick_done', 'watch_tick', 'order_intent', 'close_intent',
-  'budget_rejected', 'position_skip', 'order_guard_cooldown', 'quote', 'account_snapshot',
+  'budget_rejected', 'order_guard_cooldown', 'quote', 'account_snapshot',
   'partial_take_skip', 'regime_filtered', 'scan_skips']) {
   ok(`${t} 不落盘`, shouldLog({}, t) === false);
+}
+// 2026-12-31 重复开仓排障需要：同向仓位门禁拒单必须留痕
+ok('position_skip 落盘（重复开仓门禁拒单留痕）', shouldLog({}, 'position_skip'));
+for (const t of ['ledger_gap_unverified', 'positions_query_failed', 'fills_query_failed']) {
+  ok(`${t} 落盘（fail-closed 留痕）`, shouldLog({}, t));
 }
 
 console.log('\n[EVT-LOG] alert 按级别');

@@ -292,6 +292,16 @@ export function tradeOnce(config, { limiter } = {}) {
   const caps = deriveRiskCaps(config, eq.ok ? eq.equity : null);
   const posRes = positionsOf(config);
   summary.equity = eq.ok ? eq.equity : null;
+  // 2026-12-31 重复开仓根因①：持仓查询失败曾静默当作「空仓」，
+  // 让 0.6 同向仓位门禁与幽灵敞口判据同时失效 → 必须 fail-closed 本轮零动作。
+  if (!posRes.ok) {
+    summary.positionsQueryFailed = true;
+    emit(config, 'positions_query_failed', {
+      error: posRes.error,
+      note: '交易所持仓查询失败 → fail-closed：本轮不开新仓、不平仓、不动台账',
+    });
+    return summary;
+  }
 
   // 台账对账：只算「程序自己还占着」的保证金与名义。
   // 用户手工开的仓（台账里没有）完全不计入 —— 程序既不因它拒单，也不会去动它。
@@ -306,11 +316,28 @@ export function tradeOnce(config, { limiter } = {}) {
   const allTargetsFills = fillsForLedger(config, ledger.entries, targets.map((t) => t.instId));
   const fillsMap = allTargetsFills.ok ? allTargetsFills.map : null;
   // 现货 pseudo 持仓行：从 balance coin 明细构造，供 reconcile 判定现货程序仓是否还在。
+  // 成交明细查询失败同样不能静默放行：fillsMap=null 会让独立敞口/同向仓位校验
+  // 完全失去一手证据（2026-12-31 重复开仓链路中的关键盲区）。
+  if (!allTargetsFills.ok) {
+    summary.fillsQueryFailed = true;
+    emit(config, 'fills_query_failed', {
+      note: '交易所成交明细查询失败 → fail-closed：本轮不开新仓、不平仓、不动台账',
+    });
+    return summary;
+  }
   const spotRes = spotPositionsOf(config, ledger.entries);
+  if (!spotRes.ok) {
+    summary.spotPositionsQueryFailed = true;
+    emit(config, 'positions_query_failed', {
+      error: spotRes.error,
+      note: '现货持仓查询失败 → fail-closed：本轮不开新仓、不平仓、不动台账',
+    });
+    return summary;
+  }
   const spotIds = new Set(targets.filter((t) => String(t.instType).toUpperCase() === 'SPOT')
     .map((t) => String(t.instId).toUpperCase()));
   const posRows = posRes.ok ? posRes.rows : [];
-  const rec = reconcile(ledger.entries, posRows, fillsMap, spotRes.rows);
+  const rec = reconcile(ledger.entries, posRows, fillsMap, spotRes.rows, { keepWhenPositionMissing: true });
   if (rec.dropped.length) {
     // 仓位已平/已减 → 释放额度并落盘
     writeLedger(config, rec.kept);
@@ -339,12 +366,44 @@ export function tradeOnce(config, { limiter } = {}) {
       if (ledgerKeys.has(k)) return false;
       const liveSz = liveSideSz.get(k) || 0;
       if (!(liveSz > 0)) {
-        // 交易所没有这个方向的仓 → 敞口是历史成交残差，只记一条事件（不补台账）。
-        emit(config, 'ledger_gap_phantom', {
+        // 2026-12-31 重复开仓根因②：旧判据只看「posRows 无该方向」就断定为
+        // 历史手工平仓残留，结果把真实程序仓（auth_error 导致持仓查询失败/滞后）
+        // 误判为幽灵 → 台账漏记 → 冷却过期后第二笔同向重复开仓。
+        // 现在必须看到该程序仓「确实被平掉」的成交证据（程序仓开盘后，
+        // 该方向平仓成交累计 >= 净开仓量），否则一律视为数据不足：
+        // 补记台账 + 本轮 fail-closed 暂停开新仓，绝不静默放行。
+        const fillsFor = Array.isArray(fillsMap[String(p.instId).toUpperCase()])
+          ? fillsMap[String(p.instId).toUpperCase()] : [];
+        const openSide = p.posSide === 'short' ? 'sell' : 'buy';
+        const closeSide = p.posSide === 'short' ? 'buy' : 'sell';
+        const since = (Number(p.openedAtMs) || 0) - 5000;
+        let openedSz = 0;
+        let closedSz = 0;
+        for (const f of fillsFor) {
+          if (!f || typeof f !== 'object') continue;
+          if (f.posSide && String(f.posSide).toLowerCase() !== p.posSide) continue;
+          const t = Number(f.fillTime ?? f.ts) || 0;
+          if (since && t && t < since) continue;
+          const sz = Math.abs(Number(f.fillSz) || 0);
+          if (!(sz > 0)) continue;
+          const side = String(f.side || '').toLowerCase();
+          if (side === openSide && String(f.clOrdId || '').startsWith('okxa')) openedSz += sz;
+          else if (side === closeSide) closedSz += sz;
+        }
+        const definitelyClosed = openedSz > 0 && closedSz >= openedSz - 1e-8;
+        if (definitelyClosed) {
+          emit(config, 'ledger_gap_phantom', {
+            instId: p.instId, posSide: p.posSide, netSz: p.netSz,
+            note: '成交已确认该程序仓全部平掉且交易所无持仓（幽灵敞口）→ 不补记台账',
+          });
+          return false;
+        }
+        emit(config, 'ledger_gap_unverified', {
           instId: p.instId, posSide: p.posSide, netSz: p.netSz,
-          note: '成交净额显示仍持有，但交易所该方向无持仓（历史手工平仓残留）→ 不补记台账',
+          liveSz, openedSz, closedSz,
+          note: '成交未确认平仓且交易所持仓不可信/无此方向 → 数据不足，fail-closed 补记台账并暂停本轮',
         });
-        return false;
+        return true;
       }
       return true;
     });
@@ -360,6 +419,8 @@ export function tradeOnce(config, { limiter } = {}) {
           sz: p.netSz, margin: 0, notional: 0, // 保证金/名义下一轮 reconcile 会按实盘占比补正
           tdMode: 'isolated', ts: new Date(p.openedAtMs).toISOString(),
           recovered: true,
+          clOrdId: `recovered:${p.instId}:${p.posSide}:${p.openedAtMs}`,
+          openedAtMs: p.openedAtMs,
           // 补记的是「成交里 clOrdId=okxa 且仍净持有」的程序敞口，本来就是程序的仓，
           // 标 source=program 让悬浮窗/我的仓位照常显示（否则会被当成人工仓隐藏）。
           source: 'program',
@@ -662,7 +723,7 @@ export function tradeOnce(config, { limiter } = {}) {
     });
     if (dc.action === 'skip') {
       summary.skippedExisting = (summary.skippedExisting || 0) + 1;
-      emit(config, 'position_skip', { instId: s.instId, reason: dc.reason });
+      emit(config, 'position_skip', { instId: s.instId, posSide: s.posSide, reason: dc.reason, source: 'ledger' });
       continue;
     }
     if (dc.action === 'close-first') {
@@ -682,12 +743,15 @@ export function tradeOnce(config, { limiter } = {}) {
       fillsByInst: fillsMap,
       ledgerEntries: rec.kept,
       spotInstIds: spotIds,
+      equityQueryOk: eq.ok,
+      positionsQueryOk: posRes.ok,
+      fillsQueryOk: allTargetsFills.ok,
     });
     if (exGate.blocked) {
       summary.rejected++;
       summary.exchangePositionBlocked = (summary.exchangePositionBlocked || 0) + 1;
       emit(config, 'position_skip', {
-        instId: s.instId, posSide: s.posSide, reason: exGate.reason,
+        instId: s.instId, posSide: s.posSide, reason: exGate.reason, source: 'exchange',
         note: '交易所实盘交叉校验：同向程序仓仍在，禁止重复开仓',
       });
       continue;
