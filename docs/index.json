@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "3.4.0",
+          "publishTimestamp": 1798605330,
+          "changelog": "中版本更新：开仓前新增两道安全门禁（交易所同向仓位交叉校验 + CoinGlass 清算地图方向过滤）。①新增 engine/position-gate.js：下单前不再只信台账，对照交易所真实持仓与 okxa 开仓成交（cTime 附近匹配），同向仍有程序仓或成交数据缺失无法排除时一律 fail-closed 拒开新仓，用户手工仓不触发、马丁格尔同策略加仓照原规则放行；②新增 engine/liquidation-gate.js：读已登录 CoinGlass 实时清算地图，只过滤冲突方向、不改技术信号择时与止损止盈；当前价 1.5% 内上/下清算金额差 ≥ 1.2 倍时判为单边密集（上方空单清算密集只许开多、下方多单清算密集只许开空），地图取不到/过期(>12分钟)/基准价无效一律 fail-closed 拒开新仓，只约束后续开仓不平已有仓；③修复 engine/trader.js 冷却时间为 0 路径 DEFAULT_COOLDOWN_MS 未导入导致的 ReferenceError；同步 README 安全边界与两项回归测试并接入 npm test。两盘共用同一套门禁，交易安全边界（SWAP/SPOT、100 USDT 最低可用资金、预算硬上限、fail-closed）未放宽。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "e87551d44bb6dc300e4b5459c434a20c91c24754"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "3.3.2",
           "publishTimestamp": 1798544732,
           "changelog": "常规发布：悬浮窗滚动新闻新增 ETH 消息与 CoinGlass/币安/OKX 三级来源 + 空仓 5 秒弹窗与按钮选中状态修复。①滚动播报新闻按优先级取数：第一来源为已登录 CoinGlass 的 ETH 实时消息（现价、24h 涨跌、持仓、多空爆仓与主动买卖等，整理成中文定时更新，包含 ETH 消息），第二来源为币安公告、第三来源为 OKX 公告，前三级全失败才回退 CoinTelegraph 中英文 RSS（英文标题经 MyMemory 译为中文，翻译失败丢弃）；②悬浮窗右上角「实/虚/合马/现马」按钮：点击空仓板块（含运行中的虚拟盘）一律弹 5 秒临时窗口并亮选中框，5 秒后自动消失；当前可见时再点一次立即隐藏并写入 hiddenBoards 持久化；有仓位板块照常常驻；临时弹窗优先于显式隐藏过滤，选中框跟随板块实际显示状态；同步 README/VERSIONING 与测试。纯显示与播报改动，交易安全边界、风控闸、预算与下单逻辑未动。",
@@ -965,5 +978,5 @@
       ]
     }
   ],
-  "updatedAt": 1798544732
+  "updatedAt": 1798605330
 }
