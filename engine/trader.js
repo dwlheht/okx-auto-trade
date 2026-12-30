@@ -19,6 +19,8 @@ import { makeRateLimiter } from './util.js';
 import { noteAuthFailure } from './authfix.js';
 import { budgetOf, budgetCheck, sizingEquityOf, readLedger, writeLedger, reconcile, makeClOrdId, programExposureFromFills, programExposureMargin } from './budget.js';
 import { decide, closePlan, normalizePosSide } from './position.js';
+import { checkExchangeSameSidePosition } from './position-gate.js';
+import { checkLiquidationGate } from './liquidation-gate.js';
 import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
 import { stopLossGuard } from './stop-loss-guard.js';
@@ -34,7 +36,7 @@ import { aiGateSync } from './ai.js';
 import {
   orderGuardOf, readCooldowns, writeCooldowns, checkCooldown, markCooldown,
   checkRecentActivity, checkAvailableBalance, usdtAvailableFromBalance,
-  checkMinOpenAvailable, MIN_OPEN_AVAILABLE_USD,
+  checkMinOpenAvailable, MIN_OPEN_AVAILABLE_USD, DEFAULT_COOLDOWN_MS,
 } from './order-guard.js';
 import {
   safetyConfigOf, readSafetyState, writeSafetyState, readTripMarker, setTripMarker,
@@ -667,6 +669,41 @@ export function tradeOnce(config, { limiter } = {}) {
       summary.closedFirst = (summary.closedFirst || 0) + 1;
       closeOwn(dc.entry, makeClOrdId(seq++));
       // 平完这一轮不开新仓：等下一轮重新评估，避免同一秒内来回打。
+      continue;
+    }
+
+    // 0.6) 交易所实盘同向仓位交叉校验（2026-12-30 模拟盘重复开仓事故防线）：
+    //      ledger 可能因快照滞后/误删漏记一笔程序仓；下单前必须看交易所真实持仓，
+    //      只要同向还有程序仓（cTime 附近有 clOrdId=okxa 开仓成交，或数据不足）
+    //      就 fail-closed 拒单，绝不重复加仓。用户手工仓不触发本闸。
+    const exGate = checkExchangeSameSidePosition({
+      signal: s,
+      positionRows: posRows,
+      fillsByInst: fillsMap,
+      ledgerEntries: rec.kept,
+      spotInstIds: spotIds,
+    });
+    if (exGate.blocked) {
+      summary.rejected++;
+      summary.exchangePositionBlocked = (summary.exchangePositionBlocked || 0) + 1;
+      emit(config, 'position_skip', {
+        instId: s.instId, posSide: s.posSide, reason: exGate.reason,
+        note: '交易所实盘交叉校验：同向程序仓仍在，禁止重复开仓',
+      });
+      continue;
+    }
+
+    // 0.7) 清算地图方向闸（用户 2026-12-30 确认）：
+    //      开新仓前按已登录 CoinGlass 实时清算地图过滤冲突方向，不改技术信号择时；
+    //      近处 1.5% 内两侧金额差 ≥ 1.2 倍 → 只许顺密集侧开仓；地图过期/取不到 fail-closed。
+    const lg = checkLiquidationGate(s);
+    if (!lg.pass) {
+      summary.rejected++;
+      summary.liquidationBlocked = (summary.liquidationBlocked || 0) + 1;
+      emit(config, 'liquidation_direction_blocked', {
+        instId: s.instId, posSide: s.posSide, refPrice: s.refPrice,
+        reason: lg.reason, aboveUsd: lg.aboveUsd, belowUsd: lg.belowUsd,
+      });
       continue;
     }
 
