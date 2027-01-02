@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "3.4.2",
+          "publishTimestamp": 1798873149,
+          "changelog": "常规发布：补齐运行期回撤上限闸与 AI 单笔收紧优化（默认关闭），修复历史事件流水兼容与悬浮窗开仓价列。①新增 engine/drawdown.js，让三档 maxDrawdownPct（30/20/12%）真正执行：按 budgetUsd + 事件推算累计已落袋 + 台账程序仓浮盈与落盘峰值算回撤，达上限写熔断标记停循环、须人工解除，预算/上限/状态损坏一律 fail-closed；已落袋按交易所真实 ctVal 折算（取不到跳过并标 partial，绝不默认按 1 放大），兼容历史流水早期 CLI 非 JSON 横幅行；接入 engine/trader.js 两阶段评估；②核实单笔风险基数已优先 budgetUsd，同步 AI 上下文 equityUsd 同口径；③engine/ai.js 在 ai_error 后按标的 5 分钟节流发告警，明确提示 fail-open 已放行、AI 风控实际未生效；④新增 engine/ai-optimizer.js，AI pass 时可附只收紧的本单 adjust 白名单（默认关闭、先影子后执行、越界整份丢弃、不写全局配置），收紧后以最终参数重跑预算闸/风控/止损校验，新增 ai_adjust/ai_adjust_rejected 事件与 ai.optimizer 配置视图；⑤悬浮窗去掉强平列、开仓价插入第 2 列并全部居中对齐；⑥新增 engine/_test_drawdown.mjs（19 项）与 engine/_test_ai_optimizer.mjs（23 项）并接入 npm test，全量 0 failed，同步 README 安全边界。交易安全边界（SWAP/SPOT、100 USDT 最低可用资金、预算硬上限、fail-closed）未放宽。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "0911079bd30348173860b9e53f9553faf88b4e09"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "3.4.1",
           "publishTimestamp": 1798656878,
           "changelog": "常规发布：修复模拟盘反复重复开仓的四道根因链（全链路 fail-closed）。①engine/trader.js 权益/持仓/现货持仓/成交任一查询失败时本轮 fail-closed 零动作，不再把持仓查询失败静默当作空仓；②幽灵敞口判据收紧为必须有成交证明程序仓已全部平掉才放行，否则记 ledger_gap_unverified、补记台账并暂停本轮（补记条目带 openedAtMs 与去重 clOrdId）；③engine/position-gate.js 与 0.6 同向仓位门禁在数据不完整或查询失败时 fail-closed 拒开新仓，马丁格尔 allowAdd 语义不变；④engine/budget.js 的 reconcile 增加 keepWhenPositionMissing，持仓快照为空但成交显示程序仓仍净持有时保留台账，终止补记/删除循环；⑤engine/events.js 将 position_skip、ledger_gap_unverified、positions_query_failed、fills_query_failed 纳入落盘白名单；⑥新增 engine/_test_trade_once_failclosed.mjs 端到端复现 12-30 事故链，扩充 _test_position_gate.mjs / _test_event_log.mjs，npm test 全绿（45 组），同步 README 安全边界。交易安全边界（SWAP/SPOT、100 USDT 最低可用资金、预算硬上限、fail-closed）未放宽。",
@@ -991,5 +1004,5 @@
       ]
     }
   ],
-  "updatedAt": 1798656878
+  "updatedAt": 1798873149
 }
