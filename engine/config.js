@@ -102,6 +102,12 @@ export function aiOf(config) {
     timeoutMs: num(a.timeoutMs, 20000),
     temperature: num(a.temperature, 0),
     maxTokens: num(a.maxTokens, 200),
+    optimizer: {
+      enabled: a.optimizer?.enabled === true,
+      shadow: a.optimizer?.shadow === true,
+      minPassConfidence: num(a.optimizer?.minPassConfidence, 0.75),
+      budgetUsagePct: num(a.optimizer?.budgetUsagePct, 50),
+    },
   };
 }
 export function isValidInstId(s) {

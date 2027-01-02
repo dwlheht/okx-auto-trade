@@ -13,7 +13,8 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { aiOf } from './config.js';
-import { emit } from './events.js';
+import { emit, alert } from './events.js';
+import { parseAiDecision } from './ai-optimizer.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AI_CACHE_FILE = join(HERE, '..', 'data', 'ai_cache.json');
@@ -21,9 +22,12 @@ export const AI_CACHE_FILE = join(HERE, '..', 'data', 'ai_cache.json');
 export const SYSTEM_PROMPT = [
   '你是加密货币期货交易系统的风控官。用户会发一段 JSON，描述当前一笔开仓信号：标的、方向、策略、市场状态(regime)、关键指标数值、账户与仓位状态。',
   '你的唯一任务是判断这一单是否应该被否决：若出现明显不利迹象（趋势与入场方向明显矛盾、指标处于极端超买/超卖、价格刚跌破/突破关键位、风险回报明显不利、账户已接近预算上限仍加仓等），输出 veto；否则输出 pass。',
-  '你不得建议新的订单，不得修改任何参数。',
+  '你不得建议新的订单，不得放宽任何参数，不得修改全局配置。',
+  '当且仅当 action=pass 且你认为本单需要收紧风险时，可附带 adjust 字段，只允许以下「收紧」数字：',
+  '  sizeScale（0.50~1.00，本单张数折扣）、partialFrac（0.70~0.85，第一段落袋比例上调）、',
+  '  partialPct / partialPct2（按当前档位值向下调整，不得上调）。省略 adjust 表示不调整。',
   '严格只输出一个 JSON 对象，不要输出任何其它文字（不要 markdown 代码块）：',
-  '{"action":"pass","confidence":0.8,"reason":"50 字以内简明中文"} 或 {"action":"veto","confidence":0.8,"reason":"50 字以内简明中文"}。',
+  '{"action":"pass","confidence":0.8,"reason":"50 字以内简明中文"} 或 {"action":"pass","confidence":0.6,"reason":"50 字以内简明中文","adjust":{"sizeScale":0.7}} 或 {"action":"veto","confidence":0.8,"reason":"50 字以内简明中文"}。',
   'confidence 为 0 到 1 的数字，表示你对该判定的置信度。',
 ].join('\n');
 
@@ -54,32 +58,8 @@ export function buildAiContext(ctx) {
 
 // 从模型输出里解析出判定。允许模型在 JSON 前后夹带文字（取第一个配平的大括号块）。
 export function parseAiVerdict(text) {
-  const s = String(text || '').trim();
-  const start = s.indexOf('{');
-  if (start < 0) throw new Error(`AI 输出不含 JSON：${s.slice(0, 80)}`);
-  let depth = 0, end = -1, inStr = false, esc = false;
-  for (let i = start; i < s.length; i++) {
-    const ch = s[i];
-    if (inStr) {
-      if (esc) esc = false;
-      else if (ch === '\\') esc = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') inStr = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}') { depth--; if (depth === 0) { end = i; break; } }
-  }
-  if (end < 0) throw new Error('AI 输出 JSON 大括号不配平');
-  const obj = JSON.parse(s.slice(start, end + 1));
-  if (obj.action !== 'pass' && obj.action !== 'veto') {
-    throw new Error(`AI action 必须是 pass/veto，收到：${JSON.stringify(obj.action)}`);
-  }
-  return {
-    action: obj.action,
-    confidence: Number.isFinite(Number(obj.confidence)) ? Number(obj.confidence) : null,
-    reason: String(obj.reason ?? '').slice(0, 200),
-  };
+  const parsed = parseAiDecision(text);
+  return { action: parsed.action, confidence: parsed.confidence, reason: parsed.reason };
 }
 
 // endpoint 白名单：公网一律 https；http 仅限本机（本地 LLM）。
@@ -208,6 +188,8 @@ const lastNotified = new Map(); // instId -> 签名
 
 // 出错后 60s 内不重复发请求（节流），期内按 failMode 直接裁决。
 export const RETRY_THROTTLE_MS = 60000;
+// 连续失败告警节流：同 instId 每 5 分钟最多一条 warn，避免无效 Key 每轮刷屏。
+const errorAlertAt = new Map();
 
 export function inFlightOf() {
   return [...inFlight.keys()];
@@ -240,6 +222,7 @@ export function aiGateSync(config, ctx, opts = {}) {
     res = {
       verdict: entry.verdict, source: 'cache',
       confidence: entry.confidence ?? null,
+      adjust: entry.adjust ?? null,
       reason: `复用 ${ageMin} 分钟前的判定：${entry.reason || '无理由'}`,
     };
   }
@@ -318,10 +301,11 @@ export async function aiFire(config, ctx, opts = {}) {
     } catch {
       /* 非 OpenAI 形状的响应，按纯文本处理 */
     }
-    const v = parseAiVerdict(content);
+    const v = parseAiDecision(content);
     const cache = readAiCache(opts.cacheFile);
     cache[ctx.instId] = {
       ts: now, verdict: v.action, confidence: v.confidence, reason: v.reason,
+      adjust: v.adjust || null,
       source: 'api', model: ai.model,
     };
     writeAiCache(cache, opts.cacheFile);
@@ -340,5 +324,16 @@ function recordError(config, ctx, ai, reason, now, opts) {
     instId: ctx.instId, reason, failMode: ai.failMode,
     note: ai.failMode === 'closed' ? '拒单（fail-closed）' : '放行（fail-open）',
   });
+  // 连续失败时明确告警：fail-open 下 AI 门等于失效，必须让用户看到而不是静默放行。
+  // 同 instId 每 5 分钟最多一条 warn，避免 API Key 无效时每轮刷屏。
+  const lastAlert = errorAlertAt.get(ctx.instId) || 0;
+  if (now - lastAlert >= 5 * 60 * 1000) {
+    errorAlertAt.set(ctx.instId, now);
+    alert(config, 'warn', `AI 门调用失败（${ctx.instId}）：${reason}；` +
+      (ai.failMode === 'open'
+        ? '当前 fail-open 已放行本单，AI 风控实际未生效，请修复 Key 或改为 fail-closed'
+        : '当前 fail-closed 已拒单'),
+    { instId: ctx.instId, failMode: ai.failMode, reason });
+  }
   return null;
 }

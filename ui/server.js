@@ -2063,6 +2063,7 @@ function state() {
       failMode: ai.failMode,
       cooldownMs: ai.cooldownMs,
       timeoutMs: ai.timeoutMs,
+      optimizer: ai.optimizer,
     },
     // 行情刷新间隔（毫秒）：界面定时器、悬浮窗、ticker 缓存共用这一个值。
     // 前端不能自己写死间隔，否则改配置后界面不会跟着变。
@@ -2667,6 +2668,7 @@ const server = http.createServer(async (req, res) => {
             failMode: a.failMode,
             cooldownMs: a.cooldownMs,
             timeoutMs: a.timeoutMs,
+            optimizer: a.optimizer,
             cache: readAiCache(),
           });
         } catch (e) { return send(res, 400, { ok: false, error: e.message }); }

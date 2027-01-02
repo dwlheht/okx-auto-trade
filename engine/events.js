@@ -29,6 +29,8 @@ export const LOGGABLE_EVENTS = new Set([
   'position_skip',         // 交易所同向仓位交叉校验拒单（低频，重复开仓核查必需）
   'exposure_mismatch',     // 台账与实盘敞口不符
   'budget_missing',        // 取不到预算（fail-closed 拒单）
+  'drawdown_tripped',      // 运行期回撤达到 maxDrawdownPct 上限（fail-closed 熔断）
+  'drawdown_unavailable',  // 回撤闸数据不可用（fail-closed 拒单）
   // ③ 程序错误事件
   'order_error',                     // 下单失败
   'order_blocked_by_venue',          // 下单被交易所门槛拦下（期权未激活等，非程序故障）
@@ -46,6 +48,8 @@ export const LOGGABLE_EVENTS = new Set([
   'manual_order_error',    // 手动下单失败
   'partial_take_error',    // 部分止盈失败
   'ai_error',              // AI 否决门调用失败
+  'ai_adjust',             // AI 放行后单笔收紧参数（影子或实际生效）
+  'ai_adjust_rejected',    // AI 调整建议越界/解析失败，整份丢弃
   'adaptive_share_error',  // 自适应策略共享状态读写失败
   'alert_delivery_failed', // 告警外发失败
   // ④ 低频心跳：证明交易循环还活着（默认每 5 分钟一条，可在 engine.heartbeatMs 调整，0 关闭）

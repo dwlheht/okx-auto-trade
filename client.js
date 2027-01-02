@@ -722,9 +722,9 @@ window.__ModuleLoader__.load({
         }, 0);
         const hasMargin = pp.length > 0 && principal > 0;
         const marginText = hasMargin ? principal.toFixed(principal < 10 ? 3 : 2) : '—';
-        // 强平价取交易所实仓快照（多空并存时取已有仓里第一个有效值，和开仓价同源）。
-        const liqPx = pp.find((p) => Number(p.liqPx) > 0)?.liqPx ?? null;
-        const liqText = pxFmt(liqPx);
+        // 开仓价取交易所实仓快照（多空并存时取已有仓里第一个有效值，用户 2027-01-01 要求）。
+        const avgPx = pp.find((p) => Number(p.avgPx) > 0)?.avgPx ?? null;
+        const avgText = pxFmt(avgPx);
         const upl = pp.reduce((a, p) => a + (Number(p.upl) || 0), 0);
         const uplColor = !holding ? '#5a6270' : (upl >= 0 ? '#f6465d' : '#2ebd85');
         const isOpt = /-[CP]$/.test(String(r.instId || ''));
@@ -756,35 +756,35 @@ window.__ModuleLoader__.load({
           title: tooltip,
           style: {
             display: 'grid',
-            // 列宽（用户 2026-12-26 要求：第2/3/4列左移且间隔宽松，末列完整可见继续左移）：
-            // 标的120 / 最新60 / 涨跌54 / 本金44 / 强平60 / 浮盈40；gap 4；
-            // 第1、5列字号 11px 以适应宽度，总宽 418 ≤ FLOAT_DESIGN_W(427)。表头两处需保持一致。
-            gridTemplateColumns: '120px 60px 54px 44px 60px 40px',
+            // 列宽（用户 2027-01-01 要求：去掉强平列，开仓价插入作为第 2 列）：
+            // 标的120 / 开仓60 / 最新60 / 涨跌54 / 本金44 / 浮盈40；gap 4；
+            // 总宽 418 ≤ FLOAT_DESIGN_W(427)。表头两处需保持一致。
+            gridTemplateColumns: '120px 60px 60px 54px 44px 40px',
             gap: 4,
             padding: '4px 10px', alignItems: 'center', cursor: draggableRow ? 'grab' : 'default',
             fontFamily: FONT_FAMILY, fontVariantNumeric: 'tabular-nums',
           },
         },
           h('span', {
-            style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: posColor, fontWeight: holding ? 600 : 400, fontSize: 11 },
+            style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'center', color: posColor, fontWeight: holding ? 600 : 400, fontSize: 11 },
           }, dispName(r.instId),
             srcTag ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .6 } }, srcTag) : null,
             Number(r.botLayers) > 0
               ? h('span', { style: { marginLeft: 4, fontSize: 10, fontWeight: 400, opacity: .7, color: '#f0a020' } }, r.botLayers + (zh ? '层' : 'L'))
               : null),
-          h('span', { style: { textAlign: 'right' } }, isContractMartingaleEx ? pxFmt(pp[0]?.avgPx) : fmt(r.last)),
+          h('span', {
+            style: { textAlign: 'center', color: avgPx != null ? '#c8ced8' : '#5a6270', fontSize: 11 },
+            title: zh ? '开仓价（交易所实仓）' : 'Entry price (exchange)',
+          }, avgText),
+          h('span', { style: { textAlign: 'center' } }, isContractMartingaleEx ? pxFmt(pp[0]?.avgPx) : fmt(r.last)),
           isContractMartingaleEx
             ? h('span', {
-                style: { textAlign: 'right', color: Number(pp[0]?.tpPx) > 0 ? '#f0a020' : '#5a6270' },
+                style: { textAlign: 'center', color: Number(pp[0]?.tpPx) > 0 ? '#f0a020' : '#5a6270' },
                 title: zh ? '止盈价（交易所机器人）' : 'Take-profit price (exchange bot)',
               }, pxFmt(pp[0]?.tpPx))
-            : h('span', { style: { textAlign: 'right', color } }, pct(r.changePct)),
-          h('span', { style: { textAlign: 'right', color: hasMargin ? '#c8ced8' : '#5a6270' } }, marginText),
-          h('span', {
-            style: { textAlign: 'right', color: liqPx != null ? '#8b93a1' : '#5a6270', fontSize: 11 },
-            title: zh ? '强平价（交易所实仓）' : 'Liquidation price (exchange)',
-          }, liqText),
-          h('span', { style: { textAlign: 'right', color: uplColor } }, holding ? (upl >= 0 ? '+' : '') + upl.toFixed(2) : '—')
+            : h('span', { style: { textAlign: 'center', color } }, pct(r.changePct)),
+          h('span', { style: { textAlign: 'center', color: hasMargin ? '#c8ced8' : '#5a6270' } }, marginText),
+          h('span', { style: { textAlign: 'center', color: uplColor } }, holding ? (upl >= 0 ? '+' : '') + upl.toFixed(2) : '—')
         );
       };
 
@@ -793,15 +793,15 @@ window.__ModuleLoader__.load({
       const tableHead = (alt = false) => h('div', {
         title: zh ? '拖动行可排序 · 红=持多 绿=持空' : 'drag rows · red=long green=short',
         style: {
-          display: 'grid', gridTemplateColumns: '120px 60px 54px 44px 60px 40px',
+          display: 'grid', gridTemplateColumns: '120px 60px 60px 54px 44px 40px',
           gap: 4, padding: '4px 10px', opacity: .5, fontSize: 10,
         },
       },
         h('span', { style: { textAlign: 'center' } }, zh ? '标的' : 'Symbol'),
+        h('span', { style: { textAlign: 'center' } }, zh ? '开仓' : 'Entry'),
         h('span', { style: { textAlign: 'center' } }, alt ? (zh ? '均价' : 'Avg') : (zh ? '最新' : 'Last')),
         h('span', { style: { textAlign: 'center' } }, alt ? (zh ? '止盈价' : 'TP') : (zh ? '涨跌' : 'Chg')),
         h('span', { style: { textAlign: 'center' } }, zh ? '本金' : 'Principal'),
-        h('span', { style: { textAlign: 'center' } }, zh ? '强平' : 'Liq'),
         h('span', { style: { textAlign: 'center' } }, zh ? '浮盈' : 'UPL')
       );
 

@@ -24,6 +24,7 @@ import { checkLiquidationGate } from './liquidation-gate.js';
 import { partialTakeOf, partialTakePlan } from './partial.js';
 import { roundToLot } from './indicators.js';
 import { stopLossGuard } from './stop-loss-guard.js';
+import { readDrawdownState, writeDrawdownState, readEventRows, realizedPnlFromEvents, unrealizedPnlOf, evaluateDrawdown } from './drawdown.js';
 
 // 同步开单（实盘主导、模拟盘跟随）：共享订单的读写与幂等去重。
 import {
@@ -33,6 +34,7 @@ import {
 import { buildFollowSignal } from './trade-sync-signal.js';
 
 import { aiGateSync } from './ai.js';
+import { optimizerOf, shouldOptimize, validateAdjust, applyAdjust } from './ai-optimizer.js';
 import {
   orderGuardOf, readCooldowns, writeCooldowns, checkCooldown, markCooldown,
   checkRecentActivity, checkAvailableBalance, usdtAvailableFromBalance,
@@ -161,7 +163,9 @@ function checkPartialTakes(config, pf, rows, rec) {
       ? Number(e.partialPct) : cfgAll.pct;
     const pct2 = Number.isFinite(Number(e.partialPct2)) && Number(e.partialPct2) > pct
       ? Number(e.partialPct2) : cfgAll.pct2;
-    const plan = partialTakePlan({ entry: e, row, pct, pct2, frac: cfgAll.frac });
+    const frac = Number.isFinite(Number(e.partialFrac)) && Number(e.partialFrac) > 0 && Number(e.partialFrac) < 1
+      ? Number(e.partialFrac) : cfgAll.frac;
+    const plan = partialTakePlan({ entry: e, row, pct, pct2, frac });
     if (!plan.ok) {
       // 「未达阈值」是常态，不刷日志；其它原因才记，方便排查为何没减。
       if (!/未达 /.test(plan.reason)) {
@@ -276,6 +280,47 @@ export function tradeOnce(config, { limiter } = {}) {
     return summary;
   }
 
+  // 运行期回撤上限闸：maxDrawdownPct 不再只是展示值。
+  // 达上限 → 写熔断标记（与 safety 同一机制，需人工解除）+ 本轮零下单。
+  // 数据不完整（budgetUsd / 状态文件 / 事件流水异常）→ fail-closed 拒单。
+  const ddState = readDrawdownState(config);
+  const ddLimit = Number(config.risk?.maxDrawdownPct);
+  const budNow = budgetOf(config);
+  const ddEnabled = Number.isFinite(ddLimit) && ddLimit > 0 && ddLimit <= 100;
+  let realizedNow = null;
+  if (ddEnabled) {
+    try {
+      realizedNow = realizedPnlFromEvents(readEventRows(config), ddState, config);
+      const dd = evaluateDrawdown({
+        budgetUsd: budNow.ok ? budNow.budget : null,
+        maxDrawdownPct: ddLimit,
+        realizedPnlUsd: realizedNow.pnlUsd,
+        unrealizedPnlUsd: 0, // 浮盈在持仓对账完成后再补算，此处先做快速熔断判定
+        state: ddState,
+      });
+      const nextState = { ...dd.state, realizedPnlUsd: realizedNow.pnlUsd, realizedEventTs: realizedNow.lastTs || ddState.realizedEventTs };
+      summary.drawdown = { pct: dd.ok ? Number(dd.drawdownPct.toFixed(4)) : null, limit: ddLimit, ok: dd.ok };
+      if (!dd.ok) {
+        summary.drawdownUnavailable = true;
+        emit(config, 'drawdown_unavailable', { reason: dd.reason, partial: realizedNow.partial });
+        return summary;
+      }
+      if (dd.tripped) {
+        const t = setTripMarker(config, true, { reason: dd.reason, kind: 'drawdown', ts: nextState.updatedAt });
+        summary.safetyTripped = true;
+        summary.safetyTripReason = dd.reason;
+        emit(config, 'drawdown_tripped', { reason: dd.reason, drawdownPct: dd.drawdownPct, limit: ddLimit, markerWritten: t.ok, error: t.error });
+        alert(config, 'critical', `回撤熔断：${dd.reason}。自动循环将停止，需人工检查后解除`, { reason: dd.reason });
+        return summary;
+      }
+      writeDrawdownState(config, nextState);
+    } catch (e) {
+      summary.drawdownUnavailable = true;
+      emit(config, 'drawdown_unavailable', { reason: `事件流水读取失败: ${e.message}` });
+      return summary;
+    }
+  }
+
   // 无交易目标：零信号、零下单
   if (targets.length === 0) return summary;
 
@@ -338,6 +383,39 @@ export function tradeOnce(config, { limiter } = {}) {
     .map((t) => String(t.instId).toUpperCase()));
   const posRows = posRes.ok ? posRes.rows : [];
   const rec = reconcile(ledger.entries, posRows, fillsMap, spotRes.rows, { keepWhenPositionMissing: true });
+  // 持仓对账完成后补算程序持仓浮盈，重新评估回撤（含浮亏造成的水下回撤）。
+  if (ddEnabled) {
+    const unreal = unrealizedPnlOf(rec.kept, posRows, config);
+    try {
+      const realizedNow = realizedPnlFromEvents(readEventRows(config), ddState, config);
+      const dd2 = evaluateDrawdown({
+        budgetUsd: budNow.ok ? budNow.budget : null,
+        maxDrawdownPct: ddLimit,
+        realizedPnlUsd: realizedNow.pnlUsd,
+        unrealizedPnlUsd: unreal.pnlUsd,
+        state: ddState,
+      });
+      summary.drawdown = { pct: dd2.ok ? Number(dd2.drawdownPct.toFixed(4)) : null, limit: ddLimit, ok: dd2.ok, unrealizedUsd: unreal.pnlUsd, partialUnrealized: unreal.partial };
+      if (!dd2.ok) {
+        summary.drawdownUnavailable = true;
+        emit(config, 'drawdown_unavailable', { reason: dd2.reason, partial: realizedNow.partial });
+        return summary;
+      }
+      if (dd2.tripped) {
+        const t = setTripMarker(config, true, { reason: dd2.reason, kind: 'drawdown', ts: dd2.state.updatedAt });
+        summary.safetyTripped = true;
+        summary.safetyTripReason = dd2.reason;
+        emit(config, 'drawdown_tripped', { reason: dd2.reason, drawdownPct: dd2.drawdownPct, limit: ddLimit, unrealizedUsd: unreal.pnlUsd, markerWritten: t.ok, error: t.error });
+        alert(config, 'critical', `回撤熔断：${dd2.reason}。自动循环将停止，需人工检查后解除`, { reason: dd2.reason });
+        return summary;
+      }
+      writeDrawdownState(config, { ...dd2.state, realizedPnlUsd: realizedNow.pnlUsd, realizedEventTs: realizedNow.lastTs || ddState.realizedEventTs });
+    } catch (e) {
+      summary.drawdownUnavailable = true;
+      emit(config, 'drawdown_unavailable', { reason: `事件流水读取失败: ${e.message}` });
+      return summary;
+    }
+  }
   if (rec.dropped.length) {
     // 仓位已平/已减 → 释放额度并落盘
     writeLedger(config, rec.kept);
@@ -684,6 +762,7 @@ export function tradeOnce(config, { limiter } = {}) {
   };
 
   for (const s of signals) {
+    const szBefore = s.sz;
     // 0) 扫单层硬约束：只认 ALLOWED_INST_TYPES（第三道保险）
     if (!isAllowedInstType(s.instType)) {
       summary.rejected++;
@@ -859,7 +938,9 @@ export function tradeOnce(config, { limiter } = {}) {
       reason: s.reason, refPrice: s.refPrice, sz: s.sz,
       notional: s.notional, margin: s.margin,
       slTriggerPx: s.slTriggerPx, tpTriggerPx: s.tpTriggerPx, atr: s.atr,
-      equityUsd: eq.ok ? eq.equity : null,
+      // 与 engine/sizing.js 的单笔风险基数保持同一口径：优先 budgetUsd，缺失才回退账户权益。
+      equityUsd: (bud.ok && Number.isFinite(Number(bud.budget)) && Number(bud.budget) > 0)
+        ? Number(bud.budget) : (eq.ok ? eq.equity : null),
       programNotional: ownNotional,
       budgetUsd: bud.ok ? bud.budget : null,
     });
@@ -883,6 +964,57 @@ export function tradeOnce(config, { limiter } = {}) {
         );
       }
       continue;
+    }
+
+    // 3.42) AI 放行后的单笔收紧优化（默认关闭；先影子记录、后实际执行）。
+    //       只作用于本单运行时参数，绝不写 config.json / 三档预设；越界整份丢弃。
+    const optCfg = optimizerOf(config);
+    const riskBase = config.risk || {};
+    if (optCfg.enabled && aiRes.adjust) {
+      const trigger = shouldOptimize({
+        confidence: aiRes.confidence,
+        budgetUsd: bud.ok ? bud.budget : null,
+        programMarginUsd: ownMargin,
+        atr: s.atr,
+        atrHighThreshold: Number.isFinite(Number(riskBase.slAtrMaxPct)) ? Number(riskBase.slAtrMaxPct) : null,
+        regime: s.regime,
+        hedged: Boolean(rec.kept.some((e) => String(e.instId).toUpperCase() === String(s.instId).toUpperCase()
+          && e.posSide !== s.posSide)),
+      }, optCfg);
+      const check = trigger.trigger ? validateAdjust(aiRes.adjust, riskBase) : { ok: false, adjust: null, rejected: [{ field: 'adjust', reason: trigger.reason }] };
+      if (check.ok) {
+        const applied = applyAdjust(s, check.adjust, optCfg);
+        s = applied.signal;
+        // 把本单两段止盈参数写进台账条目，partiallyTake 会优先读 e.partialPct / e.partialPct2 / e.partialFrac。
+        emit(config, 'ai_adjust', {
+          instId: s.instId, side: s.side, posSide: s.posSide,
+          shadow: optCfg.shadow, applied: applied.applied,
+          confidence: aiRes.confidence ?? null, trigger: trigger.reason,
+          before: { sz: szBefore, partialTakePct: Number(riskBase.partialTakePct), partialTakeFrac: Number(riskBase.partialTakeFrac), partialTakePct2: Number(riskBase.partialTakePct2) },
+          adjust: check.adjust,
+          note: optCfg.shadow ? '影子模式：仅记录建议，不改本单参数' : '仅收紧本单运行时参数，不写全局配置',
+        });
+      } else if (trigger.trigger) {
+        emit(config, 'ai_adjust_rejected', {
+          instId: s.instId, side: s.side, posSide: s.posSide,
+          confidence: aiRes.confidence ?? null, rejected: check.rejected,
+          note: 'AI 参数建议越界/不合法 → 整份丢弃，按原档位参数走',
+        });
+      }
+    }
+
+    // 3.445) 收紧后的最终硬门禁复校验：预算闸、最低可用资金、风控、止损全部以最终参数重跑一遍。
+    //       任何一项不过即 fail-closed 拒单（AI 调整绝不能绕过硬边界）。
+    if (s.aiAdjusted) {
+      const bc2 = budgetCheck({ budgetUsd: bud.budget, usedMargin: ownMargin, needMargin: s.margin });
+      if (!bc2.pass) { summary.rejected++; summary.budgetBlocked = (summary.budgetBlocked || 0) + 1; emit(config, 'budget_rejected', { instId: s.instId, reason: bc2.reason, afterAiAdjust: true }); continue; }
+      const rc2 = riskCheck(config, s, {
+        confirmedInstIds: pf.confirmedInstIds, limiter: { allow: () => true },
+        currentNotional: ownNotional, maxOrderSize: caps.maxOrderSize, maxTotalPosition: caps.maxTotalPosition,
+      });
+      if (!rc2.pass) { summary.rejected++; emit(config, 'risk_rejected', { instId: s.instId, reasons: rc2.reasons, afterAiAdjust: true }); continue; }
+      const slg2 = stopLossGuard(s, config);
+      if (!slg2.pass) { summary.rejected++; emit(config, 'stop_loss_blocked', { instId: s.instId, reason: slg2.reason, afterAiAdjust: true }); continue; }
     }
 
     // 3.45) 防重复下单三道防线（用户 2026-12-01 要求）。放在 AI 门之后、杠杆设置之前：
@@ -1055,6 +1187,7 @@ export function tradeOnce(config, { limiter } = {}) {
         tpPct: s.tpPct ?? undefined,
         partialPct: s.partialPct ?? undefined,
         partialPct2: s.partialPct2 ?? undefined,
+        partialFrac: s.partialFrac ?? undefined,
         slBasis: s.slBasis || 'pct',
       });
       ledgerDirty = true;

@@ -92,10 +92,12 @@ ok('交易所机器人行标签显示「手」、程序仓「程」且无「只�
 ok('悬浮窗不显示「未启用该交易范围」文字', !client.includes('未启用该交易范围') && !client.includes('当前无开仓币种'));
 ok('悬浮窗选中板块未开仓标注「未开仓」', client.includes('zh ? \'未开仓\' : \'No position\''));
 ok('控制栏选中实线框、未选中无边框，四类文字用各自板块色', client.includes('const visible = shown.includes(pid);') && client.includes('border: visible ? \'1px solid \' + meta.accent : \'1px solid transparent\'') && client.includes('color: meta.accent') && !client.includes("color: off ? '#f0a020' : meta.accent") && !client.includes("'dashed'"));
-ok('第2/3/4列左移、间隔 4px 且末列继续左移完整落在 427px 浮层内，表头与行一致', (client.match(/gridTemplateColumns: '120px 60px 54px 44px 60px 40px'/g) || []).length === 2 && (client.match(/gap: 4/g) || []).length >= 2);
+ok('悬浮窗列宽 120/60/60/54/44/40、间隔 4px 且表头与行一致（总宽 418 ≤ 427）', (client.match(/gridTemplateColumns: '120px 60px 60px 54px 44px 40px'/g) || []).length === 2 && (client.match(/gap: 4/g) || []).length >= 2);
+ok('悬浮窗去掉强平列、开仓价插入作为第 2 列（行与表头一致）', !client.includes('强平价（交易所实仓）') && !client.includes("zh ? '强平' : 'Liq'") && client.includes("zh ? '开仓' : 'Entry'") && client.includes("zh ? '开仓价（交易所实仓）' : 'Entry price (exchange)'") && client.includes('const avgPx = pp.find((p) => Number(p.avgPx) > 0)?.avgPx ?? null;') && client.includes('}, avgText),'));
 ok('刷新器低频拉取交易所机器人写快照', dataRefresher.includes('fetchExchangeBots(config)') && dataRefresher.includes('snap.exchangeBots = cachedExchangeBots'));
 ok('合约马丁格尔专属表头「均价 / 止盈价」', client.includes('const tableHead = (alt = false)') && client.includes("alt ? (zh ? '均价' : 'Avg')") && client.includes("alt ? (zh ? '止盈价' : 'TP')") && client.includes("key === 'contractMartingale' ? tableHead(true)"));
 ok('合约马丁格尔交易所行显示均价与止盈价', client.includes("isExchangeBot && String(r.botType || '') === 'CONTRACT_MARTINGALE'") && client.includes('isContractMartingaleEx ? pxFmt(pp[0]?.avgPx) : fmt(r.last)') && client.includes('pxFmt(pp[0]?.tpPx)'));
+ok('悬浮窗表格行与表头全部居中对齐', (client.match(/textAlign: 'center'/g) || []).length >= 12 && !/textAlign: 'right'/.test(client.slice(client.indexOf('const rowNode'), client.indexOf('const tableHead') + 600)));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
