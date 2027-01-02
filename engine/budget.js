@@ -524,6 +524,8 @@ export function manualPositionsOf(exchangeRows, programClaimed) {
       lever: r.lever ?? null,
       // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（data_refresher 算好，固定值不随现价变）。
       principal: r.principal ?? null,
+      // 交易所当前占用保证金（App 持仓页口径），悬浮窗优先用来与 App 对齐。
+      exchangeMargin: r.exchangeMargin ?? null,
       // 强平价来自交易所实仓快照，不自己猜。
       liqPx: r.liqPx ?? null,
       source: 'manual',

@@ -710,10 +710,13 @@ window.__ModuleLoader__.load({
         const posColor = isBotRow
           ? (botGrid ? '#b07a45' : (botSide === 'short' ? '#2ebd85' : '#f6465d'))
           : (!holding ? '#e8eaf0' : isLong ? '#f6465d' : '#2ebd85');
-        // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（用户 2026-12-04 口径：倍数一样逐笔相加、
-        // 倍数不一样换算成最终倍数）。后端 data_refresher 用开仓均价算好 principal（固定值、
-        // 不随现价波动）；旧条目没该字段时退回 notionalUsd/lever 兜底；多空并存时累加。
+        // 本金列优先显示交易所当前占用保证金（App 持仓页口径：实盘 imr / 模拟盘 margin），
+        // 与 OKX APP 逐笔对齐；交易所没给这个字段时回退到固定开仓本金 principal（
+        // 各笔开仓名义之和 ÷ 最终杠杆，用户 2026-12-04 口径：倍数一样逐笔相加、
+        // 倍数不一样换算成最终倍数），再退回 notionalUsd/lever 兜底。
         const principal = pp.reduce((a, p) => {
+          const exMargin = Number(p.exchangeMargin);
+          if (Number.isFinite(exMargin) && exMargin > 0) return a + exMargin;
           const apiPrincipal = Number(p.principal);
           if (Number.isFinite(apiPrincipal) && apiPrincipal > 0) return a + apiPrincipal;
           const n = Number(p.notionalUsd ?? p.notional) || 0;
@@ -801,7 +804,7 @@ window.__ModuleLoader__.load({
         h('span', { style: { textAlign: 'center' } }, zh ? '开仓' : 'Entry'),
         h('span', { style: { textAlign: 'center' } }, alt ? (zh ? '均价' : 'Avg') : (zh ? '最新' : 'Last')),
         h('span', { style: { textAlign: 'center' } }, alt ? (zh ? '止盈价' : 'TP') : (zh ? '涨跌' : 'Chg')),
-        h('span', { style: { textAlign: 'center' } }, zh ? '本金' : 'Principal'),
+        h('span', { style: { textAlign: 'center' }, title: zh ? '占用保证金（与 OKX APP 一致）' : 'Margin (matches OKX App)' }, zh ? '保证金' : 'Margin'),
         h('span', { style: { textAlign: 'center' } }, zh ? '浮盈' : 'UPL')
       );
 

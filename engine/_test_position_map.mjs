@@ -65,5 +65,21 @@ console.log('[4] 分仓合约逐行保留，不合并');
   ok('张数各自保留', out[0].pos === '1' && out[1].pos === '2');
 }
 
+console.log('[5] 交易所占用保证金（与 OKX APP 对齐）');
+{
+  const out = mapExchangePositions([
+    { instId: 'ZEC-USDT-SWAP', posSide: 'long', pos: '126', avgPx: '978', markPx: '908.39',
+      notionalUsd: '1143.175022892', lever: '75', margin: '', imr: '15.260952', upl: '-87.7086' },
+    { instId: 'ETH-USDT-SWAP', posSide: 'long', pos: '60.64', avgPx: '1538.79', markPx: '1529.02',
+      notionalUsd: '9260.5727479456', lever: '19', margin: '491.11697684210526', imr: '', upl: '-59.24528' },
+    { instId: 'BTC-USDT-SWAP', posSide: 'long', pos: '1', avgPx: '100', markPx: '110',
+      notionalUsd: '1000', lever: '10' },
+  ]);
+  ok('实盘 margin 为空时取 imr', Math.abs(out[0].exchangeMargin - 15.260952) < 1e-9);
+  ok('实盘 principal 仍是固定开仓本金', Math.abs(out[0].principal - (1143.175022892 * 978 / 908.39 / 75)) < 1e-9);
+  ok('模拟盘取 margin', Math.abs(out[1].exchangeMargin - 491.11697684210526) < 1e-9);
+  ok('margin/imr 都缺时 exchangeMargin=null（前端回退 principal）', out[2].exchangeMargin === null);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

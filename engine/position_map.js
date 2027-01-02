@@ -21,7 +21,14 @@ export function mapExchangePositions(rows) {
       const principal = (notionalUsd > 0 && avgPx > 0 && markPx > 0 && lever > 0)
         ? notionalUsd * avgPx / markPx / lever
         : null;
+      // OKX App 持仓页显示的「保证金」= 交易所当前占用保证金：
+      // 实盘逐仓在 account/positions 里 margin 为空、真实值在 imr（随浮亏变化）；
+      // 模拟盘则在 margin（开仓占用保证金）。优先取交易所权威值，取不到才回退本金。
+      // 悬浮窗本金列与 App 对账时用该字段，避免「开仓本金」与「当前占用保证金」混淆。
+      const imr = extractNumber(p.imr);
+      const exchangeMargin = extractNumber(p.margin) > 0 ? extractNumber(p.margin) : imr;
       return {
+        exchangeMargin,
         instId: String(p.instId).toUpperCase(),
         posSide: String(p.posSide || ''),
         pos: String(p.pos),

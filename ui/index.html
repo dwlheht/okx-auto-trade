@@ -352,7 +352,7 @@ tr.mktrow.on td:first-child{box-shadow:inset 3px 0 0 var(--yellow)}
   <div class="card">
     <h2>我的仓位 <span class="hint">实时持仓 · 每秒刷新</span></h2>
     <table><thead><tr><th>标的</th><th style="text-align:right">方向</th>
-      <th style="text-align:right">倍数</th><th style="text-align:right">本金</th>
+      <th style="text-align:right">倍数</th><th style="text-align:right" title="占用保证金（与 OKX APP 一致）">保证金</th>
       <th style="text-align:right">开仓价</th>
       <th style="text-align:right">最新价</th><th style="text-align:right">浮盈</th>
       <th style="text-align:center">操作</th></tr></thead>
@@ -1582,11 +1582,16 @@ async function loadPositions(quotesArg){
       // 本金 = 各笔开仓名义之和 ÷ 最终杠杆（用户 2026-12-04 口径：倍数一样逐笔相加、
       // 倍数不一样换算成最终倍数）。后端 data_refresher 用开仓均价算好 principal（固定值、
       // 不随现价波动）；旧数据没有该字段时退回 notional/lever 兜底。
+      // 与 OKX APP 持仓页对齐：优先用交易所当前占用保证金（实盘 imr / 模拟盘 margin），
+      // 取不到才回退固定开仓本金 principal，再退回 notional/lever。
+      const exMargin = Number(p.exchangeMargin ?? p.imr);
       const apiPrincipal = Number(p.principal);
-      const principal = (Number.isFinite(apiPrincipal) && apiPrincipal>0)
-        ? apiPrincipal
-        : ((Number.isFinite(notional) && notional>0 && lev!=null && Number.isFinite(lev) && lev>0)
-          ? notional/lev : (Number.isFinite(margin) && margin>0 ? margin : null));
+      const principal = (Number.isFinite(exMargin) && exMargin>0)
+        ? exMargin
+        : ((Number.isFinite(apiPrincipal) && apiPrincipal>0)
+          ? apiPrincipal
+          : ((Number.isFinite(notional) && notional>0 && lev!=null && Number.isFinite(lev) && lev>0)
+            ? notional/lev : (Number.isFinite(margin) && margin>0 ? margin : null)));
       const marginHtml = (principal!=null && principal>0)
         ? `<span class="num mono">${principal.toFixed(principal<10?3:2)}</span>` : '<span class="mini">—</span>';
       const avg = Number(p.avgPx);
