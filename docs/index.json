@@ -111,6 +111,19 @@
       },
       "versions": [
         {
+          "version": "3.4.3",
+          "publishTimestamp": 1798876980,
+          "changelog": "常规发布：悬浮窗与「我的仓位」的「保证金」列与 OKX APP 口径对齐。原「本金」列用固定开仓本金（开仓名义÷杠杆），实盘逐仓在 account/positions 里 margin 为空、APP 显示的是随浮亏变化的当前占用保证金 imr，导致逐笔差额≈浮亏/杠杆（实测 ZEC 16.41 vs 15.24、ETH 20.88 vs 20.58）。新增 exchangeMargin 字段（实盘取 imr、模拟盘取 margin），保证金列优先展示，取不到才回退固定开仓本金；同步 engine/position_map.js、ui/server.js、engine/budget.js、client.js、ui/index.html；engine/_test_position_map.mjs 新增 4 项测试（21 passed, 0 failed），npm test 全量 42 组 0 failed，同步 README 安全边界。交易安全边界（SWAP/SPOT、100 USDT 最低可用资金、预算硬上限、fail-closed）未放宽。",
+          "source": {
+            "type": "git",
+            "url": "https://github.com/dwlheht/okx-auto-trade.git",
+            "commit": "3506bf04e8978c6ccfd96bb95af459aada7fb3c3"
+          },
+          "engines": {
+            "dsh": ">=0.2.0-rc.2"
+          }
+        },
+        {
           "version": "3.4.2",
           "publishTimestamp": 1798873149,
           "changelog": "常规发布：补齐运行期回撤上限闸与 AI 单笔收紧优化（默认关闭），修复历史事件流水兼容与悬浮窗开仓价列。①新增 engine/drawdown.js，让三档 maxDrawdownPct（30/20/12%）真正执行：按 budgetUsd + 事件推算累计已落袋 + 台账程序仓浮盈与落盘峰值算回撤，达上限写熔断标记停循环、须人工解除，预算/上限/状态损坏一律 fail-closed；已落袋按交易所真实 ctVal 折算（取不到跳过并标 partial，绝不默认按 1 放大），兼容历史流水早期 CLI 非 JSON 横幅行；接入 engine/trader.js 两阶段评估；②核实单笔风险基数已优先 budgetUsd，同步 AI 上下文 equityUsd 同口径；③engine/ai.js 在 ai_error 后按标的 5 分钟节流发告警，明确提示 fail-open 已放行、AI 风控实际未生效；④新增 engine/ai-optimizer.js，AI pass 时可附只收紧的本单 adjust 白名单（默认关闭、先影子后执行、越界整份丢弃、不写全局配置），收紧后以最终参数重跑预算闸/风控/止损校验，新增 ai_adjust/ai_adjust_rejected 事件与 ai.optimizer 配置视图；⑤悬浮窗去掉强平列、开仓价插入第 2 列并全部居中对齐；⑥新增 engine/_test_drawdown.mjs（19 项）与 engine/_test_ai_optimizer.mjs（23 项）并接入 npm test，全量 0 failed，同步 README 安全边界。交易安全边界（SWAP/SPOT、100 USDT 最低可用资金、预算硬上限、fail-closed）未放宽。",
@@ -1004,5 +1017,5 @@
       ]
     }
   ],
-  "updatedAt": 1798873149
+  "updatedAt": 1798876980
 }
